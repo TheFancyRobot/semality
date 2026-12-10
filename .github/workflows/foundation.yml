@@ -1,0 +1,89 @@
+name: Foundation
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  synthetic-mailbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:review-ui
+      - run: npm run test:dashboard-ui
+      - name: Verify native PostgreSQL ingestion, worker recovery and REST retrieval
+        shell: bash
+        run: |
+          set -eu
+          npm run setup
+          npm run db
+          # Start with inference offline so the importer leaves work for a separate process.
+          export EMBEDDING_URL=http://127.0.0.1:11435/v1/embeddings
+          npm run demo
+          queued() {
+            docker compose --env-file .secrets/compose.env exec -T db psql -U postgres -d semality -Atc 'select count(*) from embedding_jobs'
+          }
+          test "$(queued)" = 3
+          node --input-type=module <<'MODEL' &
+          import {createServer} from "node:http";
+          const embedding = [1,...Array(383).fill(0)];
+          createServer((req,res) => {
+            req.resume();
+            res.writeHead(200, {"content-type":"application/json"});
+            res.end(JSON.stringify({data:[{embedding}]}));
+          }).listen(11435,"127.0.0.1");
+          MODEL
+          model=$!
+          node --env-file=.secrets/writer.env src/main.ts worker &
+          worker=$!
+          node --env-file=.secrets/api.env src/main.ts serve &
+          app=$!
+          trap 'kill "$app" "$worker" "$model" 2>/dev/null || true; docker compose --env-file .secrets/compose.env down' EXIT
+          for i in {1..30}; do
+            if [ "$(queued)" = 0 ]; then break; fi
+            sleep 1
+          done
+          test "$(queued)" = 0
+          for i in {1..30}; do
+            if curl -s -o /dev/null http://127.0.0.1:3471/v1/search; then break; fi
+            sleep 1
+          done
+          node --env-file=.secrets/client.env --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          const result = await fetch("http://127.0.0.1:3471/v1/search", {
+            method: "POST", headers: {"content-type":"application/json",authorization:"Bearer " + process.env.DEMO_TOKEN},
+            body: JSON.stringify({query:"chainring",mode:"keyword"})
+          });
+          assert.equal(result.status,200);
+          const {hits} = await result.json();
+          assert.equal(hits.length,1);
+          assert.match(hits[0].excerpt,/chainring/);
+          const {accountId,messageId} = hits[0];
+          const read = await fetch(`http://127.0.0.1:3471/v1/accounts/${accountId}/messages/${messageId}`, {
+            headers: {authorization:"Bearer " + process.env.DEMO_TOKEN},
+          });
+          assert.equal(read.status,200);
+          assert.match((await read.json()).body,/chainring/);
+          JS
+
+      - name: Exercise personal sync on PostgreSQL with the local PII detector
+        shell: bash
+        run: |
+          set -eu
+          npm run mailbox:setup
+          compose=(docker compose -f compose.mailbox.yaml --env-file .secrets/mailbox/compose.env)
+          trap '"${compose[@]}" down' EXIT
+          "${compose[@]}" up -d --wait privacy-proxy
+          for i in {1..30}; do
+            if curl -fsS http://127.0.0.1:5002/health >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:5002/health >/dev/null
+          npm run test:mailbox-native -- --report-worker

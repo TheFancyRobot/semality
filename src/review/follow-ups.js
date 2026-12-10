@@ -1,0 +1,122 @@
+// Only opaque message references and the owner's disposition belong in this store.
+import { CompactEncrypt } from "./vendor/jose/jwe/compact/encrypt.js";
+import { compactDecrypt } from "./vendor/jose/jwe/compact/decrypt.js";
+import { importJWK } from "./vendor/jose/key/import.js";
+
+const utf8 = new TextEncoder();
+const hex = (bytes) =>
+  Array.from(new Uint8Array(bytes), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+const hash = async (text) =>
+  hex(await crypto.subtle.digest("SHA-256", utf8.encode(text)));
+let database;
+function openDatabase() {
+  database ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open("semality-follow-ups", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("items");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => {
+      database = null;
+      reject(request.error);
+    };
+  });
+  return database;
+}
+// The private path keeps its (tenant, recipient, kid) identity and encrypted
+// entries. The indexed path keys local-only entries from a purpose-specific seed
+// derived server-side, never from a bearer or session value.
+export async function openFollowUps(token, profile, vault, seed = "") {
+  const db = await openDatabase();
+  const identity = vault
+    ? [vault.tenant, vault.recipient, vault.keyId].join("/")
+    : seed || token;
+  const scope = await hash("follow-ups/v1/" + identity);
+  const alg = vault ? "RSA-OAEP-256" : "dir";
+  const encryptKey = vault
+    ? await importJWK(profile.key.publicKey, alg)
+    : new Uint8Array(
+        await crypto.subtle.digest(
+          "SHA-256",
+          utf8.encode("follow-up content/v1/" + identity),
+        ),
+      );
+  const decryptKey = vault?.key ?? encryptKey;
+  const key = (ref) => hash(scope + "/" + ref.accountId + "/" + ref.messageId);
+  async function save(ref, status, initial = false) {
+    const id = await key(ref);
+    const bookmark = {
+      accountId: ref.accountId,
+      messageId: ref.messageId,
+      threadId: ref.threadId,
+      receivedAt: ref.receivedAt,
+      ...(ref.encryptedReview && { encryptedReview: true }),
+    };
+    const box = await new CompactEncrypt(
+      utf8.encode(JSON.stringify({ ref: bookmark, status })),
+    )
+      .setProtectedHeader({
+        alg,
+        enc: "A256GCM",
+        typ: "semality-follow-up-v1",
+        kid: id,
+      })
+      .encrypt(encryptKey);
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction("items", "readwrite");
+      const items = tx.objectStore("items"),
+        slot = [scope, id];
+      if (initial) {
+        const lookup = items.getKey(slot);
+        lookup.onsuccess = () => {
+          if (!lookup.result) items.put(box, slot);
+        };
+      } else items.put(box, slot);
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+  async function records() {
+    const boxes = await new Promise((resolve, reject) => {
+      const request = db
+        .transaction("items")
+        .objectStore("items")
+        .getAll(IDBKeyRange.bound([scope], [scope, []]));
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const rows = [];
+    for (const box of boxes) {
+      const { plaintext, protectedHeader } = await compactDecrypt(
+        box,
+        decryptKey,
+        {
+          keyManagementAlgorithms: [alg],
+          contentEncryptionAlgorithms: ["A256GCM"],
+        },
+      );
+      try {
+        const data = JSON.parse(new TextDecoder().decode(plaintext));
+        if (
+          protectedHeader.typ !== "semality-follow-up-v1" ||
+          protectedHeader.kid !== (await key(data.ref))
+        )
+          throw Error("Invalid follow-up");
+        rows.push(data);
+      } finally {
+        plaintext.fill(0);
+      }
+    }
+    return rows;
+  }
+  async function forget(ref) {
+    const id = await key(ref);
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction("items", "readwrite");
+      tx.objectStore("items").delete([scope, id]);
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+  return { save, records, forget };
+}

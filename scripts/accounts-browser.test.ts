@@ -1,0 +1,1017 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer as createHttpServer, request } from "node:http";
+import { createServer } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium, type Locator, type Page } from "playwright";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+import { enrollmentDigests, openAccountsDemo, randomKitSecrets } from "./accounts-demo.ts";
+import * as identity from "../src/identity/store.ts";
+import { importRecipient, sealReview } from "../src/private-review.ts";
+import { pack } from "../src/workspace/store.ts";
+
+const PASSWORD = "correct horse battery staple";
+const NEW_PASSWORD = "a completely different secret";
+const SUBJECT = "Quarterly renewal invoice";
+const BODY = "Please confirm the renewal terms before Friday.";
+// The gate keeps both the sign-in form and the signup/reset forms mounted, so
+// every gate interaction is scoped to the visible one.
+const signin = (page: Page) => page.locator("#account-signin");
+const gate = (page: Page) => page.locator("#gate-view");
+const words = async (page: Page) =>
+  (await page.locator("#signup-kit .words").innerText()).trim();
+// Each list item renders as "<n>. <word>"; take the words in order.
+const phraseFrom = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => line.replace(/^\d+\.\s*/, "").trim())
+    .filter(Boolean)
+    .join(" ");
+const resetCode = async (page: Page) =>
+  (await page.locator("#signup-kit .secret").first().innerText()).trim();
+// Reads the 24-word phrase and the reset code exactly as the browser shows them.
+async function captureKit(page: Page) {
+  const phrase = phraseFrom(await words(page));
+  const code = await resetCode(page);
+  return { phrase, code };
+}
+async function signUp(page: Page, username: string, password = PASSWORD) {
+  await signin(page).getByRole("button", { name: "Create account" }).click();
+  const view = gate(page);
+  await view.getByLabel("Username").fill(username);
+  await view.getByLabel("Password", { exact: true }).fill(password);
+  await view.getByLabel("Confirm password").fill(password);
+  await view.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.locator("#signup-kit").waitFor();
+  const kit = await captureKit(page);
+  await page.getByRole("link", { name: "Download phrase" }).click();
+  await view.getByLabel(/saved both separately/i).check();
+  await view.getByRole("button", { name: "Create account" }).click();
+  await page.getByRole("link", { name: "Overview", exact: true }).waitFor();
+  return kit;
+}
+async function signIn(page: Page, username: string, password: string) {
+  const form = signin(page);
+  await form.getByLabel("Username").fill(username);
+  await form.getByLabel("Password", { exact: true }).fill(password);
+  await form.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("link", { name: "Overview", exact: true }).waitFor();
+}
+const storageEmpty = (page: Page) =>
+  page.evaluate(() => localStorage.length + sessionStorage.length);
+
+test("dashboard login and review gates work behind an HTTPS reverse proxy", { timeout: 60000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "semality-https-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const keyPath = join(directory, "key.pem"), certPath = join(directory, "cert.pem");
+  execFileSync("openssl", [
+    "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+    "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+    "-keyout", keyPath, "-out", certPath,
+  ], { stdio: "ignore" });
+  const [key, cert] = await Promise.all([readFile(keyPath), readFile(certPath)]);
+  let dashboardPort: number;
+  const proxy = createServer({ key, cert }, (req, res) => {
+    const upstream = request({
+      hostname: "127.0.0.1", port: dashboardPort, method: req.method, path: req.url,
+      headers: { ...req.headers, "x-real-ip": req.socket.remoteAddress, "x-forwarded-proto": "https" },
+    }, (reply) => {
+      res.writeHead(reply.statusCode!, reply.headers);
+      reply.pipe(res);
+    });
+    upstream.on("error", () => res.writeHead(502).end());
+    req.pipe(upstream);
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(async () => {
+    proxy.closeAllConnections();
+    await new Promise<void>((resolve) => proxy.close(() => resolve()));
+  });
+  const address = proxy.address();
+  assert.ok(address && typeof address !== "string");
+  const origin = `https://127.0.0.1:${address.port}`;
+  const demo = await openAccountsDemo({
+    env: { DASHBOARD_ORIGIN: origin, DASHBOARD_TRUST_PROXY: "true" },
+    mail: { provider: "gmail", messages: [{ id: "https-review", subject: SUBJECT, body: BODY, hours: 3 }] },
+  });
+  dashboardPort = demo.port;
+  t.after(demo.close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const page = await context.newPage();
+  const navigation = await page.goto(origin);
+  assert.equal(navigation?.status(), 200, await navigation?.text());
+
+  const username = "https.owner";
+  const { phraseProof, resetCode } = randomKitSecrets();
+  const headers = { origin, "x-semality-workspace": "1", "content-type": "application/json; charset=utf-8" };
+  const signup = await page.request.post(`${origin}/api/account/signup`, {
+    headers,
+    data: { username, password: PASSWORD, inviteToken: (await demo.mintBootstrap(username)).token,
+      ...enrollmentDigests(phraseProof, resetCode) },
+  });
+  assert.equal(signup.status(), 201, await signup.text());
+  await context.clearCookies();
+  const login = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/account/login");
+  await signIn(page, username, PASSWORD);
+  const issued = (await (await login).headerValue("set-cookie")) ?? "";
+  assert.match(issued, /^__Host-semality_session=[A-Za-z0-9_-]{43};/);
+  for (const attribute of ["Path=/", "HttpOnly", "SameSite=Strict", "Max-Age=28800", "Secure"])
+    assert.ok(issued.split("; ").includes(attribute), attribute);
+  assert.doesNotMatch(issued, /; Domain=/i);
+  await page.reload();
+  await page.getByRole("link", { name: "Overview", exact: true }).waitFor();
+
+  const { user } = await signup.json();
+  await demo.seedMailbox(user.id, "gmail", { indexed: true });
+  const grant = await page.request.post(`${origin}/api/workspace/actions`, {
+    headers, data: { action: "review.grant", providers: ["gmail"] },
+  });
+  assert.equal(grant.status(), 200, await grant.text());
+  const post = (path: string, data: unknown, extra: Record<string, string> = {}) =>
+    page.request.post(origin + path, { data, headers: { ...headers, ...extra } });
+  const range = { start: new Date(Date.now() - 86400_000).toISOString(), end: new Date().toISOString() };
+  const list = await post("/v1/messages/list", { receivedRange: range });
+  assert.equal(list.status(), 200, await list.text());
+  const { messages } = await list.json();
+  assert.equal(messages.length, 1);
+  const { accountId, messageId } = messages[0];
+  const cards = await post("/v1/review/cards", [{ accountId, messageId }]);
+  assert.equal(cards.status(), 200, await cards.text());
+  assert.equal((await cards.json())[0].messageId, messageId);
+
+  const detail = `/v1/accounts/${accountId}/messages/${messageId}`;
+  const privateItem = `/v1/review/items/${accountId}/${messageId}`;
+  const read = (path: string) => page.evaluate(async (url) => {
+    const response = await fetch(url);
+    return { status: response.status, data: await response.json() };
+  }, path);
+  const reviewSession = await read("/review/session");
+  assert.equal(reviewSession.status, 200);
+  assert.equal(reviewSession.data.sample, false);
+  assert.equal(Object.hasOwn(reviewSession.data, "credential"), false);
+  const redacted = await read(`${detail}?projection=redacted`);
+  assert.equal(redacted.status, 200);
+  assert.equal(redacted.data.provenance.projection, "redacted");
+  assert.equal(redacted.data.body, BODY);
+  const indexedAsPrivate = await read(privateItem);
+  assert.equal(indexedAsPrivate.status, 404);
+  assert.equal(indexedAsPrivate.data.code, "review_unavailable");
+  for (const path of [detail, `${detail}?view=compact&projection=redacted`, `${privateItem}?view=compact`, "/v1/messages/list"]) {
+    assert.deepEqual(await read(path), { status: 404, data: { code: "not_found" } });
+  }
+  const extraQuery = await post("/v1/messages/list?limit=10", { receivedRange: range });
+  assert.deepEqual(await extraQuery.json(), { code: "not_found" });
+  assert.equal(extraQuery.status(), 404);
+  const wrongType = await post("/v1/messages/list", { receivedRange: range }, { "content-type": "application/json-seq" });
+  assert.equal(wrongType.status(), 403);
+  assert.deepEqual(await wrongType.json(), { code: "invalid_workspace_request" });
+  const missingWriteHeader = await post("/v1/messages/list", { receivedRange: range }, { "x-semality-workspace": "" });
+  assert.equal(missingWriteHeader.status(), 403);
+  const missingOrigin = await page.request.post(`${origin}/v1/messages/list`, {
+    headers: { "x-semality-workspace": "1" }, data: { receivedRange: range },
+  });
+  assert.equal(missingOrigin.status(), 400);
+  const otherOrigin = await post("/v1/messages/list", { receivedRange: range }, { origin: "https://other.example" });
+  assert.equal(otherOrigin.status(), 400);
+  const crossOriginRead = await page.request.get(origin + `${detail}?projection=redacted`, {
+    headers: { "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors" },
+  });
+  assert.equal(crossOriginRead.status(), 400);
+  const linkedDocument = { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+  assert.equal((await page.request.get(`${origin}/dashboard/integrations`, { headers: linkedDocument })).status(), 200);
+  assert.equal((await page.request.get(`${origin}/api/workspace/state`, { headers: linkedDocument })).status(), 400);
+
+  const logout = await post("/api/account/logout", {});
+  assert.equal(logout.status(), 200);
+  assert.match(logout.headers()["set-cookie"] ?? "", /^__Host-semality_session=;.*Max-Age=0/);
+  assert.equal((await read("/api/workspace/state")).status, 401);
+});
+
+test(
+  "accounts enroll, reset, recover keys and share counts end to end in the browser",
+  { timeout: 240000 },
+  async (t) => {
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const demo = await openAccountsDemo({
+      publicSignup: true,
+      multiTenant: true,
+      // The private importer assesses each message; the fixture model keeps the
+      // scenario offline and deterministic.
+      embedded: { fixtureAttention: true },
+      mail: {
+        provider: "gmail",
+        messages: [{ id: "m1", subject: SUBJECT, body: BODY, hours: 3 }],
+      },
+    });
+    t.after(demo.close);
+    const base = demo.origin;
+
+    // ── Administrator enrolls through the out-of-band bootstrap invite. ──
+    const adminCtx = await browser.newContext();
+    t.after(() => adminCtx.close());
+    const admin = await adminCtx.newPage();
+    admin.setDefaultTimeout(20000);
+    const invite = await demo.mintBootstrap("root.admin");
+    await admin.goto(base + "/dashboard/#invite=" + invite.token);
+    // The fragment is stripped before any application fetch.
+    await admin.waitForFunction(() => !location.hash);
+    // The invite opens enrollment on its own after checking the link, and the
+    // bound username arrives prefilled and locked rather than typed.
+    const adminView = gate(admin);
+    await adminView.getByRole("button", { name: "Continue", exact: true }).waitFor();
+    const adminUsername = adminView.getByLabel("Username");
+    assert.equal(await adminUsername.inputValue(), "root.admin");
+    assert.equal(
+      await adminUsername.evaluate((el: HTMLInputElement) => el.readOnly),
+      true,
+    );
+    await adminView.getByLabel("Password", { exact: true }).fill(PASSWORD);
+    // A reveal toggle lets the typed secret be checked before submitting.
+    const reveal = adminView.locator('[data-reveal="signup-password"]');
+    await reveal.click();
+    assert.equal(
+      await adminView.locator("#signup-password").getAttribute("type"),
+      "text",
+    );
+    assert.equal(await reveal.getAttribute("aria-pressed"), "true");
+    await reveal.click();
+    assert.equal(
+      await adminView.locator("#signup-password").getAttribute("type"),
+      "password",
+    );
+    // Password managers must not be offered for either box.
+    assert.equal(
+      await adminView.locator("#signup-confirm").getAttribute("data-bwignore"),
+      "true",
+    );
+    // Live validation flags a mismatch while it is typed, before any submit.
+    await adminView.getByLabel("Confirm password").fill("wrong password value");
+    await adminView.getByText("The passwords do not match.").waitFor();
+    await adminView.getByLabel("Confirm password").fill("");
+    await admin
+      .locator("#signup-confirm-error")
+      .waitFor({ state: "hidden" });
+    // A password that merely contains the username is allowed: the server
+    // rejects only an exact match, so the client must not over-block.
+    await adminView.getByLabel("Password", { exact: true }).fill("root.admin-correct-horse");
+    await adminView.getByLabel("Confirm password").fill("root.admin-correct-horse");
+    assert.equal(
+      await adminView.locator("#signup-password-error").innerText(),
+      "",
+    );
+    // Too-short passwords are counted as they are entered.
+    await adminView.getByLabel("Password", { exact: true }).fill("short");
+    await adminView.getByText(/Use at least 15 characters — 5 so far/).waitFor();
+    await adminView.getByLabel("Password", { exact: true }).fill(PASSWORD);
+    // An untouched confirm box is reported inline, once, not also in the banner.
+    await adminView.getByLabel("Confirm password").fill("");
+    await adminView.getByRole("button", { name: "Continue", exact: true }).click();
+    await adminView.getByText("Enter the same password in both fields.").waitFor();
+    assert.equal(await admin.locator("#signin-error").innerText(), "");
+    assert.equal(await admin.locator("#signup-kit").isVisible(), false);
+    await adminView.getByLabel("Confirm password").fill(PASSWORD);
+    await adminView.getByRole("button", { name: "Continue", exact: true }).click();
+    const adminKit = await captureKit(admin);
+    await admin.getByRole("link", { name: "Download phrase" }).click();
+    await adminView.getByLabel(/saved both separately/i).check();
+    await adminView.getByRole("button", { name: "Create account" }).click();
+    await admin.getByRole("link", { name: "Overview", exact: true }).waitFor();
+    assert.equal(new URL(admin.url()).hash, "");
+    assert.ok(adminKit.phrase.split(" ").length === 24);
+    assert.match(adminKit.code, /^smr1_[A-Za-z0-9_-]{43}$/);
+
+    // ── The mailbox owner enrolls and stores one encrypted review. ──
+    const ownerCtx = await browser.newContext();
+    t.after(() => ownerCtx.close());
+    const owner = await ownerCtx.newPage();
+    owner.setDefaultTimeout(20000);
+    const leaked: string[] = [];
+    owner.on("request", (request) =>
+      leaked.push(request.url() + (request.postData() ?? "")),
+    );
+    await owner.goto(base + "/dashboard/");
+    const ownerKit = await signUp(owner, "mailbox.owner");
+    const ownerId = (await demo.run(identity.lookupAccount("mailbox.owner")))!.id;
+    // The browser registers the recovery-protected key during account creation.
+    const enrolled = await demo.run(identity.recoveryProfile(ownerId));
+    assert.ok(enrolled.hasKey && enrolled.recoverable);
+    await demo.seedMailbox(ownerId, "gmail", { sync: false });
+    await owner.reload();
+    await owner.getByRole("link", { name: "Overview", exact: true }).waitFor();
+    await owner.getByRole("link", { name: "Workspace settings", exact: true }).click();
+    await owner.getByLabel("Gmail").check();
+    await owner.getByRole("button", { name: "Save mailbox access" }).click();
+    await owner.getByRole("dialog").waitFor();
+    await owner.getByRole("dialog").getByRole("button", { name: "Update access" }).click();
+    await owner.locator("#notice").filter({ hasText: /updated/i }).waitFor();
+    await owner.getByRole("link", { name: "Action Items", exact: true }).click();
+    const frame = owner.locator("#review-pane");
+    await frame.getByRole("heading", { name: "Conversations" }).waitFor();
+    await demo.syncMailboxFor(ownerId, "gmail");
+
+    // A failed bootstrap fetch on refresh keeps the account session and can
+    // be retried in place. The next request reuses the browser's key.
+    const sessionURL = base + "/review/session";
+    await owner.route(sessionURL, (route) => route.fulfill({ status: 503 }));
+    await owner.reload();
+    const frame2 = owner.locator("#review-pane");
+    await frame2.getByRole("heading", { name: "Action Items unavailable" }).waitFor();
+    assert.equal(await frame2.getByText("Get a local review credential").isVisible(), false);
+    assert.equal(await frame2.getByRole("heading", { name: "Signed out" }).isVisible(), false);
+    await owner.unroute(sessionURL);
+    await frame2.getByRole("button", { name: "Try again" }).click();
+    await frame2.getByRole("heading", { name: "Conversations" }).waitFor();
+    const subjectRow = frame2.getByRole("button", { name: new RegExp(SUBJECT.replace(/ /g, "[^]*?")) });
+    await subjectRow.first().waitFor({ timeout: 30000 });
+    await subjectRow.first().click();
+    // The decrypted body renders inside the reader's evidence quote.
+    await frame2.locator("blockquote.evidence").filter({ hasText: BODY }).waitFor();
+    // Exactly one encrypted review exists; capture its identity and digest.
+    const stored = await demo.run(
+      Effect.flatMap(SqlClient.SqlClient, (db) =>
+        db`SELECT key_id, md5(envelope) AS digest FROM private_review_items LIMIT 1`,
+      ),
+    );
+    assert.equal(stored.length, 1);
+    const keyId = stored[0]!.key_id;
+    const envelope = stored[0]!.digest;
+    const profile = await demo.run(identity.recoveryProfile(ownerId));
+    assert.equal(profile.hasKey, true);
+    assert.equal(profile.keyId, keyId);
+    assert.equal(profile.recoverable, true);
+
+    const oldReviewPassphrase = "fixture legacy review passphrase";
+    const legacyWrap = await owner.evaluate(async ({ phrase, password, passphrase }) => {
+      const recovery = await import(String("/review/recovery.js"));
+      const keyring = await import(String("/review/keyring.js"));
+      const path = "/api/account/recovery/review-key";
+      const key = await (await fetch(path)).json();
+      const material = await recovery.phraseProof(phrase, "mailbox.owner");
+      const jwk = await recovery.unwrapPrivateKey(key.recoveryWrap, material.wrapKey, {
+        tenant: key.tenant, recipient: key.recipient, keyId: key.key.keyId, kitVersion: key.kitVersion,
+      }, key.key.publicKey);
+      const { wrappedPrivateKey } = await keyring.rewrapKey(jwk, passphrase);
+      const updated = await fetch(path, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-semality-workspace": "1" },
+        body: JSON.stringify({ currentPassword: password, keyId: key.key.keyId,
+          kitVersion: key.kitVersion, wrapVersion: key.key.wrapVersion, wrappedPrivateKey }),
+      });
+      return { status: updated.status, wrappedPrivateKey, recoveryWrap: key.recoveryWrap };
+    }, { phrase: ownerKit.phrase, password: PASSWORD, passphrase: oldReviewPassphrase });
+    assert.equal(legacyWrap.status, 200);
+
+    await demo.run(identity.clearMetering());
+    // ── Phrase password reset from a fresh context; old credentials die. ──
+    const resetCtx = await browser.newContext();
+    t.after(() => resetCtx.close());
+    const resetPage = await resetCtx.newPage();
+    resetPage.setDefaultTimeout(20000);
+    const resetTraffic: string[] = [];
+    resetPage.on("request", (request) =>
+      resetTraffic.push(request.url() + (request.postData() ?? "")),
+    );
+    await resetPage.goto(base + "/dashboard/");
+    await signin(resetPage).getByRole("button", { name: "Forgot password" }).click();
+    const resetView = gate(resetPage);
+    await resetView.getByLabel("Username").fill("mailbox.owner");
+    await resetView.getByRole("textbox", { name: "Recovery phrase", exact: true }).fill(ownerKit.phrase);
+    await resetView.getByRole("textbox", { name: "New password", exact: true }).fill(NEW_PASSWORD);
+    await resetView.getByRole("textbox", { name: "Confirm new password", exact: true }).fill(NEW_PASSWORD);
+    await resetView.getByRole("button", { name: "Reset password" }).click();
+    // Reset issues no session: the actionable copy explains what the phrase can
+    // and cannot do, and every secret field is cleared.
+    await resetPage.getByRole("heading", { name: "Password changed" }).waitFor();
+    await resetPage
+      .getByText(/restore|rotate this consumed sign-in method/i)
+      .first()
+      .waitFor();
+    // A five-word run cannot coincide with ordinary page text the way a single
+    // short word can.
+    const phraseRun = ownerKit.phrase.split(" ").slice(0, 5).join(" ");
+    // The gate view is replaced entirely, so no secret remains in the document.
+    assert.ok(
+      !(await resetPage.locator("#gate-view").innerHTML()).includes(phraseRun),
+      "the phrase is not left in the DOM",
+    );
+    await resetPage.getByRole("button", { name: "Sign in" }).click();
+    await signin(resetPage).waitFor({ state: "visible" });
+    // The words never left the browser; only the derived proof did.
+    assert.ok(
+      !resetTraffic.some((entry) => entry.includes(phraseRun)),
+      "recovery words reached the server",
+    );
+    assert.ok(
+      resetTraffic.some((entry) => entry.includes("/api/account/password/reset")),
+    );
+    // The old password is dead; every session is revoked.
+    assert.equal(
+      (
+        await demo.call("POST", "/api/account/login", {
+          username: "mailbox.owner",
+          password: PASSWORD,
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (await demo.call("GET", "/api/workspace/state", undefined, demo.cookieOf(
+        await demo.call("POST", "/api/account/login", {
+          username: "mailbox.owner",
+          password: NEW_PASSWORD,
+        }),
+      ))).status,
+      200,
+    );
+    // The consumed phrase no longer resets, but the code still can.
+    const replay = await demo.call("POST", "/api/account/password/reset", {
+      username: "mailbox.owner",
+      method: "phrase",
+      proof: ownerKit.phrase.split(" ")[0]!,
+      newPassword: "should not apply",
+    });
+    assert.equal(replay.status, 400);
+
+    await demo.run(identity.clearMetering());
+    // A fresh browser opens the same key using only the existing recovery phrase.
+    await signIn(resetPage, "mailbox.owner", NEW_PASSWORD);
+    await resetPage.getByRole("link", { name: "Action Items", exact: true }).click();
+    const resetFrame = resetPage.locator("#review-pane");
+    await resetFrame.getByRole("heading", { name: "Unlock Action Items" }).waitFor();
+    await resetFrame.getByLabel("Recovery phrase", { exact: true }).fill("abandon abandon abandon");
+    await resetFrame.getByRole("button", { name: "Open Action Items" }).click();
+    await resetFrame.getByText("Recovery phrase must be 24 words").waitFor();
+    assert.equal(await resetFrame.getByLabel("Recovery phrase", { exact: true }).inputValue(), "");
+    await resetFrame.getByLabel("Recovery phrase", { exact: true }).fill(ownerKit.phrase);
+    await resetFrame.getByRole("button", { name: "Open Action Items" }).click();
+    await resetFrame.getByRole("heading", { name: "Conversations" }).waitFor();
+
+    const afterRestore = await demo.run(
+      Effect.flatMap(SqlClient.SqlClient, (db) =>
+        db`SELECT key_id, md5(envelope) AS digest FROM private_review_items LIMIT 1`,
+      ),
+    );
+    assert.equal(afterRestore[0]!.key_id, keyId);
+    assert.equal(afterRestore[0]!.digest, envelope);
+    await resetFrame.locator("blockquote.evidence").filter({ hasText: BODY }).waitFor();
+    await resetPage.reload();
+    await resetFrame.getByRole("heading", { name: "Conversations" }).waitFor();
+    await resetFrame.locator("blockquote.evidence").filter({ hasText: BODY }).waitFor();
+    await resetFrame.getByRole("button", { name: "Lock Action Items" }).click();
+    await resetFrame.getByLabel("Recovery phrase", { exact: true }).waitFor();
+    await resetPage.reload();
+    await resetFrame.getByLabel("Recovery phrase", { exact: true }).waitFor();
+
+    await resetPage.getByRole("link", { name: "Security", exact: true }).click();
+    await resetPage.getByRole("button", { name: "Retire old review passphrase" }).click();
+    const retire = resetPage.getByRole("dialog");
+    await retire.getByLabel("Recovery phrase", { exact: true }).fill(ownerKit.phrase);
+    await retire.getByLabel("Sign-in password", { exact: true }).fill(NEW_PASSWORD);
+    await retire.getByRole("button", { name: "Retire passphrase" }).click();
+    await resetPage.locator("#notice").filter({ hasText: "The old review passphrase was retired" }).waitFor();
+    const retired = await (await resetPage.request.get(base + "/api/account/recovery/review-key")).json();
+    assert.equal(retired.key.keyId, keyId);
+    assert.notEqual(retired.key.wrappedPrivateKey, legacyWrap.wrappedPrivateKey);
+    assert.equal(retired.recoveryWrap, legacyWrap.recoveryWrap);
+
+    // ── No secret ever crossed to the server; no web storage holds one. ──
+    // The sign-in password is intentionally transmitted (it is the credential);
+    // what must never leave the browser is the phrase, the derived wrap key, the
+    // private JWK and any decrypted content.
+    const forbidden = [
+      ownerKit.phrase.split(" ").slice(0, 5).join(" "),
+      ownerKit.phrase.split(" ").slice(5, 10).join(" "),
+      ownerKit.code,
+      BODY,
+      SUBJECT,
+    ];
+    // The public key is transmitted by design; a private JWK component never is.
+    const privateJwkFragment = [
+      '"d":',
+      '"p":',
+      '"q":',
+      '"dp":',
+      '"dq":',
+      '"qi":',
+    ];
+    for (const entry of [...leaked, ...resetTraffic]) {
+      for (const secret of forbidden)
+        assert.ok(!entry.includes(secret), "secret left the browser: " + secret.slice(0, 8));
+      for (const fragment of privateJwkFragment)
+        assert.ok(
+          !entry.includes(fragment),
+          "a private JWK component left the browser: " + fragment,
+        );
+    }
+    for (const page of [owner, resetPage])
+      assert.equal(await storageEmpty(page), 0);
+
+    await demo.run(identity.clearMetering());
+    // ── Cross-tab sign-out within one browser profile. ──
+    // The password reset revoked the owner's earlier session, so it signs in
+    // again before the two-tab check.
+    // Step-up checks are metered per peer and username, so a long scenario
+    // clears its windows the same way a fresh 15-minute window would.
+    await demo.run(identity.clearMetering());
+    await owner.goto(base + "/dashboard/");
+    await signIn(owner, "mailbox.owner", NEW_PASSWORD);
+    const twin = await ownerCtx.newPage();
+    await twin.goto(base + "/dashboard/");
+    await twin.getByRole("link", { name: "Overview", exact: true }).waitFor();
+    await twin.getByRole("link", { name: "Action Items", exact: true }).click();
+    const twinFrame = twin.locator("#review-pane");
+    await twinFrame.getByRole("heading", { name: "Conversations" }).waitFor();
+    await owner.getByRole("link", { name: "My account", exact: true }).click();
+    await owner.getByRole("button", { name: "Edit billing contact" }).click();
+    const billingDialog = owner.getByRole("dialog");
+    await billingDialog.getByLabel("Billing email").fill("personal@example.org");
+    await billingDialog.getByLabel("Sign-in password").fill(NEW_PASSWORD);
+    await billingDialog.getByRole("button", { name: "Save billing contact" }).click();
+    await owner.getByText("personal@example.org", { exact: true }).waitFor();
+    await owner.getByRole("button", { name: "Sign out" }).click();
+    await owner.getByRole("dialog").getByRole("button", { name: "Sign out" }).click();
+    // Only the sign-out signal crosses tabs: no secret, no payload beyond type.
+    await twin.getByRole("heading", { name: "Sign in" }).waitFor();
+    await twin.getByText(/signed out in another tab/i).waitFor();
+    await twinFrame
+      .getByRole("heading", { name: "Conversations" })
+      .waitFor({ state: "detached" });
+
+    await demo.run(identity.clearMetering());
+    // ── Organizations: owner consents a count source; teammate sees counts only. ──
+    await admin.getByRole("link", { name: "Administration", exact: true }).click();
+    await admin.getByRole("heading", { name: "System settings" }).waitFor();
+    assert.equal(await admin.getByRole("button", { name: "Change role" }).count(), 0);
+    await admin.getByRole("button", { name: "Edit public signup" }).click();
+    const settingsDialog = admin.getByRole("dialog");
+    await settingsDialog.getByLabel("Public signup").selectOption("true");
+    await settingsDialog.getByLabel("Sign-in password").fill(PASSWORD);
+    await settingsDialog.getByRole("button", { name: "Save setting" }).click();
+    await settingsDialog.waitFor({ state: "hidden" });
+    assert.equal(await settingsDialog.locator("semality-appearance").count(), 0);
+    let available = ["lan-reader", "alternate"], catalogStatus = 200;
+    let holdCatalog: Promise<void> | undefined;
+    const provider = createHttpServer(async (req, res) => {
+      if (req.url === "/other/models") {
+        res.writeHead(req.headers.authorization ? 403 : 200).end(JSON.stringify({ data: [] }));
+        return;
+      }
+      if (req.url !== "/v1/models") return res.writeHead(404).end();
+      await holdCatalog;
+      if (req.headers.authorization !== "Bearer fixture-key") return res.writeHead(401).end();
+      res.writeHead(catalogStatus, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: available.map(id => ({ id })) }));
+    }).listen(0, "127.0.0.1");
+    await once(provider, "listening");
+    t.after(() => new Promise<void>(resolve => provider.close(() => resolve())));
+    const endpoint = provider.address();
+    assert.ok(endpoint && typeof endpoint !== "string");
+    await admin.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    await admin.getByRole("link", { name: "Configure provider" }).click();
+    const connectionForm = admin.locator('form[data-form="inference-connection"]');
+    const saveConnection = connectionForm.getByRole("button", { name: "Save connection" });
+    const protocol = connectionForm.getByLabel("API protocol", { exact: true });
+    const baseUrl = connectionForm.getByLabel("API base URL", { exact: true });
+    const apiKey = connectionForm.getByLabel("API key", { exact: true });
+    const fixtureUrl = `http://127.0.0.1:${endpoint.port}/v1`;
+    assert.equal(new URL(admin.url()).pathname, "/dashboard/inference");
+    await protocol.waitFor();
+    assert.ok(await saveConnection.isDisabled());
+    assert.equal(await connectionForm.locator("select").count(), 1);
+    assert.equal(await apiKey.getAttribute("type"), "password");
+    await protocol.selectOption("anthropic");
+    assert.equal(await baseUrl.inputValue(), "https://api.anthropic.com");
+    assert.equal(await baseUrl.getAttribute("list"), "anthropic-urls");
+    await protocol.selectOption("openai-compatible");
+    assert.equal(await baseUrl.inputValue(), "");
+    const testButton = connectionForm.getByRole("button", { name: "Test connection", exact: true });
+    const connected = connectionForm.getByRole("button", { name: "Connected", exact: true });
+    const assertGreen = async () => {
+      const rgb = await connected.evaluate(el => getComputedStyle(el).backgroundColor.match(/\d+/g)?.map(Number));
+      assert.ok(rgb && rgb[1] > rgb[0] && rgb[1] > rgb[2], "successful connection button is green");
+    };
+    const testStatus = connectionForm.getByRole("status");
+    const urlBounds = await baseUrl.boundingBox(), buttonBounds = await testButton.boundingBox();
+    assert.ok(urlBounds && buttonBounds && buttonBounds.x >= urlBounds.x + urlBounds.width &&
+      buttonBounds.y < urlBounds.y + urlBounds.height);
+    await testButton.click();
+    await testStatus.filter({ hasText: /Enter a valid API base URL/ }).waitFor();
+    await baseUrl.fill(fixtureUrl);
+    await apiKey.fill("wrong-fixture-key");
+    await testButton.click();
+    await testStatus.filter({ hasText: /HTTP 401/ }).waitFor();
+    assert.ok(await saveConnection.isDisabled());
+    assert.doesNotMatch(await testStatus.innerText(), /wrong-fixture-key/);
+    await apiKey.fill("fixture-key");
+    await testButton.click();
+    await testStatus.filter({ hasText: "Connected. The provider returned 2 models." }).waitFor();
+    await assertGreen();
+    assert.ok(await saveConnection.isEnabled());
+    await apiKey.fill("replacement-key");
+    await testButton.waitFor();
+    assert.ok(await saveConnection.isDisabled());
+    assert.equal(await testStatus.innerText(), "Test the connection before saving.");
+    await apiKey.fill("fixture-key");
+    await testButton.click();
+    await connected.waitFor();
+    await protocol.selectOption("anthropic");
+    await testButton.waitFor();
+    await protocol.selectOption("openai-compatible");
+    assert.ok(await saveConnection.isDisabled(), "reverting an edit still requires a new test");
+    await connectionForm.getByLabel("Sign-in password").fill(PASSWORD);
+    await connectionForm.evaluate(form => (form as HTMLFormElement).requestSubmit());
+    const stateBeforeSave = await (await admin.request.get(demo.origin + "/api/admin/state")).json();
+    assert.equal(stateBeforeSave.settings.inferenceConnection, null);
+    await testButton.click();
+    await connected.waitFor();
+    await connectionForm.getByLabel("Sign-in password").fill(PASSWORD);
+    await saveConnection.click();
+    const removeKey = connectionForm.getByLabel("Remove saved key");
+    await removeKey.waitFor();
+    assert.ok(await saveConnection.isDisabled());
+    assert.equal(await testStatus.innerText(), "");
+    assert.equal(await apiKey.inputValue(), "");
+    await connectionForm.getByText(/A key is saved/).waitFor();
+    await testButton.click();
+    await connected.waitFor();
+    assert.ok(await saveConnection.isDisabled(), "testing saved settings does not enable Save");
+    let connectionWrites = 0;
+    admin.on("request", request => {
+      if (request.url() === demo.origin + "/api/admin/actions" && request.postDataJSON()?.action === "inference.connection") connectionWrites++;
+    });
+    await connectionForm.getByLabel("Sign-in password").fill(PASSWORD);
+    await connectionForm.evaluate(form => (form as HTMLFormElement).requestSubmit());
+    await apiKey.fill("replacement-key");
+    await apiKey.fill("");
+    await baseUrl.fill(fixtureUrl + "/");
+    await testButton.click();
+    await connected.waitFor();
+    assert.ok(await saveConnection.isDisabled(), "clearing a replacement key and adding a trailing slash retain the saved settings");
+    assert.equal(connectionWrites, 0);
+    await removeKey.check();
+    await testButton.waitFor();
+    assert.ok(await saveConnection.isDisabled());
+    assert.equal(await apiKey.isDisabled(), true);
+    const heldTest = Promise.withResolvers<void>();
+    holdCatalog = heldTest.promise;
+    try {
+      await testButton.click();
+      await testStatus.filter({ hasText: "Requesting the provider’s model list" }).waitFor();
+      for (const control of await connectionForm.locator("input, select, button").all()) {
+        assert.ok(await control.isDisabled(), "connection controls are locked during the test");
+      }
+    } finally {
+      holdCatalog = undefined;
+      heldTest.resolve();
+    }
+    await testStatus.filter({ hasText: /HTTP 401/ }).waitFor();
+    assert.ok(await apiKey.isDisabled(), "removing the saved key still disables key entry after testing");
+    assert.ok(await saveConnection.isDisabled());
+    await removeKey.uncheck();
+    assert.equal(await apiKey.isEnabled(), true);
+    await baseUrl.fill(`http://127.0.0.1:${endpoint.port}/other`);
+    assert.equal(await removeKey.isVisible(), false);
+    await connectionForm.getByText(/key for the new destination/).waitFor();
+    await testButton.click();
+    await testStatus.filter({ hasText: "Connected. The provider returned 0 models." }).waitFor();
+    await connected.waitFor();
+    assert.ok(await saveConnection.isEnabled(), "a reachable provider can have an empty model list");
+    await baseUrl.fill(fixtureUrl + "/");
+    assert.ok(await saveConnection.isDisabled());
+    await testButton.waitFor();
+    await testButton.click();
+    await testStatus.filter({ hasText: "Connected. The provider returned 2 models." }).waitFor();
+    await removeKey.waitFor();
+    assert.equal(await apiKey.inputValue(), "");
+    await admin.setViewportSize({ width: 375, height: 812 });
+    await admin.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await assertGreen();
+    assert.equal(await connectionForm.getByRole("group", { name: "Approved workspaces" }).count(), 0);
+    assert.ok(await saveConnection.isDisabled());
+    assert.ok(await admin.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const keyBox = await apiKey.boundingBox(), urlBox = await baseUrl.boundingBox();
+    assert.ok(keyBox && urlBox && keyBox.y + keyBox.height <= urlBox.y && Math.abs(keyBox.width - urlBox.width) < 1);
+    await admin.setViewportSize({ width: 1280, height: 800 });
+    await admin.getByRole("link", { name: "Model selections" }).click();
+    const chat = admin.getByLabel("Chat model", { exact: true });
+    const reviewer = admin.getByLabel("Second review model", { exact: true });
+    const embeddings = admin.getByLabel("Embedding model", { exact: true });
+    const dimensions = admin.getByLabel("Embedding dimensions", { exact: false });
+    const saveModels = admin.getByRole("button", { name: "Save model selections" });
+    await admin.getByText("2 models available").waitFor();
+    await admin.getByLabel("Sign-in password").fill(PASSWORD);
+    assert.ok(await saveModels.isDisabled());
+    assert.equal(await dimensions.isVisible(), false);
+    await embeddings.selectOption("alternate");
+    assert.ok(await saveModels.isEnabled());
+    await dimensions.fill("768");
+    await embeddings.selectOption("");
+    assert.ok(await saveModels.isDisabled(), "hidden dimensions do not count as a change");
+    await embeddings.selectOption("alternate");
+    await chat.selectOption("lan-reader");
+    await saveModels.click();
+    await admin.getByText("Model selections saved.", { exact: true }).waitFor();
+    await admin.reload();
+    await admin.getByText("2 models available").waitFor();
+    assert.ok(await saveModels.isDisabled());
+    assert.equal(await chat.inputValue(), "lan-reader");
+    const chatRow = admin.locator(".model-field").filter({ has: chat });
+    const desktopLabel = await chatRow.locator("label").boundingBox(), desktopSelect = await chat.boundingBox();
+    assert.ok(desktopLabel && desktopSelect && desktopSelect.x >= desktopLabel.x + desktopLabel.width);
+    assert.equal(await dimensions.inputValue(), "768");
+    await dimensions.fill("1024");
+    assert.ok(await saveModels.isEnabled());
+    await dimensions.fill("0768");
+    assert.ok(await saveModels.isDisabled(), "dimensions compare numerically");
+    await reviewer.selectOption("alternate");
+    assert.ok(await saveModels.isEnabled());
+    await chat.selectOption("alternate");
+    await reviewer.selectOption("");
+    assert.ok(await saveModels.isEnabled(), "a chat model edit remains");
+    await chat.selectOption("lan-reader");
+    assert.ok(await saveModels.isDisabled());
+    available = ["alternate"];
+    await admin.getByRole("button", { name: "Refresh models" }).click();
+    const issue = chatRow.locator("#chatModel-issue");
+    await issue.getByText("This model is no longer available from this provider.").waitFor();
+    assert.ok(await saveModels.isDisabled(), "catalog availability is independent of saved selections");
+    assert.equal(await admin.locator(".model-warning:visible").count(), 1);
+    assert.match(await chat.getAttribute("aria-describedby") ?? "", /chatModel-notice/);
+    await admin.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+    await admin.setViewportSize({ width: 375, height: 812 });
+    const mobileLabel = await chatRow.locator("label").boundingBox(), mobileSelect = await chat.boundingBox();
+    assert.ok(mobileLabel && mobileSelect && mobileSelect.y >= mobileLabel.y + mobileLabel.height);
+    await issue.getByText("View details").click();
+    assert.match(await issue.innerText(), /does not include “lan-reader”/);
+    assert.equal(await chat.inputValue(), "lan-reader");
+    assert.match(await chat.locator("option:checked").innerText(), /Unavailable/);
+    assert.ok(await admin.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    catalogStatus = 401;
+    await admin.getByRole("button", { name: "Refresh models" }).click();
+    await admin.locator("[data-catalog-status]").filter({ hasText: /denied access/ }).waitFor();
+    assert.equal(await issue.isVisible(), false);
+    assert.match(await chat.locator("option:checked").innerText(), /Unverified/);
+    assert.match(await chat.getAttribute("aria-describedby") ?? "", /model-catalog-status/);
+    assert.equal(await chat.inputValue(), "lan-reader");
+    available.push("lan-reader");
+    catalogStatus = 200;
+    await admin.getByRole("button", { name: "Refresh models" }).click();
+    await admin.getByText("2 models available").waitFor();
+    assert.equal(await issue.isVisible(), false);
+    assert.equal(await chat.locator("option:checked").innerText(), "lan-reader");
+    await admin.setViewportSize({ width: 812, height: 375 });
+    await admin.getByRole("link", { name: "Connection", exact: true }).click();
+    await admin.getByRole("button", { name: "Restore deployment settings" }).click();
+    await settingsDialog.getByLabel("Sign-in password").fill(PASSWORD);
+    await settingsDialog.getByRole("button", { name: "Restore settings" }).click();
+    await settingsDialog.waitFor({ state: "hidden" });
+    await admin.setViewportSize({ width: 1280, height: 800 });
+    await admin.getByRole("link", { name: "Administration", exact: true }).click();
+    await admin.getByText("Using deployment settings").waitFor();
+    await admin.getByRole("button", { name: "Change profile" }).click();
+    assert.equal(await settingsDialog.getByLabel("Inference profile").inputValue(), "default");
+    await settingsDialog.getByRole("button", { name: "Cancel" }).click();
+    await admin.getByRole("button", { name: "Create organization" }).click();
+    await admin.getByRole("dialog").getByRole("textbox", { name: "Name", exact: true }).fill("Renewals");
+    await admin.getByRole("dialog").getByLabel("Owner").selectOption({ label: "mailbox.owner" });
+    await admin.getByRole("dialog").getByLabel("Sign-in password").fill(PASSWORD);
+    await admin.getByRole("dialog").getByRole("button", { name: "Create organization" }).click();
+    await admin.getByText("Renewals").waitFor();
+    const orgRow = await demo.run(
+      Effect.flatMap(SqlClient.SqlClient, (db) =>
+        db`SELECT id::text FROM organizations WHERE name='Renewals'`,
+      ),
+    );
+    assert.equal(orgRow.length, 1, "the administrator provisioned the organization");
+    // The owner signs back in and invites the teammate.
+    await signIn(owner, "mailbox.owner", NEW_PASSWORD);
+    const teammateCtx = await browser.newContext();
+    t.after(() => teammateCtx.close());
+    const teammate = await teammateCtx.newPage();
+    teammate.setDefaultTimeout(20000);
+    await teammate.goto(base + "/dashboard/");
+    await signUp(teammate, "count.teammate");
+    await owner.getByRole("link", { name: "Organizations", exact: true }).click();
+    await owner.getByRole("button", { name: "Open" }).click();
+    await owner.getByRole("heading", { name: "Renewals" }).waitFor();
+    await owner.getByRole("button", { name: "Edit billing contact" }).click();
+    await billingDialog.getByLabel("Billing email").fill("org@example.org");
+    await billingDialog.getByLabel("Sign-in password").fill(NEW_PASSWORD);
+    await billingDialog.getByRole("button", { name: "Save billing contact" }).click();
+    await owner.getByText("org@example.org", { exact: true }).waitFor();
+    await owner.getByRole("button", { name: "Invite member" }).click();
+    await owner.getByRole("dialog").getByLabel("Username").fill("count.teammate");
+    await owner.getByRole("dialog").getByLabel("Sign-in password").fill(NEW_PASSWORD);
+    await owner.getByRole("dialog").getByRole("button", { name: "Create invite" }).click();
+    await owner.locator("#invite-link").waitFor();
+    const orgInvite = new URL((await owner.locator("#invite-link").innerText()).trim());
+    assert.equal(orgInvite.hash.startsWith("#organization-invite="), true);
+    await owner.getByRole("button", { name: "Done" }).click();
+    // The teammate accepts via the fragment link in their own context.
+    await teammate.goto(orgInvite.href);
+    await teammate.getByRole("link", { name: "Overview", exact: true }).waitFor();
+    await teammate.getByText(/joined the organization/i).waitFor();
+    await teammate.getByRole("link", { name: "Organizations", exact: true }).click();
+    await teammate.getByRole("button", { name: "Open" }).click();
+    await teammate.getByRole("heading", { name: "Renewals" }).waitFor();
+    // The owner creates a count task and consents their own mailbox.
+    await owner.getByRole("button", { name: "Create task" }).click();
+    await owner.getByRole("dialog").getByLabel("Task name").fill("Unread renewals");
+    await owner.getByRole("dialog").getByLabel("Mailbox").selectOption("gmail");
+    await owner.getByRole("dialog").getByLabel("Messages to count").selectOption("unread");
+    await owner.getByRole("dialog").getByLabel("Schedule").selectOption("manual");
+    await owner.getByRole("dialog").getByLabel("Sign-in password").fill(NEW_PASSWORD);
+    await owner.getByRole("dialog").getByRole("button", { name: "Create task" }).click();
+    await owner.getByText("Unread renewals").waitFor();
+    await owner.getByRole("button", { name: "Approve mailbox" }).click();
+    await owner.getByText(/Members can see only the count and coverage/).waitFor();
+    await owner.getByRole("dialog").getByLabel("Sign-in password").fill(NEW_PASSWORD);
+    await owner.getByRole("dialog").getByRole("button", { name: "Approve mailbox" }).click();
+    await owner.getByText(/Mailbox approved/).waitFor();
+    // Running is a step-up action, so it asks for the password again.
+    await owner.getByRole("button", { name: "Run now" }).click();
+    await owner.getByRole("dialog").getByLabel("Sign-in password").fill(NEW_PASSWORD);
+    await owner.getByRole("dialog").getByRole("button", { name: "Run task" }).click();
+    await owner
+      .locator("#notice")
+      .filter({ hasText: /Task finished\. 1 match/i })
+      .waitFor();
+    // Crossing a minute boundary after the last sync can make coverage partial.
+    const sharedResult = owner.getByText(/^1 match · (Synced scope|Partial coverage)$/);
+    await sharedResult.waitFor();
+    const resultText = await sharedResult.innerText();
+    // The teammate sees counts and coverage only: no subject, body, or members.
+    await teammate.reload();
+    await teammate.getByRole("link", { name: "Organizations", exact: true }).click();
+    await teammate.getByRole("button", { name: "Open" }).click();
+    await teammate.getByText(resultText, { exact: true }).waitFor();
+    const screen = await teammate.locator("#screen").innerText();
+    assert.ok(!screen.includes(SUBJECT), "mail subject reached a member");
+    assert.ok(!screen.includes(BODY), "mail body reached a member");
+    assert.ok(!screen.includes("Invite member"), "member sees owner controls");
+    assert.ok(!screen.includes("Create task"), "member sees management controls");
+    // The source owner withdraws from Personal → Shared access.
+    await owner.getByRole("link", { name: "Shared access", exact: true }).click();
+    await owner.getByText("Unread renewals").first().waitFor();
+    await owner.getByRole("button", { name: "Stop sharing" }).first().click();
+    await owner.getByRole("dialog").getByLabel("Sign-in password").fill(NEW_PASSWORD);
+    await owner.getByRole("dialog").getByRole("button", { name: "Stop sharing" }).click();
+    // The durable outcome: the grant is gone from the caller's own list.
+    await owner
+      .getByText("No mailbox data is shared with any organization.")
+      .waitFor();
+    // The teammate sees the paused approval requirement, not a zero-count lie.
+    await teammate.reload();
+    await teammate.getByRole("link", { name: "Organizations", exact: true }).click();
+    await teammate.getByRole("button", { name: "Open" }).click();
+    await teammate.getByText("Unread renewals").first().waitFor();
+    const afterRevoke = await teammate.locator("#screen").innerText();
+    assert.ok(
+      !/Latest [^\n]*1 match/.test(afterRevoke),
+      "old aggregate counts still visible after revocation",
+    );
+    void demo;
+  },
+);
+
+test("an account with a recovery kit and no review key can finish setup after sign-in", async (t) => {
+  const demo = await openAccountsDemo({ mail: { provider: "gmail", messages: [] } });
+  t.after(demo.close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const { origin } = demo;
+  await page.goto(origin + "/review/");
+  await page.getByRole("heading", { name: "Signed out" }).waitFor();
+  assert.equal(await page.getByText("Get a local review credential").isVisible(), false);
+
+  const invite = await demo.mintBootstrap("existing.owner");
+  const registration = origin + "/v1/review/key";
+  // Model an old account that already has a kit but never created a review key.
+  await page.route(registration, (route) => route.fulfill({ status: 503 }));
+  await page.goto(origin + "/dashboard/#invite=" + invite.token);
+  const signup = gate(page);
+  await signup.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await signup.getByLabel("Confirm password").fill(PASSWORD);
+  await signup.getByRole("button", { name: "Continue", exact: true }).click();
+  const { phrase } = await captureKit(page);
+  await signup.getByLabel(/saved both separately/i).check();
+  await signup.getByRole("button", { name: "Create account" }).click();
+  await page.getByRole("link", { name: "Overview", exact: true }).waitFor();
+  await page.unroute(registration);
+
+  await page.goto(origin + "/review/");
+  await page.getByRole("heading", { name: "Choose a mailbox" }).waitFor();
+  const ownerId = (await demo.run(identity.lookupAccount("existing.owner")))!.id;
+  assert.equal((await demo.run(identity.recoveryProfile(ownerId))).hasKey, false);
+  await demo.seedMailbox(ownerId, "gmail", { sync: false });
+  const grant = await page.request.post(origin + "/api/workspace/actions", {
+    headers: { origin, "x-semality-workspace": "1" },
+    data: { action: "review.grant", providers: ["gmail"] },
+  });
+  assert.equal(grant.status(), 200);
+  await page.reload();
+  await page.getByRole("heading", { name: "Set up Action Items" }).waitFor();
+  assert.equal(await page.getByLabel("Review passphrase", { exact: true }).isVisible(), false);
+  await page.getByLabel("Recovery phrase", { exact: true }).fill(phrase);
+  await page.getByRole("button", { name: "Open Action Items" }).click();
+  await page.getByRole("heading", { name: "Conversations" }).waitFor();
+  await page.reload();
+  await page.getByRole("heading", { name: "Conversations" }).waitFor();
+});
+
+test("the indexed Tasks editor previews a weekly report and opens it after browser restart", { timeout: 90000 }, async (t) => {
+  const previous = process.env.SELF_HOSTED_GMAIL_TASKS;
+  process.env.SELF_HOSTED_GMAIL_TASKS = "true";
+  t.after(() => {
+    if (previous === undefined) delete process.env.SELF_HOSTED_GMAIL_TASKS;
+    else process.env.SELF_HOSTED_GMAIL_TASKS = previous;
+  });
+  const folder = await mkdtemp(join(tmpdir(), "semality-report-browser-"));
+  const demo = await openAccountsDemo({
+    mail: { provider: "gmail", messages: [{
+      id: "bill-1", subject: "Cedar Water invoice", body: "Payment scheduled for December 3, 2026.", hours: 3,
+    }] },
+  });
+  let browser = await chromium.launchPersistentContext(folder, { headless: true });
+  t.after(async () => {
+    await browser.close();
+    await demo.close();
+    await rm(folder, { recursive: true, force: true });
+  });
+  const admin = await demo.mintBootstrap("report.admin");
+  let page = browser.pages()[0];
+  await page.goto(demo.origin + "/dashboard/#invite=" + admin.token);
+  await gate(page).getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await gate(page).getByLabel("Confirm password").fill(PASSWORD);
+  await gate(page).getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("link", { name: "Download phrase" }).click();
+  await gate(page).getByLabel(/saved both separately/i).check();
+  await gate(page).getByRole("button", { name: "Create account" }).click();
+  await page.getByRole("link", { name: "Overview", exact: true }).waitFor();
+
+  const user = await demo.run(identity.lookupAccount("report.admin"));
+  assert.ok(user);
+  const mapping = await demo.seedMailbox(user.id, "gmail", { indexed: true });
+  const profile = await (await page.request.get(demo.origin + "/api/account/recovery/review-key")).json();
+  assert.ok(profile.key?.keyId);
+  await page.goto(demo.origin + "/dashboard/tasks");
+  await page.getByRole("button", { name: "New task", exact: true }).click();
+  await page.getByRole("button", { name: "Weekly bills", exact: true }).click();
+  await page.getByLabel("Step 1 · Find bills").fill("Find bills from {{ run.week.monday }} to {{ run.week.sunday }}");
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  const preview = page.locator("[data-report-preview]");
+  await preview.getByText("Report period").waitFor();
+  await preview.getByText("Next scheduled run", { exact: true }).waitFor();
+  assert.match(await preview.innerText(), /Find bills from \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}/);
+  await page.getByLabel(/Allow this task to search/).check();
+  await page.getByRole("button", { name: "Save task", exact: true }).click();
+  await page.getByRole("button", { name: "Run once", exact: true }).click();
+  await page.getByText("Queued", { exact: true }).waitFor();
+
+  await demo.run(Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    const [job] = yield* db<{ id: string; calendar: { received: { start: string; end: string } }; account_id: string }>`
+      SELECT r.id,r.calendar,t.account_id FROM report_runs r JOIN report_tasks t
+        ON (r.tenant_id,r.task_id)=(t.tenant_id,t.id) WHERE r.tenant_id=${mapping.tenant}`;
+    const recipient = yield* importRecipient(profile.recipient, profile.key.keyId, profile.key.publicKey);
+    const [message] = yield* db<{ id: string; revision: number; payload: string; received: string }>`
+      SELECT id,revision,payload,received_at::text AS received FROM messages WHERE tenant_id=${mapping.tenant}`;
+    const snapshot = {
+      sources: [{ id: message.id, revision: message.revision, digest: createHash("sha256").update(message.payload).digest("hex") }],
+      cited: [message.id],
+    };
+    const hash = createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+    const envelope = yield* sealReview(mapping.tenant, job.account_id, job.id + "/" + hash, recipient, "semality-report-v1", {
+      calendar: job.calendar, reasons: ["history_start_limit"], checkedUpdates: true,
+      bills: [{
+        biller: "Cedar Water", amount: "$48.27", due: "2026-12-03", status: "scheduled",
+        notice: { id: message.id, subject: "Cedar Water invoice", quote: "Payment scheduled for December 3, 2026.",
+          receivedAt: new Date(message.received).toISOString() },
+      }],
+    });
+    const o = { tenant: mapping.tenant, key: demo.storageKey, token: "" };
+    yield* db`UPDATE report_runs SET state='partial',key_id=${profile.key.keyId},envelope=${envelope},
+      snapshot_box=${pack(o, "report-snapshot/" + job.id, JSON.stringify(snapshot))}
+      WHERE tenant_id=${mapping.tenant} AND id=${job.id}`;
+  }));
+
+  await browser.close();
+  browser = await chromium.launchPersistentContext(folder, { headless: true });
+  page = browser.pages()[0];
+  await page.goto(demo.origin + "/dashboard/tasks");
+  await page.getByRole("button", { name: "Open report", exact: true }).click();
+  await page.getByRole("heading", { name: "Weekly report", exact: true }).waitFor();
+  await page.getByText("Cedar Water · $48.27", { exact: true }).waitFor();
+  await page.getByText("The mailbox import starts after the requested lookback", { exact: true }).waitFor();
+});

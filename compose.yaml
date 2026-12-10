@@ -1,0 +1,21 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      # Older setup files omit POSTGRES_DB and their connection URLs use this name.
+      POSTGRES_DB: ${POSTGRES_DB:-verimail}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      API_PASSWORD: ${API_PASSWORD:?}
+      WRITER_PASSWORD: ${WRITER_PASSWORD:?}
+    ports:
+      - "127.0.0.1:${DB_PORT:?}:5432"
+    # Synthetic development database. A managed encrypted volume is required for persistence.
+    tmpfs:
+      - /var/lib/postgresql/data
+    volumes:
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d ${POSTGRES_DB:-verimail}"]
+      interval: 2s
+      timeout: 2s
+      retries: 25

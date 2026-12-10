@@ -1,0 +1,39 @@
+# Setup writes both names for new installs. The fallbacks reopen existing volumes.
+name: ${COMPOSE_PROJECT_NAME:-verimail-personal}
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-verimail}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      API_PASSWORD: ${API_PASSWORD:?}
+      WRITER_PASSWORD: ${WRITER_PASSWORD:?}
+    command: ["postgres", "-c", "log_min_error_statement=panic", "-c", "log_parameter_max_length_on_error=0"]
+    ports: ["127.0.0.1:${DB_PORT:?}:5432"]
+    volumes:
+      - mailbox-data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d ${POSTGRES_DB:-verimail}"]
+      interval: 3s
+      timeout: 2s
+      retries: 30
+  analyzer:
+    image: ghcr.io/data-privacy-stack/presidio-analyzer@sha256:036d2f9b3c274fb36497383acef8f2d5aea528a014801c2c3040fb067990c79c
+    networks: [privacy]
+    logging:
+      driver: none
+  privacy-proxy:
+    image: haproxy:lts-alpine@sha256:8aa6458a9d22a8364a2d2ee9ce93de0cc4a2789e3cf63f0b44adc972863724d7
+    depends_on:
+      analyzer:
+        condition: service_healthy
+    ports: ["127.0.0.1:${PRESIDIO_PORT:-5002}:5002"]
+    networks: [default, privacy]
+    volumes:
+      - ./deploy/presidio-proxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+volumes:
+  mailbox-data:
+networks:
+  privacy:
+    internal: true

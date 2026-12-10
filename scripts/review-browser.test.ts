@@ -1,0 +1,458 @@
+import { processIndexedAttention } from "../src/attention-worker.ts";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+import { Attention } from "../src/attention.ts";
+import { Effect, ManagedRuntime } from "effect";
+import { openEmbeddedDemo } from "./embedded-db.ts";
+import { reviewSamples } from "./review-samples.ts";
+import {
+  fixture,
+  seedSyntheticMailbox,
+  type SyntheticMessage,
+} from "../src/demo.ts";
+import { gateway } from "../src/http.ts";
+import { encrypt } from "../src/privacy.ts";
+
+test("the sample review opens the selected fictional original in another tab", { timeout: 45_000 }, async (t) => {
+  const demo = spawn(process.execPath, [fileURLToPath(new URL("./review-demo.ts", import.meta.url)), "--fixture-attention"], {
+    env: { ...process.env, PORT: "0" },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const stopped = once(demo, "exit");
+  t.after(async () => {
+    demo.kill("SIGTERM");
+    await stopped;
+  });
+  let address = "";
+  for await (const line of createInterface({ input: demo.stdout })) {
+    const ready = /^Open the sample review at (http:\/\/127\.0\.0\.1:\d+\/review\/)$/u.exec(line);
+    if (ready) {
+      address = ready[1]!;
+      break;
+    }
+  }
+  assert.ok(address, "The demo must publish its review URL");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  await page.goto(address);
+  const toggle = page.getByRole("button", { name: "Dark mode" });
+  await page.emulateMedia({ colorScheme: "light" });
+  await toggle.click();
+  assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+  const passphrase = randomBytes(18).toString("hex");
+  await page.getByLabel("Review passphrase", { exact: true }).fill(passphrase);
+  await page.getByLabel("Confirm passphrase").fill(passphrase);
+  await page.getByRole("button", { name: "Create encryption key" }).click();
+  await page.getByRole("button", { name: "Uncertain 1", exact: true }).waitFor();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  assert.ok(await toggle.evaluate(button => {
+    const rect = button.getBoundingClientRect();
+    return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight
+      && button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  }), "The theme toggle stays visible and reachable on a narrow screen");
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.locator("#rows .row").filter({ hasText: "Photography handoff" }).count(), 0);
+  await page.getByRole("button", { name: "Uncertain 1", exact: true }).click();
+  await page.getByRole("button", { name: /To review.*Photography handoff/ }).click();
+  await page.getByRole("button", { name: "Add to Attention", exact: true }).click();
+  await page.getByRole("button", { name: "Uncertain 0", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await page.getByRole("button", { name: "Uncertain 1", exact: true }).waitFor();
+  await page.getByRole("button", { name: /^Attention \d/ }).click();
+  for (const [subject, body] of reviewSamples.slice(0, 2)) {
+    await page.locator("#rows").getByRole("button", { name: new RegExp(subject) }).click();
+    const reader = page.getByRole("region", { name: "Selected message" });
+    await reader.getByRole("heading", { name: subject, exact: true }).waitFor();
+    assert.ok(!(await reader.innerText()).includes(body.split("\n\n")[0]!));
+    const conversation = reader.getByRole("region", { name: "Conversation", exact:true });
+    if (subject === "Field guide cover approval") {
+      await conversation.getByText(/2 available messages/).waitFor();
+      await conversation.getByRole("button", { name: /First proofs for the field guide/ }).click();
+      await reader.getByRole("heading", {name:"First proofs for the field guide", exact:true}).waitFor();
+      await conversation.getByRole("button", {name:new RegExp(subject)}).click();
+      await reader.getByRole("heading", {name:subject, exact:true}).waitFor();
+    } else await conversation.getByText(/1 available message/).waitFor();
+    const [original] = await Promise.all([
+      page.waitForEvent("popup"),
+      reader.getByRole("link", { name: "Open original", exact: true }).click(),
+    ]);
+    await original.getByRole("heading", { name: subject, exact: true }).waitFor();
+    await original.getByText("Sample mailbox · Fictional email", { exact: true }).waitFor();
+    assert.equal(await original.locator("article .original-body").textContent(), body);
+    if (subject === "Field guide cover approval") {
+      await original.getByRole("button", { name: "Dark mode", pressed: true }).click();
+      await page.getByRole("button", { name: "Dark mode", pressed: false }).waitFor();
+    }
+    assert.equal(await original.evaluate(() => window.opener === null), true);
+    await original.close();
+    await page.getByRole("button", { name: "Back to messages", exact: true }).click();
+  }
+  const subject = "Field guide cover approval";
+  await page.locator("#rows").getByRole("button", { name: new RegExp(subject) }).click();
+  const draft = page.getByRole("textbox", { name: "Reply draft" });
+  const initial = await draft.inputValue();
+  assert.equal(await draft.getAttribute("aria-describedby"), "review-retention");
+  await page.getByText(/Completed and dismissed items are remembered in this browser/).waitFor();
+  await draft.fill("A draft for this browser tab.");
+  await page.getByRole("button", { name: "Remove from Attention" }).click();
+  await page.getByText("Removed from Attention. Find it in All mail.").waitFor();
+  assert.equal(await page.locator("#rows").getByRole("button", { name: new RegExp(subject) }).count(), 0);
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await page.getByText("Restored to Attention.").waitFor();
+  await page.getByRole("button", { name: new RegExp("Decision.*" + subject) }).click();
+  assert.equal(await draft.inputValue(), "A draft for this browser tab.");
+  await page.getByRole("button", { name: "Remove from Attention" }).click();
+  await page.getByText("Removed from Attention. Find it in All mail.").waitFor();
+  await page.getByRole("button", { name: /^All mail/ }).click();
+  await page.getByRole("button", { name: new RegExp("No action needed.*" + subject) }).click();
+  assert.equal(await draft.inputValue(), "A draft for this browser tab.");
+  await page.reload();
+  await page.getByLabel("Review passphrase", { exact: true }).fill(passphrase);
+  await page.getByRole("button", { name: "Unlock Action Items" }).click();
+  await page.getByRole("button", { name: new RegExp("Decision.*" + subject) }).click();
+  assert.equal(await draft.inputValue(), initial);
+  await page.getByRole("button", {name:"Mark done",exact:true}).click();
+  await page.getByText("Marked done.", {exact:true}).waitFor();
+  const reopened = await page.context().newPage();
+  await page.close();
+  await reopened.goto(address);
+  await reopened.getByLabel("Review passphrase",{exact:true}).fill(passphrase);
+  await reopened.getByRole("button",{name:"Unlock Action Items"}).click();
+  await reopened.getByRole("button",{name:"Reviewed 1"}).click();
+  await reopened.getByRole("button",{name:new RegExp(subject)}).click();
+  await reopened.getByRole("button",{name:"Reopen",exact:true}).click();
+  await reopened.getByText("Item reopened.",{exact:true}).waitFor();
+  assert.equal((await fetch(new URL("sample-original/unknown", address))).status, 404);
+});
+
+test("Action Items exercises real paged reads, drafts, mobile navigation and loss of access", async (t) => {
+  const { db, services } = await openEmbeddedDemo({ fixtureAttention: true }),
+    runtime = ManagedRuntime.make(services);
+  const key = randomBytes(32),
+    token = "review_" + randomBytes(32).toString("hex");
+  process.env.DEMO_TOKEN = token;
+  process.env.CONTENT_KEY = key.toString("hex");
+  const reviewTime = new Date();
+  const receivedAt = new Date(reviewTime.getTime() - 60 * 60_000).toISOString();
+  const primary = {
+    id: fixture.receipt,
+    thread: fixture.thread,
+    approved: true,
+    subject: "Choose the cover",
+    body: "Could you approve the cover by Friday?",
+    receivedAt,
+    isRead: true,
+  };
+  const rows: SyntheticMessage[] = [
+    primary,
+    {
+      id: fixture.other,
+      thread: fixture.thread,
+      approved: true,
+      subject: "Earlier cover details",
+      body: "For reference, the cover is printed on linen.",
+      receivedAt,
+      isRead: false,
+    },
+    {
+      id: fixture.privateReply,
+      thread: fixture.thread,
+      approved: false,
+      subject: "Invisible reply",
+      body: "Withheld fixture line.",
+      receivedAt,
+    },
+    {
+      id: randomUUID(),
+      thread: randomUUID(),
+      approved: true,
+      subject: "A weekend offer on supplies",
+      body: "Save 30% on studio supplies. Could you choose your bundle before Friday?",
+      receivedAt,
+      isRead: true,
+    },
+    {
+      id: randomUUID(),
+      thread: randomUUID(),
+      approved: true,
+      subject: "Council releases revised transit plan",
+      body: "Can you believe the latest figures? Read the full story. Unsubscribe.",
+      receivedAt,
+      isRead: true,
+    },
+  ];
+  for (let i = 0; i < 30; i++)
+    rows.push({
+      id: randomUUID(),
+      thread: randomUUID(),
+      approved: true,
+      subject: i === 0 ? "Studio visit invitation" : "Studio note " + i,
+      body: i === 0 ? "If you want to see the studio, reply to arrange a visit." : "For reference, a studio update.",
+      receivedAt,
+      isRead: true,
+    });
+  await db.exec("SET ROLE gateway_writer");
+  await runtime.runPromise(seedSyntheticMailbox(rows, { embed: false }));
+  const classify = Effect.gen(function* () {
+    const fallback = yield* Attention;
+    return yield* processIndexedAttention.pipe(Effect.provideService(Attention, source =>
+      source.subject === "Studio visit invitation"
+        ? Effect.succeed({ version: 4, kind: "optional_reply", headline: "Reply to arrange a studio visit",
+          optionalGoal: "see the studio", condition: "", passage: source.body, field: "Message", deadline: "", hint: "", clipped: false })
+        : fallback(source)));
+  });
+  while (await runtime.runPromise(classify) === "classified") {}
+  await db.exec("RESET ROLE; SET ROLE gateway_api");
+  const app = gateway(runtime);
+  await new Promise<void>((resolve) =>
+    app.server.listen(0, "127.0.0.1", resolve),
+  );
+  t.after(async () => {
+    await app.close();
+    await db.close();
+  });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const base = "http://127.0.0.1:" + (app.server.address() as AddressInfo).port;
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  const page = await context.newPage(),
+    external: string[] = [],
+    jsErrors: string[] = [];
+  page.setDefaultTimeout(8000);
+  // The fixture's sync checkpoint covers this instant on every refresh, even
+  // when the wall clock crosses a minute during the browser workflow.
+  await page.clock.setFixedTime(reviewTime);
+  const sourceReads: string[] = [],
+    listingArgs: Record<string, unknown>[] = [];
+  page.on("pageerror", (e) => jsErrors.push(e.message));
+  page.on("request", (r) => {
+    const u = new URL(r.url());
+    if (u.origin !== base) external.push(u.origin);
+    if (u.pathname.startsWith("/v1/accounts/")) sourceReads.push(u.search);
+    if (u.pathname === "/v1/messages/list") listingArgs.push(r.postDataJSON());
+  });
+  let restarted = false;
+  await page.route("**/v1/messages/list", async (route) => {
+    if (!restarted && route.request().postDataJSON().cursor) {
+      restarted = true;
+      await route.fulfill({ status: 409, json: { code: "stale_cursor" } });
+    } else {
+      const args = route.request().postDataJSON();
+      await route.continue({ postData: JSON.stringify({...args,limit:Math.min(args.limit,32)}) });
+    }
+  });
+  await page.goto(base + "/review/");
+  await page.getByLabel("Review credential").fill(token);
+  await page.getByRole("button", { name: "Open Action Items", exact: true }).click();
+  const ready = () =>
+    page.getByRole("button", { name: /Window covered/ }).waitFor();
+  const selected = () =>
+    page.getByRole("heading", { name: "Choose the cover" }).waitFor();
+  await ready();
+  await selected();
+  await page.getByRole("button", { name: "Optional replies 1" }).click();
+  const optional = page.locator('#rows .row');
+  assert.equal(await optional.count(), 1);
+  assert.equal(await optional.locator(".row-content > :first-child").innerText(), "Reply to arrange a studio visit");
+  await page.getByRole("heading", {name: "Reply to arrange a studio visit"}).waitFor();
+  assert.match(await page.locator("#reader .ask-condition").innerText(), /Only if you want to see the studio/);
+  assert.match(await page.locator("#reader .source-subject").innerText(), /Studio visit invitation/);
+  await page.getByRole("button", {name:"Attention 1",exact:true}).click();
+  assert.equal(await page.locator("#rows .row[data-kind=optional_reply]").count(), 0);
+  // Replay two individual review cards for the same underlying email. This
+  // exercises the per-message fallback through the actual header, tab and row.
+  const copies = await browser.newPage();
+  await copies.clock.setFixedTime(reviewTime);
+  await copies.route("**/v1/review/cards", async route => {
+    const response = await route.fetch();
+    const cards = await response.json() as {messageId:string;subject:string;review:object}[];
+    for (const card of cards.filter(c => c.messageId === fixture.receipt || c.messageId === fixture.other)) {
+      card.subject = primary.subject;
+      card.review = {version:4,kind:"decision",field:"Message",passage:primary.body,deadline:"",clipped:false,
+        hint:"",headline:"Approve the cover",copyFingerprint:"fictional-identical-copies"};
+    }
+    for (const card of cards) {
+      if (card.subject === "Studio note 1") card.review = { ...card.review, clipped: true, inputLimit: "source" };
+      if (card.subject === "Studio note 2") card.review = { ...card.review, clipped: true, inputLimit: "provider" };
+      if (card.subject === "Studio note 3") card.review = { ...card.review, clipped: true };
+    }
+    await route.fulfill({response,json:cards});
+  });
+  await copies.goto(base + "/review/");
+  await copies.getByLabel("Review credential").fill(token);
+  await copies.getByRole("button",{name:"Open Action Items",exact:true}).click();
+  const limits = copies.locator("#progress");
+  await limits.filter({hasText: "1 older review has limited detail"}).waitFor();
+  assert.match(await limits.innerText(), /HTML processing limit for 1 message/);
+  assert.match(await limits.innerText(), /provider rejected the request size for 1 message/);
+  await copies.getByRole("button",{name:"Attention 1",exact:true}).waitFor();
+  assert.match(await copies.locator("#summary").innerText(), /1 open request\b/);
+  assert.equal(await copies.locator("#rows .row-members").innerText(), "2 messages · 1 open request");
+  await copies.close();
+  const tomorrow = await context.newPage();
+  await tomorrow.clock.setFixedTime(new Date(+reviewTime + 8 * 86400000));
+  await tomorrow.goto(base + "/review/");
+  await tomorrow.getByLabel("Review credential").fill(token);
+  await tomorrow.getByRole("button",{name:"Open Action Items",exact:true}).click();
+  await tomorrow.getByRole("button",{name:/Decision.*Choose the cover/}).waitFor();
+  await tomorrow.clock.setFixedTime(reviewTime);
+  await tomorrow.close();
+  await page.bringToFront();
+  await ready();
+  assert.ok(restarted);
+  assert.ok(listingArgs.some((a) => a.cursor));
+  assert.ok(
+    await page.getByRole("button", { name: "All mail 34" }).isVisible(),
+  );
+  assert.ok(
+    await page.getByRole("button", { name: "Attention 1" }).isVisible(),
+  );
+  const timeline = page.locator("#reader .conversation-panel");
+  await timeline.getByRole("button", {name:/Earlier cover details/}).click();
+  await page.getByRole("heading", {name:"Earlier cover details",exact:true}).waitFor();
+  assert.doesNotMatch(await timeline.innerText(), /Invisible reply|Withheld fixture/);
+  await page.getByRole("button", {name:"Mark done",exact:true}).click();
+  await page.getByRole("button", {name:"Reviewed 1",exact:true}).click();
+  await page.getByRole("button", {name:"Reopen",exact:true}).click();
+  await page.getByRole("button", {name:"Attention 1",exact:true}).click();
+  await selected();
+  await page.getByRole("button", { name: "Full message" }).click();
+  await page.getByRole("button", { name: "Hide message" }).click();
+  const edit = "I will check the print proof.";
+  await page.getByLabel("Reply draft").fill(edit);
+  await page.getByRole("button", { name: "Copy reply" }).click();
+  await page.getByText("Reply copied. Your follow-up stays open.").waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), edit);
+  await page.getByRole("button", { name: "Mark done" }).click();
+  await page.getByRole("button", { name: "Reviewed 1" }).click();
+  await page.getByRole("button", { name: "Reopen" }).waitFor();
+  assert.equal(await page.getByLabel("Reply draft").inputValue(), edit);
+  await page.getByRole("button", { name: "Reopen" }).click();
+  await page.getByRole("button", { name: "Attention 1" }).click();
+  await selected();
+  await page.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await page.getByRole("button", { name: "Reviewed 1" }).click();
+  await page.getByRole("button", { name: "Reopen" }).click();
+  await page.getByRole("button", { name: "Attention 1" }).click();
+  await selected();
+  await page
+    .getByRole("button", { name: "Remove from Attention", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Attention 0" }).waitFor();
+  await page.getByRole("button", { name: "All mail 34" }).click();
+  await page.getByRole("button", { name: /No action needed.*Council releases/ }).waitFor();
+  await page.getByRole("button", { name: /Marketing.*weekend offer/ }).click();
+  assert.equal(await page.getByText(/Timing in source/).count(), 0);
+  await page.locator("#rows .row").filter({hasText:"2 messages"}).click();
+  await timeline.getByRole("button", {name:/Choose the cover/}).click();
+  await page
+    .getByRole("button", { name: "Add to Attention", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Attention 1" }).click();
+  await selected();
+  await page.getByRole("button", { name: /Decision.*Choose the cover/ }).waitFor();
+  await page.getByLabel("Mailbox scope").selectOption(fixture.account);
+  await ready();
+  await selected();
+  assert.ok(listingArgs.some((a) => Array.isArray(a.accountIds)));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("#rows").getByRole("button", { name: /Choose the cover/ }).click();
+  await selected();
+  assert.ok(!(await page.locator("#queue").isVisible()));
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await page.getByRole("button", { name: "Back to messages", exact: true }).click();
+  assert.ok(
+    await page.getByRole("heading", { name: "Conversations", exact: true }).isVisible(),
+  );
+  await page.locator("#rows").getByRole("button", { name: /Choose the cover/ }).click();
+  await selected();
+  const replacement = encrypt(
+    key,
+    [fixture.tenant, fixture.account, fixture.receipt, 1].join("/"),
+    {
+      redacted: true,
+      subject: primary.subject,
+      body: "Could you approve the new cover by Monday?",
+    },
+  );
+  await db.transaction(async (tx) => {
+    await tx.exec("SET LOCAL ROLE gateway_writer");
+    await tx.query("UPDATE messages SET payload=$1 WHERE id=$2", [
+      replacement,
+      fixture.receipt,
+    ]);
+  });
+  await db.exec("RESET ROLE; SET ROLE gateway_writer");
+  assert.equal(await runtime.runPromise(processIndexedAttention), "classified");
+  await db.exec("RESET ROLE; SET ROLE gateway_api");
+  await page.getByRole("button", { name: "Copy reply" }).click();
+  await page
+    .getByText("The source changed. Review the updated passage.")
+    .waitFor();
+  assert.notEqual(await page.getByLabel("Reply draft").inputValue(), edit);
+  await db.transaction(async (tx) => {
+    await tx.exec("SET LOCAL ROLE gateway_writer");
+    await tx.query(
+      "UPDATE access_grants SET read_messages=false WHERE principal_id=$1",
+      [fixture.principal],
+    );
+  });
+  await page.getByRole("button", { name: "Full message" }).click();
+  await page.getByRole("heading", { name: "Review incomplete" }).waitFor();
+  assert.equal(await page.getByLabel("Reply draft").count(), 0);
+  assert.doesNotMatch(
+    await page.locator("main").innerText(),
+    /Choose the cover/,
+  );
+  await db.transaction(async (tx) => {
+    await tx.exec("SET LOCAL ROLE gateway_writer");
+    await tx.query("DELETE FROM members WHERE tenant_id=$1", [fixture.tenant]);
+  });
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await ready();
+  await page.getByRole("heading", { name: "No requests surfaced" }).waitFor();
+  await page.getByRole("button", { name: "All mail 0", exact: true }).click();
+  await page.getByRole("heading", { name: "No mail in this window" }).waitFor();
+  assert.equal(await page.getByText("Loading action items…", { exact: true }).count(), 0);
+  await db.transaction(async (tx) => {
+    await tx.exec("SET LOCAL ROLE gateway_writer");
+    await tx.query("UPDATE accounts SET synced_at=NULL WHERE id=$1", [
+      fixture.account,
+    ]);
+  });
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.getByRole("heading", { name: "Review incomplete" }).waitFor();
+  assert.ok(
+    await page.getByRole("button", { name: /Partial coverage/ }).isVisible(),
+  );
+  await page.getByRole("button", { name: "Local workspace" }).click();
+  await page.getByRole("button", { name: "Lock Action Items" }).click();
+  assert.ok(await page.getByLabel("Review credential").isVisible());
+  assert.equal(
+    await page.evaluate(() => localStorage.length + sessionStorage.length),
+    0,
+  );
+  assert.deepEqual(external, []);
+  assert.deepEqual(jsErrors, []);
+  assert.ok(
+    sourceReads.length > 0 &&
+      sourceReads.every((q) => q === "?projection=redacted"),
+  );
+});

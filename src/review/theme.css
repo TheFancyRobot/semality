@@ -1,0 +1,83 @@
+:root {
+  color-scheme: light dark;
+  --canvas: light-dark(#f6f8fc, #232833);
+  --rail: light-dark(#eceef3, #1d222d);
+  --surface: light-dark(#ffffff, #2b3240);
+  --ink: light-dark(#2c3342, #edf0f7);
+  --muted: light-dark(#535e72, #b9c3d4);
+  --line: light-dark(#d8dce5, #444e61);
+  --control-border: light-dark(#788396, #8795ac);
+  --action: light-dark(#4b6291, #b3c6ed);
+  --action-hover: light-dark(#384e7b, #cadaf7);
+  --on-action: light-dark(#ffffff, #202b42);
+  --selection: light-dark(#e2e8f4, #35435e);
+  --rail-selection: light-dark(#d9e2f2, #303e57);
+  --hover: light-dark(#e8ebf1, #323b4c);
+  --hero: light-dark(#425579, #354463);
+  --hero-ink: #ffffff;
+  --hero-tint: #e5ebf7;
+  --success: light-dark(#506287, #adbfdf);
+  --warning: light-dark(#775319, #e4c38b);
+  --danger: light-dark(#963e36, #f2ada4);
+  --scrim: light-dark(#1b223266, #0e111aaa);
+  accent-color: var(--action);
+  scroll-padding-block-start: 5.5rem;
+}
+:root[data-appearance="light"] { color-scheme: light; }
+:root[data-appearance="dark"] { color-scheme: dark; }
+
+semality-appearance:not([toggle]) {
+  display: block;
+  margin-top: 18px;
+}
+semality-appearance[toggle] {
+  display: inline-flex;
+  flex: none;
+}
+semality-appearance[toggle] button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--action);
+  cursor: pointer;
+}
+semality-appearance[toggle] button:hover {
+  background: var(--selection);
+  border-color: var(--control-border);
+}
+.appearance-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+dialog {
+  scroll-padding-block-start: 4.5rem;
+}
+.dialog-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+}
+semality-appearance label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 620;
+}
+semality-appearance select {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}

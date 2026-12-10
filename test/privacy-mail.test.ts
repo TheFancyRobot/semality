@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ConfigProvider, Effect } from "effect";
+import {
+  mailboxRedactionEnabled,
+  sanitizeMailbox,
+} from "../src/mail-privacy.ts";
+import { detector } from "./fixtures/privacy-detector.ts";
+
+test("mailbox redaction defaults on and requires an explicit boolean setting", async (t) => {
+  const original = process.env.PII_REDACTION_ENABLED;
+  t.after(() => {
+    if (original === undefined) delete process.env.PII_REDACTION_ENABLED;
+    else process.env.PII_REDACTION_ENABLED = original;
+  });
+  delete process.env.PII_REDACTION_ENABLED;
+  const enabled = () => Effect.runPromise(mailboxRedactionEnabled);
+  assert.equal(await enabled(), true);
+  for (const [setting, expected] of [
+    ["true", true],
+    [" FaLsE ", false],
+  ] as const) {
+    process.env.PII_REDACTION_ENABLED = setting;
+    assert.equal(await enabled(), expected);
+  }
+  for (const setting of ["", " ", "off", "0", "typo"]) {
+    process.env.PII_REDACTION_ENABLED = setting;
+    await assert.rejects(enabled(), { code: "invalid_pii_redaction_setting" });
+  }
+});
+
+const project = (url: string, ...args: Parameters<typeof sanitizeMailbox>) =>
+  Effect.runPromise(
+    sanitizeMailbox(...args).pipe(
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown({ PRESIDIO_URL: url }),
+      ),
+    ),
+  );
+
+test("real-mail projection masks secrets before local analysis and applies code-point offsets and overlapping spans", async (t) => {
+  const { requested: textRequests, url } = await detector(t, (text) => {
+    const points = Array.from(text);
+    const offset = points.indexOf("梧");
+    if (offset < 0) return [];
+    return [
+      { entity_type: "PERSON", start: offset, end: offset + 3, score: 0.6 },
+      {
+        entity_type: "LOCATION",
+        start: offset + 2,
+        end: offset + 4,
+        score: 0.6,
+      },
+    ];
+  });
+  const dirty = [
+    "🚲 Payment to 梧abcd was $42 on March 1.",
+    "Contact Dana Example using dana@example.test",
+    "https://reset.example.test/p?key=ResetMarker",
+    "code: 847231",
+    "authentication code is 173 902",
+    "Bearer CanaryAccessToken",
+    'password="a private phrase"',
+    "DOB: 01/02/2003",
+    "account number: A1234789",
+    "4111 1111 1111 1111",
+    "-----BEGIN PRIVATE KEY-----",
+    "SecretKeyMarker",
+    "-----END PRIVATE KEY-----",
+    "-- ",
+    "SignatureMarker",
+  ].join("\n");
+  const result = await project(url, "Dana Example receipt", dirty, [
+    "Dana Example",
+  ]);
+  assert.deepEqual(result.subject, "[PERSON] receipt");
+  assert.match(result.body, /🚲 Payment to \[PII\]d was \$42 on March 1/);
+  for (const secret of [
+    "847231",
+    "173 902",
+    "CanaryAccessToken",
+    "a private phrase",
+    "Dana Example",
+    "dana@example",
+    "ResetMarker",
+    "A1234789",
+    "01/02/2003",
+    "4111",
+    "SecretKeyMarker",
+    "SignatureMarker",
+  ]) {
+    assert.ok(!textRequests.some((text) => text.includes(secret)));
+    assert.ok(!JSON.stringify(result).includes(secret));
+  }
+  assert.equal(textRequests.length, 2);
+});
+
+test("malformed spans, out-of-bounds offsets and an unavailable detector stop the projection", async (t) => {
+  let value: unknown = [{ entity_type: "PERSON", start: 0, end: 80, score: 1 }];
+  const { url, requested } = await detector(t, () => value);
+  await assert.rejects(project(url, "Alice", "private"), {
+    code: "local_privacy_analysis_failed",
+  });
+  value = { server_error: "sensitive response text" };
+  await assert.rejects(project(url, "Alice", "private"), {
+    code: "local_privacy_analysis_failed",
+  });
+  assert.equal(requested.length, 2);
+  value = new Response("raw error", { status: 503 });
+  await assert.rejects(project(url, "Alice", "private"), {
+    code: "local_privacy_analysis_failed",
+  });
+});
+
+test("display names mask whole names without changing secret placeholders or other words", async (t) => {
+  const { url, requested } = await detector(t, () => []);
+  const displayNames = ["Ann", "SECRET", "[URL]", "李小龍", "A. Example"];
+  const result = await project(url, "Ann's Annual update", "李小龍 and A. Example. password=redact-this", displayNames);
+  assert.deepEqual(result, {
+    subject: "[PERSON]'s Annual update",
+    body: "[PERSON] and [PERSON]. [SECRET]",
+  });
+  assert.deepEqual(requested, [result.subject, result.body]);
+});
+
+test("oversize input and external analyzer URLs fail before any network call", async (t) => {
+  const { url, requested } = await detector(t, () => []);
+  await assert.rejects(
+    project("https://external.example.test/analyze", "private", "body"),
+    {
+      code: "invalid_local_privacy_endpoint",
+    },
+  );
+  await assert.rejects(project(url, "", "x".repeat(1024 * 1024 + 1)), {
+    code: "mail_privacy_input_too_large",
+  });
+  assert.equal(requested.length, 0);
+});
+
+test("long mail uses overlapping windows and discards the whole projection if a later window fails", async (t) => {
+  const marker = "Sensitive Person";
+  let outage = false;
+  let call = 0;
+  const { url, requested } = await detector(t, (text) => {
+    call++;
+    if (outage && call === 2) return new Response("failed", { status: 503 });
+    const i = text.indexOf(marker);
+    if (i === -1) return [];
+    const start = Array.from(text.slice(0, i)).length;
+    return [
+      { entity_type: "PERSON", start, end: start + marker.length, score: 0.9 },
+    ];
+  });
+  const prefix = "🚲" + "x".repeat(65530);
+  const suffix = " available.";
+  const body = prefix + marker + suffix;
+  const projected = await project(url, "", body);
+  assert.equal(projected.body, prefix + "[PERSON]" + suffix);
+  assert.equal(requested.length, 2);
+  assert.ok(requested.every((s) => Array.from(s).length <= 65536));
+  outage = true;
+  call = 0;
+  await assert.rejects(project(url, "", body), {
+    code: "local_privacy_analysis_failed",
+  });
+  assert.equal(call, 2);
+});

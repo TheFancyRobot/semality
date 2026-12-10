@@ -1,0 +1,94 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+import { openDashboardDemo } from "../scripts/dashboard-demo.ts";
+import {
+  connectMailbox,
+  disconnectMailbox,
+  syncMailbox,
+} from "../src/mailbox-sync.ts";
+import { localId } from "../src/mail-projection.ts";
+import { grantReview } from "../src/workspace/store.ts";
+import { SummarySelector, summarize } from "../src/tasks/summarize.ts";
+import { runMailboxSummary } from "../src/workspace/summaries.ts";
+
+test("a summary can only return a numbered source passage", async () => {
+  const source = [
+    {
+      messageId: "source",
+      receivedAt: "2026-11-30T12:00:00Z",
+      subject: "Booking",
+      body: "Please confirm the address.",
+    },
+  ];
+  await assert.rejects(
+    Effect.runPromise(
+      summarize("message", source).pipe(
+        Effect.provideService(SummarySelector, () =>
+          Effect.succeed([{ role: "request", passage: 17 }]),
+        ),
+      ),
+    ),
+    { code: "summary_verdict_invalid" },
+  );
+  const result = await Effect.runPromise(
+    summarize("message", source).pipe(
+      Effect.provideService(SummarySelector, () =>
+        Effect.succeed([
+          { role: "request", passage: 0 },
+          { role: "update", passage: 0 },
+        ]),
+      ),
+    ),
+  );
+  assert.deepEqual(
+    result.points.map((p) => [p.quote, p.messageId]),
+    [["Please confirm the address.", "source"]],
+  );
+});
+
+test("withdrawal during summary inference withholds its result", async (t) => {
+  const demo = await openDashboardDemo(0, {
+    fixtureAttention: true,
+    background: false,
+  });
+  t.after(demo.close);
+  await demo.run(disconnectMailbox("gmail"));
+  await demo.run(
+    connectMailbox("gmail", undefined, ["INBOX"], undefined, "indexed"),
+  );
+  await demo.run(grantReview(demo.o, ["gmail"]));
+  await demo.run(syncMailbox("gmail"));
+  let selected = false;
+  await assert.rejects(
+    demo.run(
+      Effect.gen(function* () {
+        const db = yield* SqlClient.SqlClient;
+        const [c] = yield* db<{
+          account_id: string;
+        }>`SELECT account_id FROM mailbox_connections WHERE tenant_id=${demo.o.tenant}`;
+        const id = localId(demo.o.key, c.account_id, "message", "1");
+        return yield* runMailboxSummary(
+          demo.o.tenant,
+          c.account_id,
+          id,
+          "thread",
+        ).pipe(
+          Effect.provideService(SummarySelector, (_kind, passages) =>
+            Effect.gen(function* () {
+              assert.ok(passages.some((p) => p.messageId === id));
+              selected = true;
+              yield* db`UPDATE access_grants SET read_messages=false WHERE tenant_id=${demo.o.tenant} AND account_id=${c.account_id}`.pipe(
+                Effect.orDie,
+              );
+              return [{ role: "update" as const, passage: 0 }];
+            }),
+          ),
+        );
+      }),
+    ),
+    { code: "summary_sources_changed" },
+  );
+  assert.ok(selected);
+});

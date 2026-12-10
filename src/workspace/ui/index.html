@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script src="/review/appearance.js"></script>
+    <link rel="stylesheet" href="/review/theme.css" />
+    <title>Workspace · Semality</title>
+    <link rel="icon" href="/review/assets/mark.svg" />
+    <link rel="stylesheet" href="/dashboard/dashboard.css" />
+    <!-- The only inline script: the fixed import map for the pinned recovery
+         dependency. Its literal SHA-256 is the dashboard CSP's one allowance. -->
+    <script type="importmap">{"imports":{"@noble/hashes/":"/review/vendor/recovery/noble/"}}</script>
+    <script type="module" src="/dashboard/app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#content">Skip to content</a>
+    <div id="gate" class="gate">
+      <section class="gate-panel">
+        <header class="appearance-heading">
+          <div class="brand">
+            <img src="/review/assets/mark.svg" alt="" />Semality
+          </div>
+          <semality-appearance toggle></semality-appearance>
+        </header>
+        <h1 id="gate-title">Open your workspace</h1>
+        <p id="gate-copy">Connecting to your local dashboard…</p>
+        <form id="signin" hidden>
+          <label id="token-field"
+            >Owner credential<input
+              name="token"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+          /></label>
+          <button class="btn primary" id="signin-button">Sign in</button>
+        </form>
+        <form id="account-signin" class="gate-form" hidden>
+          <label
+            >Username<input
+              name="username"
+              autocomplete="username"
+              spellcheck="false"
+              required
+          /></label>
+          <label
+            >Password<input
+              type="password"
+              name="password"
+              autocomplete="current-password"
+              required
+          /></label>
+          <button class="btn primary" id="account-signin-button">
+            Sign in
+          </button>
+          <div class="actions">
+            <button type="button" class="btn quiet" data-act="gate-forgot">
+              Forgot password
+            </button>
+            <button
+              type="button"
+              class="btn quiet"
+              id="signup-button"
+              data-act="gate-signup"
+              hidden
+            >
+              Create account
+            </button>
+          </div>
+        </form>
+        <div id="gate-view" hidden></div>
+        <p class="error" id="signin-error" role="alert"></p>
+      </section>
+    </div>
+    <div id="shell" hidden>
+      <button id="shade" aria-label="Close navigation" hidden></button>
+      <aside id="rail" aria-label="Workspace sidebar">
+        <div class="appearance-heading">
+          <a class="brand" href="/dashboard/" data-nav="overview"
+            ><img src="/review/assets/mark.svg" alt="" />Semality</a
+          >
+          <semality-appearance toggle class="mobile"></semality-appearance>
+        </div>
+        <a
+          class="workspace-id"
+          id="workspace-name"
+          href="/dashboard/settings"
+          data-nav="settings"
+        ></a>
+        <nav id="navigation" aria-label="Main navigation"></nav>
+        <a
+          id="owner"
+          class="owner"
+          href="/dashboard/account"
+          data-nav="account"
+        ></a>
+      </aside>
+      <div class="surface">
+        <header class="top">
+          <button
+            id="menu"
+            class="btn mobile"
+            aria-label="Open navigation"
+            aria-controls="rail"
+            aria-expanded="false"
+          >
+            ☰
+          </button>
+          <div class="top-context">
+            <div class="crumb">
+              <span id="crumb-scope">Workspace</span><span aria-hidden="true">/</span
+              ><strong id="crumb"></strong>
+            </div>
+            <label id="org-chooser" class="chooser" hidden
+              >View<select id="org-select">
+                <option value="">Personal</option></select
+              >
+            </label>
+            <span id="mode"></span>
+          </div>
+          <semality-appearance toggle></semality-appearance>
+        </header>
+        <main id="content" tabindex="-1">
+          <div id="screen"></div>
+          <div id="review-pane" hidden></div>
+          <template id="review-template"></template>
+        </main>
+      </div>
+    </div>
+    <dialog id="modal" aria-labelledby="dialog-title">
+      <div class="dialog-head">
+        <h2 id="dialog-title"></h2>
+        <button
+          type="button"
+          class="close"
+          id="close-dialog"
+          aria-label="Close dialog"
+          autofocus
+        >
+          ×
+        </button>
+      </div>
+      <div id="dialog-body"></div>
+      <p id="dialog-error" class="error" role="alert"></p>
+    </dialog>
+    <div id="notice" role="status" aria-live="polite"></div>
+  </body>
+</html>

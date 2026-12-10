@@ -1,0 +1,182 @@
+// Account, recovery, sharing, organization and instance-administration views.
+// Nothing here holds a secret longer than the request that needs it: the
+// recovery phrase, review passphrase and reset code exist only in form fields
+// that are cleared on success, cancel or page hide, and are never written to Web
+// Storage, IndexedDB, URLs or the log.
+const utf8 = new TextEncoder();
+const b64 = (bytes) =>
+  btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+const digest = async (bytes) =>
+  new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+const joined = (prefix, secret) => {
+  const head = utf8.encode(prefix);
+  const out = new Uint8Array(head.length + secret.length);
+  out.set(head);
+  out.set(secret, head.length);
+  return out;
+};
+const REQUEST = {
+  "content-type": "application/json",
+  "x-semality-workspace": "1",
+};
+async function call(path, body, signal) {
+  const response = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    redirect: "error",
+    headers: body === undefined ? {} : REQUEST,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(String(data.code ?? "request_failed"));
+    error.status = response.status;
+    error.code = String(data.code ?? "request_failed");
+    throw error;
+  }
+  return data;
+}
+// A 32-byte local secret plus the value the user saves. The server only ever
+// receives SHA-256 over the namespaced bytes.
+async function localSecret() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return { bytes, shown: "smr1_" + b64(bytes) };
+}
+export async function resetCodeDigest(code) {
+  const raw = String(code ?? "").trim();
+  if (!raw.startsWith("smr1_")) throw new Error("invalid_reset_code");
+  // 43 unpadded base64url characters encode 32 bytes; one "=" restores the
+  // canonical length of 44 for atob.
+  const secret = Uint8Array.from(
+    atob(
+      raw
+        .slice(5)
+        .replace(/-/g, "+")
+        .replace(/_/g, "/")
+        .padEnd(44, "="),
+    ),
+    (c) => c.charCodeAt(0),
+  );
+  if (secret.length !== 32) throw new Error("invalid_reset_code");
+  return b64(await digest(joined(utf8.encode("semality/password-code/v1:"), secret)));
+}
+async function recoveryModule() {
+  return await import("/review/recovery.js");
+}
+export const accountCall = call;
+export async function recoveryKitFor(username, recovery) {
+  const module = await recoveryModule();
+  const kit = await module.enrollmentKit(username);
+  const code = await localSecret();
+  return {
+    phrase: kit.phrase,
+    resetCode: code.shown,
+    phraseDigest: kit.phraseDigest,
+    resetCodeDigest: await resetCodeDigest(code.shown),
+    resetSecret: code.bytes,
+    recovery,
+  };
+}
+// The two enrollment secrets are handed to the user as separate files so one
+// loss never costs both capabilities.
+export function saveSecret(name, lines, copy) {
+  const blob = new Blob([lines.join("\n") + "\n"], { type: "text/plain" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  anchor.textContent = copy;
+  return anchor;
+}
+export const phraseWords = (phrase) =>
+  String(phrase ?? "")
+    .trim()
+    .split(/\s+/)
+    .map((word, index) => `${index + 1}. ${word}`);
+export async function accountSession() {
+  return call("/api/account/session");
+}
+// The enrollment screen asks what an invite link is before it asks the visitor
+// for anything. The token rides in the body, never in a URL.
+export async function accountInvite(token) {
+  return call("/api/account/invite", { token });
+}
+export async function accountLogin(username, password) {
+  return call("/api/account/login", { username, password });
+}
+export async function accountSignup(payload) {
+  return call("/api/account/signup", payload);
+}
+export async function accountPasswordReset(payload) {
+  return call("/api/account/password/reset", payload);
+}
+export async function accountLogout() {
+  return call("/api/account/logout", {});
+}
+export async function accountPasswordChange(currentPassword, newPassword) {
+  return call("/api/account/password/change", { currentPassword, newPassword });
+}
+export async function accountBilling(payload) {
+  return call("/api/account/billing", payload);
+}
+export async function accountRecovery() {
+  return call("/api/account/recovery");
+}
+export async function accountRecoveryKit(payload) {
+  return call("/api/account/recovery/kit", payload);
+}
+export async function accountReviewKey(payload) {
+  return call("/api/account/recovery/review-key", payload);
+}
+export async function accountSharing() {
+  return call("/api/account/sharing");
+}
+export async function accountSharingRevoke(payload) {
+  return call("/api/account/sharing/revoke", payload);
+}
+export async function accountOrganizations() {
+  return call("/api/organizations");
+}
+export async function organizationState(orgId) {
+  return call("/api/organizations/" + orgId);
+}
+export async function organizationAction(orgId, payload) {
+  return call("/api/organizations/" + orgId + "/actions", payload);
+}
+export async function organizationInviteAccept(token) {
+  return call("/api/organizations/invitations/accept", { token });
+}
+export async function adminState() {
+  return call("/api/admin/state");
+}
+export async function adminAction(payload) {
+  return call("/api/admin/actions", payload);
+}
+export async function mailboxConnect(provider) {
+  return call("/api/workspace/actions", { action: "mailbox.connect", provider });
+}
+export const copy = async (text) => {
+  await navigator.clipboard.writeText(text);
+};
+// The invite fragment is stripped before any application fetch runs and is held
+// in memory only.
+export function takeFragment(names) {
+  const hash = location.hash.startsWith("#") ? location.hash.slice(1) : "";
+  const params = new URLSearchParams(hash);
+  const found = {};
+  for (const name of names) if (params.has(name)) found[name] = params.get(name);
+  if (history.replaceState && hash) history.replaceState(null, "", location.pathname + location.search);
+  return found;
+}
+// Zero any buffer-like value a field held once its purpose is done.
+export function clearFields(form, names) {
+  for (const name of names) {
+    const field = form.elements[name];
+    if (field) field.value = "";
+  }
+}

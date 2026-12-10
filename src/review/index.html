@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script src="/review/appearance.js"></script>
+    <link rel="stylesheet" href="/review/theme.css" />
+    <title>Action Items · Semality</title>
+    <link rel="icon" href="/review/assets/mark.svg" />
+    <link rel="stylesheet" href="/review/review.css" />
+    <link
+      rel="preload"
+      href="/review/assets/dm-sans.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="/review/assets/instrument-serif.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <script type="module" src="/review/review.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#queue">Skip to messages</a>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <img class="brand-mark" src="/review/assets/mark.svg" alt="" />Semality
+        </div>
+        <span class="brand-divider"></span
+        ><span class="product-name">Action Items</span>
+        <div class="top-actions">
+          <button id="embedded-lock" class="button subtle" hidden>Lock Action Items</button>
+          <button
+            id="refresh"
+            class="button subtle"
+            aria-label="Refresh"
+            title="Refresh action items"
+            hidden
+          >
+            <svg class="icon" aria-hidden="true">
+              <use href="/review/assets/icons.svg#refresh-cw" /></svg
+            ><span>Refresh</span>
+          </button>
+          <button
+            id="workspace"
+            class="workspace-button"
+            aria-haspopup="dialog"
+          >
+            <span class="dot"></span
+            ><span id="workspace-name">Local workspace</span
+            ><svg class="icon small" aria-hidden="true">
+              <use href="/review/assets/icons.svg#chevron-down" />
+            </svg>
+          </button>
+          <semality-appearance toggle></semality-appearance>
+        </div>
+      </div>
+    </header>
+    <main>
+      <div class="heading">
+        <div>
+          <p class="dateline" id="today"></p>
+          <h1>Action Items</h1>
+          <p class="summary" id="summary" role="status" data-loading>Loading action items…</p>
+        </div>
+        <button
+          id="coverage-button"
+          hidden
+          class="coverage-card"
+          aria-haspopup="dialog"
+        >
+          <span class="coverage-symbol"
+            ><svg class="icon" aria-hidden="true">
+              <use href="/review/assets/icons.svg#calendar-days" /></svg
+          ></span>
+          <span
+            ><span class="coverage-title" id="window-label">Review window</span
+            ><span class="coverage-status" id="coverage-status"></span
+          ></span>
+          <svg class="icon small" aria-hidden="true">
+            <use href="/review/assets/icons.svg#chevron-right" />
+          </svg>
+        </button>
+      </div>
+      <section id="login" class="login" hidden>
+        <span class="login-icon"
+          ><svg class="icon" aria-hidden="true">
+            <use href="/review/assets/icons.svg#key-round" /></svg
+        ></span>
+        <h2>Mailbox access</h2>
+        <p>
+          Enter the review credential issued for the mailboxes you want to see.
+        </p>
+        <form id="login-form">
+          <label for="credential">Review credential</label
+          ><input
+            type="password"
+            id="credential"
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+            required
+          />
+          <button class="button primary" type="submit">
+            Open Action Items <span aria-hidden="true">→</span>
+          </button>
+        </form>
+        <p id="login-error" class="error" role="alert"></p>
+        <button id="retry-session" class="button primary" type="button" hidden>
+          Try again
+        </button>
+        <a id="review-signin" class="button primary" href="/dashboard/review" target="_top" hidden>
+          Go to dashboard
+        </a>
+        <details id="credential-help">
+          <summary>Get a local review credential</summary>
+          <p>
+            On the gateway computer, run
+            <code>npm run mailbox:review -- issue gmail</code> for your
+            connected Gmail mailbox.
+          </p>
+        </details>
+      </section>
+      <section id="vault" class="login" hidden aria-labelledby="vault-title">
+        <h2 id="vault-title">Unlock Action Items</h2>
+        <p id="vault-help"></p>
+        <form id="vault-form">
+          <label id="passphrase-label" for="passphrase">Review passphrase</label>
+          <input
+            type="password"
+            id="passphrase"
+            autocomplete="current-password"
+            required
+            maxlength="512"
+          />
+          <div id="generated-passphrase-row" hidden>
+            <label for="generated-passphrase">Generated unlock secret</label>
+            <input id="generated-passphrase" type="text" readonly autocomplete="off" spellcheck="false">
+            <p>Save this secret in your password manager before you continue.</p>
+          </div>
+          <div id="confirm-row" hidden>
+            <label for="passphrase-confirm">Confirm passphrase</label>
+            <input
+              type="password"
+              id="passphrase-confirm"
+              autocomplete="new-password"
+              maxlength="512"
+            />
+          </div>
+          <button type="submit" id="vault-submit" class="button primary">
+            Unlock Action Items
+          </button>
+          <button type="button" id="vault-rewrap" class="button outline" hidden>Replace review passphrase</button>
+          <button type="button" id="vault-cancel" class="button outline">
+            Cancel
+          </button>
+        </form>
+        <form id="recover-form" hidden>
+          <label for="recovery-phrase">Recovery phrase</label>
+          <textarea
+            id="recovery-phrase"
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+            rows="3"
+            required
+          ></textarea>
+          <button type="submit" id="recover-submit" class="button primary">
+            Open Action Items
+          </button>
+        </form>
+        <p id="vault-error" class="error" role="alert"></p>
+        <button type="button" id="other-unlock" class="link-button" hidden></button>
+      </section>
+      <section class="workbench" id="workbench" hidden>
+        <section
+          class="queue"
+          id="queue"
+          aria-labelledby="queue-heading"
+          tabindex="-1"
+        >
+          <div class="queue-head">
+            <h2 id="queue-heading">Conversations</h2>
+            <label class="scope-control"
+              ><svg class="icon small" aria-hidden="true">
+                <use href="/review/assets/icons.svg#list-filter" /></svg
+              ><span class="sr-only">Mailbox scope</span
+              ><select id="scope">
+                <option value="">All mailboxes</option>
+              </select></label
+            >
+          </div>
+          <nav class="tabs" id="views" aria-label="Message filters"></nav>
+          <button type="button" class="button outline" id="marketing-filter" aria-pressed="false" hidden>Marketing</button>
+          <div id="progress" class="notice" hidden role="status"></div>
+          <div class="rows">
+            <div id="rows"></div>
+          </div>
+        </section>
+        <section
+          id="reader"
+          class="reader"
+          tabindex="-1"
+          aria-label="Selected message"
+        ></section>
+      </section>
+    </main>
+    <dialog id="details">
+      <div class="dialog-head">
+        <h2 id="dialog-title"></h2>
+        <button id="close-dialog" class="icon-button" aria-label="Close" autofocus>
+          <svg class="icon" aria-hidden="true">
+            <use href="/review/assets/icons.svg#x" />
+          </svg>
+        </button>
+      </div>
+      <div id="dialog-content"></div>
+    </dialog>
+    <div class="toast" id="toast" hidden>
+      <span id="toast-message" role="status"></span>
+      <button type="button" id="toast-undo" hidden>Undo</button>
+    </div>
+  </body>
+</html>

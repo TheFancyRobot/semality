@@ -1,0 +1,17 @@
+{
+  "packages": {
+    "@scure/bip39": "2.4.0",
+    "@noble/hashes": "2.4.0"
+  },
+  "files": [
+    "bip39/index.js",
+    "bip39/wordlists/english.js",
+    "noble/_md.js",
+    "noble/_u64.js",
+    "noble/hmac.js",
+    "noble/pbkdf2.js",
+    "noble/sha2.js",
+    "noble/utils.js",
+    "noble/webcrypto.js"
+  ]
+}

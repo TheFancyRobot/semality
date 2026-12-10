@@ -1,0 +1,15 @@
+node_modules/
+/dist/frontend/
+.env
+.env.*
+!.env.example
+.secrets/
+.setup-*/
+deploy/oauth-public-clients.json
+# Downloaded OAuth client registrations contain the app's private client secret.
+client_secret*.json
+credentials.json
+gmail-client*.json
+
+# Local-only dataset build and publishing tooling.
+.dataset/

@@ -1,0 +1,62 @@
+{
+  "request": {
+    "query": "appointment confirmation",
+    "mode": "hybrid",
+    "receivedRange": {
+      "start": "2025-01-01T00:00:00Z",
+      "end": "2026-01-01T00:00:00Z"
+    },
+    "groupBy": "message",
+    "limit": 10
+  },
+  "response": {
+    "appliedCategories": [],
+    "requestedMode": "hybrid",
+    "completeForRequestedMode": false,
+    "hits": [
+      {
+        "messageId": "ce3657fe-d648-4a31-a846-9cc6785d7f97",
+        "threadId": "6e0647b3-3496-4e03-ad5d-4db6fa5f2862",
+        "accountId": "691b941a-bc87-48a4-82ea-69150e5e00cc",
+        "receivedAt": "2025-09-08T14:00:00Z",
+        "categories": ["appointment"],
+        "excerpt": "Your appointment is confirmed for September 8.",
+        "provenance": {"source": "message", "projection": "redacted"}
+      },
+      {
+        "messageId": "f0bd2ff1-d780-43a1-9316-166a84e673c7",
+        "threadId": "7164dd01-f04c-47a1-8a56-6c22e322bad9",
+        "accountId": "0885e726-08ce-48ca-9244-0131c87c7d70",
+        "receivedAt": "2025-03-03T14:00:00Z",
+        "categories": ["appointment"],
+        "excerpt": "A reminder for your appointment next week.",
+        "provenance": {"source": "message", "projection": "redacted"}
+      }
+    ],
+    "coverage": [
+      {
+        "accountId": "691b941a-bc87-48a4-82ea-69150e5e00cc",
+        "provider": "gmail",
+        "scope": "authorized_collection",
+        "requestedRange": {"start": "2025-01-01T00:00:00Z", "end": "2026-01-01T00:00:00Z"},
+        "historyStart": null,
+        "asOf": "2026-11-29T12:00:00Z",
+        "effectiveMode": "keyword",
+        "completeIntervals": [],
+        "reasons": ["import_in_progress", "semantic_index_unavailable"]
+      },
+      {
+        "accountId": "0885e726-08ce-48ca-9244-0131c87c7d70",
+        "provider": "hotmail",
+        "scope": "authorized_collection",
+        "requestedRange": {"start": "2025-01-01T00:00:00Z", "end": "2026-01-01T00:00:00Z"},
+        "historyStart": null,
+        "asOf": "2026-11-29T12:00:00Z",
+        "effectiveMode": "hybrid",
+        "completeIntervals": [{"start": "2025-01-01T00:00:00Z", "end": "2026-01-01T00:00:00Z"}],
+        "reasons": []
+      }
+    ],
+    "nextCursor": null
+  }
+}

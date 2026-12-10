@@ -1,0 +1,199 @@
+import { categoryCatalog } from "../src/categories.ts";
+import { failure } from "../src/services.ts";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { Effect, Layer, ManagedRuntime } from "effect";
+import { Classifier } from "../src/classifier.ts";
+import { processClassification } from "../src/classification-worker.ts";
+import { search } from "../src/search.ts";
+import { definitions, validateFindings } from "../src/taxonomy.ts";
+import { openEmbeddedDemo } from "../scripts/embedded-db.ts";
+import { fixture, seed } from "../src/demo.ts";
+import { detector } from "./fixtures/privacy-detector.ts";
+import { decrypt, encrypt } from "../src/privacy.ts";
+
+const query = "how much money did i spend on bicycle parts?";
+test("bicycle parts are classified only when configured as a custom label", () => {
+  const body = "Replacement bicycle brake pads";
+  const label = "bicycle-parts";
+  const findings = { findings: [{ label, quote: body }] };
+  assert.deepEqual(validateFindings({ findings: [] }, body, definitions), []);
+  assert.throws(
+    () => validateFindings(findings, body, definitions),
+    /invalid category/,
+  );
+  assert.deepEqual(
+    validateFindings(findings, body, {
+      ...definitions,
+      [label]: "Bicycle components",
+    }),
+    [label],
+  );
+});
+test("ungrounded, unknown, or conditional claims cannot create a payment label", () => {
+  const labels = (body: string, quote: string) =>
+    validateFindings(
+      { findings: [{ label: "payment", quote }] },
+      body,
+      definitions,
+    );
+  assert.deepEqual(labels("Save $10", "You paid $10"), []);
+  assert.deepEqual(
+    labels("If you paid $50 then claim your prize", "you paid $50"),
+    [],
+  );
+  assert.deepEqual(
+    labels("We charged your card $24.", "We charged your card $24."),
+    ["payment"],
+  );
+  assert.throws(() =>
+    validateFindings(
+      { findings: [{ label: "administrator", quote: "foo" }] },
+      "foo",
+      definitions,
+    ),
+  );
+});
+
+test("model billing evidence can quote a dated service invoice subject", () => {
+  const subject = "Invoice for your 4/15/26 session";
+  const findings = { findings: [{ label: "bill", quote: subject }] };
+  assert.deepEqual(validateFindings(findings, subject + "\nYour document is ready.", definitions), ["bill"]);
+  assert.deepEqual(validateFindings(findings, subject + "\nPaid in full.", definitions), []);
+  assert.deepEqual(validateFindings(findings, "Example subject lines\n" + subject, definitions), []);
+});
+
+test("model invoices need evidence of original billing", () => {
+  const quote = "Amount due: $129";
+  const findings = { findings: [{ label: "invoice", quote }] };
+  assert.deepEqual(validateFindings(findings, "Your invoice\n" + quote, definitions), ["bill", "invoice"]);
+  assert.deepEqual(validateFindings(findings, "Your invoice is overdue\n" + quote, definitions), []);
+  assert.deepEqual(validateFindings(findings, "Payment reminder\n" + quote + ". Here is your invoice.", definitions), []);
+});
+
+test("historical worker, retries, corrections, revision fencing and authorized semantic filtering", async (t) => {
+  await detector(t);
+  const token = randomBytes(32).toString("hex");
+  process.env.DEMO_TOKEN = token;
+  process.env.CONTENT_KEY = randomBytes(32).toString("hex");
+  const { db, services } = await openEmbeddedDemo();
+  const original = globalThis.fetch;
+  globalThis.fetch = async () =>
+    Response.json({
+      data: [
+        { embedding: Array.from({ length: 384 }, (_, i) => (i === 0 ? 1 : 0)) },
+      ],
+    });
+  let fail = true,
+    block = false;
+  const started = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  const classifier = Layer.succeed(Classifier)({
+    mode: "auto",
+    version: "test-1",
+    vocabulary: definitions,
+    classify: (mail) =>
+      Effect.gen(function* () {
+        if (fail) {
+          return yield* failure(503, "classification_unavailable");
+        }
+        if (block) {
+          started.resolve();
+          yield* Effect.promise(() => release.promise);
+        }
+        return {
+          labels:
+            mail.body.includes("chainring") || mail.body.includes("clinic")
+              ? ["payment"]
+              : ["promotion"],
+          source: "rules+model" as const,
+          addressRulesComplete: true,
+        };
+      }),
+  });
+  const rt = ManagedRuntime.make(Layer.merge(services, classifier));
+  t.after(async () => {
+    release.resolve();
+    globalThis.fetch = original;
+    await rt.dispose();
+    await db.close();
+  });
+  await db.exec("SET ROLE gateway_writer");
+  await rt.runPromise(seed);
+  assert.equal(await rt.runPromise(processClassification()), "deferred");
+  await db.exec("UPDATE messages SET category_due=now()");
+  fail = false;
+  for (let i = 0; i < 3; i++)
+    assert.equal(await rt.runPromise(processClassification()), "classified");
+  assert.equal(await rt.runPromise(processClassification()), "idle");
+  // A completed classifier may abstain. Its empty assignment still counts as coverage.
+  await db.query("UPDATE messages SET category_labels=ARRAY[]::text[] WHERE id=$1", [fixture.other]);
+  const request = {
+    query: "bike parts",
+    mode: "semantic",
+    categories: ["payment", "payment"],
+  };
+  const asApi = () => db.exec("RESET ROLE; SET ROLE gateway_api");
+  await asApi();
+  for (const mode of ["keyword", "semantic", "hybrid"]) {
+    const broad = await rt.runPromise(search(token, { query, mode }));
+    assert.deepEqual(broad.appliedCategories, []);
+    const exploratory = await rt.runPromise(
+      search(token, { query, mode, categories: [] }),
+    );
+    assert.deepEqual(exploratory.appliedCategories, []);
+  }
+  const result = await rt.runPromise(search(token, request));
+  assert.deepEqual(
+    result.hits.map((h) => h.messageId),
+    [fixture.receipt],
+  );
+  assert.deepEqual(result.appliedCategories, ["payment"]);
+  assert.deepEqual(result.coverage[0].reasons, []);
+  await db.exec("RESET ROLE; SET ROLE gateway_writer");
+  const { rows: [originalSource] } = await db.query<{ payload: string }>("SELECT payload FROM messages WHERE id=$1", [
+    fixture.receipt,
+  ]);
+  const key = Buffer.from(process.env.CONTENT_KEY!, "hex");
+  const identity = [fixture.tenant, fixture.account, fixture.receipt].join("/");
+  const revised = encrypt(key, identity + "/2", decrypt(key, identity + "/1", originalSource.payload));
+  await db.query("UPDATE messages SET revision=2,projection_revision=2,payload=$2 WHERE id=$1", [fixture.receipt, revised]);
+  await asApi();
+  const changed = await rt.runPromise(search(token, request));
+  assert.deepEqual(changed.hits, []);
+  assert.ok(changed.coverage[0].reasons.includes("category_index_partial"));
+  await db.exec("RESET ROLE; SET ROLE gateway_writer");
+  // Restore the original revision for the encrypted fixture to be readable.
+  await db.query("UPDATE messages SET revision=1,projection_revision=1,payload=$2 WHERE id=$1", [fixture.receipt, originalSource.payload]);
+  block = true;
+  const slow = rt.runPromise(processClassification());
+  await started.promise;
+  await db.query(
+    "UPDATE messages SET category_lease=NULL,category_labels=ARRAY['custom'],category_source='owner' WHERE id=$1",
+    [fixture.receipt],
+  );
+  release.resolve();
+  assert.equal(await slow, "superseded");
+  await db.query(
+    "UPDATE messages SET category_labels=ARRAY['hidden'] WHERE id=$1",
+    [fixture.privateReply],
+  );
+  await asApi();
+  const catalog = await rt.runPromise(categoryCatalog(token));
+  assert.ok(catalog.categories.some((c) => c.label === "custom"));
+  assert.ok(!catalog.categories.some((c) => c.label === "hidden"));
+  await assert.rejects(rt.runPromise(categoryCatalog("invalid")));
+  assert.deepEqual(
+    (
+      await rt.runPromise(
+        search(token, {
+          query: "bicycle parts",
+          mode: "hybrid",
+          categories: ["custom"],
+        }),
+      )
+    ).hits.map((h) => h.messageId),
+    [fixture.receipt],
+  );
+});
