@@ -12,7 +12,7 @@
     "start": "node --env-file=.secrets/api.env src/main.ts serve",
     "demo": "node --env-file=.secrets/writer.env src/main.ts seed",
     "test": "node --test test/*.test.ts test/*.test.mjs",
-    "test:review-ui": "node --test scripts/review-browser.test.ts scripts/private-review-browser.test.ts",
+    "test:review-ui": "node --test scripts/review-browser.test.ts scripts/private-review-browser.test.ts scripts/legacy-review-browser.test.mjs",
     "test:dashboard-ui": "node --test scripts/workspace-browser.test.ts",
     "setup": "node scripts/setup.mjs",
     "db": "docker compose --env-file .secrets/compose.env up -d --wait --wait-timeout 75",
