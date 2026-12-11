@@ -103,3 +103,27 @@ replacing it, preserves thread source generations, and can restart after any
 committed batch. The reader keeps the RSA key for these nested historical
 objects. Follow-ups live only in the browser and upgrade locally after the
 reader verifies each old entry. Existing backups retain their original format.
+
+#### Hybrid deployment and rollback
+
+Deploy WI-001 compatibility checks and WI-002 (migration 038) before WI-003.
+On a rolling installation, set `SEMALITY_HYBRID_ENROLLMENT=paused` on every
+dashboard before upgrading. Apply database migration 040 after 038, then deploy
+the dual-format dashboard, review assets, gateway and workers to every replica.
+040 marks earlier OPAQUE vaults as requiring hybrid encryption. Such accounts
+pause new writes until recipient activation. Pre-OPAQUE accounts retain their
+existing wire format. Exercise a synthetic old review and verify both browser
+worker assets across serving replicas before setting the dashboard variable to
+`active` and restarting those processes. A completed installation defaults to
+`active`. Reload open pages to receive the matching reader before enrollment.
+
+To pause a rollout, restore `paused` on all dashboards. This prevents enrollment
+begins, finishes and historical upgrades. Accounts with hybrid ciphertext keep
+the same decryption path, and an already-enrolled writer uses its hybrid key.
+Stop background workers if all new writes must pause. Keep migrations 038/040,
+the OPAQUE sign-in path, both readers, the archived RSA recipient and the hybrid
+seed wrap. Reverting to a v1-only reader would make newer records unavailable.
+An owner can choose **Security → Upgrade saved review encryption** again after
+an interruption. The browser verifies the exact prepared envelope and original
+JWE before each replacement. Previously exported copies and backups retain their
+original protection.

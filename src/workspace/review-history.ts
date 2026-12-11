@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { decodeProtectedHeader } from "jose";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
+import { hybridEnrollmentEnabled } from "../identity/hybrid-review.ts";
 import { failure } from "../errors.ts";
 import { publicRecipient, sealHybridRecord } from "../review-hpke.ts";
 import { openReportRun } from "../tasks/report-runner.ts";
@@ -36,6 +37,7 @@ function position(o: Owner, cursor: unknown): Position {
 // of authorized, successful replacements leave this path.
 export const protectReviewHistory = (o: Owner, recipient: string, session: Buffer, cursor: unknown, confirmations?: unknown) => Effect.gen(function* () {
   const db = yield* SqlClient.SqlClient;
+  if (!hybridEnrollmentEnabled()) return yield* failure(503,"hybrid_enrollment_paused");
   const p = position(o, cursor);
   const proofs = new Set<string>();
   if (confirmations !== undefined) {
@@ -101,10 +103,10 @@ export const protectReviewHistory = (o: Owner, recipient: string, session: Buffe
       const staging = db`session_digest=${session} AND kind=${p.kind} AND bucket=${c.bucket} AND id=${c.id}`;
       if (confirmations === undefined) {
         const wrapped = yield* Effect.tryPromise({
-        try: () => sealHybridRecord(key.active_hybrid_id,pub,o.tenant,recipient,account,object,
+          try: () => sealHybridRecord(key.active_hybrid_id,pub,o.tenant,recipient,account,object,
           types[p.kind]+"/archive-v1",original,"srev2a"),
-        catch: () => failure(503,"review_encryption_failed"),
-      });
+          catch: () => failure(503,"review_encryption_failed"),
+        });
         yield* db`INSERT INTO review_archive_staging (session_digest,kind,bucket,id,key_id,original_hash,envelope)
           VALUES (${session},${p.kind},${c.bucket},${c.id},${key.active_hybrid_id},${digest},${wrapped}) ON CONFLICT DO NOTHING`;
         prepared.push({ account,object,type:types[p.kind],envelope:wrapped });

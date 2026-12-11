@@ -129,6 +129,7 @@ export async function managedHybrid(profile, legacyKey, call, readVault) {
     return restoreHybridRecipient(portable.key, tenant, recipient, card);
   };
   if (profile.hybrid) return restore(profile.hybrid);
+  if (profile.hybridEnrollmentPaused) return null;
   const newKey = await createHybridRecipient(portable.key, tenant, recipient);
   const path = "/api/account/recovery/hybrid/";
   try {

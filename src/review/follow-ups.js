@@ -61,6 +61,10 @@ export async function openFollowUps(token, profile, vault, seed = "") {
       const payload = utf8.encode(JSON.stringify({ ref: bookmark, status }));
       try {
         box = "srev2." + vault.hybrid.keyId + "." + encodeBytes(await vault.hybrid.seal(info, payload));
+        if (expected !== undefined) {
+          const copy = await hybridModule.openHybridRecord(vault,{accountId:scope,messageId:id},box,"semality-follow-up-v2");
+          if (JSON.stringify(copy) !== new TextDecoder().decode(payload)) throw Error("Follow-up upgrade could not be verified");
+        }
       } finally { payload.fill(0); }
     } else box = await new CompactEncrypt(
       utf8.encode(JSON.stringify({ ref: bookmark, status })),

@@ -6,6 +6,9 @@ import { publicRecipient, sealHybridRecord } from "../review-hpke.ts";
 import { managedKey } from "./store.ts";
 import type { Runner } from "./routes.ts";
 
+// Keep already-enrolled key lookup and decryption working throughout a
+// rolling deploy. Only the exact default/active setting permits new enrollment.
+export const hybridEnrollmentEnabled = () => (process.env.SEMALITY_HYBRID_ENROLLMENT ?? "active") === "active";
 const type = "semality-hybrid-enrollment-v1";
 const digest = (a: Buffer, b: Buffer) => createHash("sha256").update(a).update(b).digest();
 const required = (value: unknown, pattern: RegExp) => {
@@ -17,10 +20,11 @@ export const hybridProfile = (session: Buffer) => Effect.gen(function* () {
   const db = yield* SqlClient.SqlClient;
   const [row] = yield* db<{ hybrid: unknown; portable: { vaultId: string; revision: string; username: string } | null }>`
     SELECT public.hybrid_review_profile(${session}) AS hybrid, public.hybrid_review_vault(${session}) AS portable`;
-  return row;
+  return { ...row, ...(!hybridEnrollmentEnabled() && { hybridEnrollmentPaused: true }) };
 });
 
 export async function beginHybrid(run: Runner, session: Buffer, body: Record<string, unknown>) {
+  if (!hybridEnrollmentEnabled()) throw failure(503,"hybrid_enrollment_paused");
   const profile = await run(managedKey(session));
   const { hybrid, portable } = await run(hybridProfile(session));
   if (hybrid || !portable || !profile.key?.publicKey || portable.vaultId !== body.vaultId ||
@@ -51,6 +55,7 @@ export async function beginHybrid(run: Runner, session: Buffer, body: Record<str
 }
 
 export async function finishHybrid(run: Runner, session: Buffer, body: Record<string, unknown>) {
+  if (!hybridEnrollmentEnabled()) throw failure(503,"hybrid_enrollment_paused");
   const bytes = (value: unknown) => Buffer.from(required(value, /^[A-Za-z0-9_-]{43}$/), "base64url");
   const proof = digest(bytes(body.legacy), bytes(body.hybrid));
   const ok = await run(Effect.gen(function* () {
