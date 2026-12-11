@@ -165,14 +165,15 @@
         </form>
         <form id="recover-form" hidden>
           <label for="recovery-phrase">Recovery phrase</label>
-          <textarea
+          <input type="password" data-recovery-phrase
             id="recovery-phrase"
             autocomplete="off"
             autocapitalize="none"
             spellcheck="false"
-            rows="3"
+            data-bwignore="true"
+            data-1p-ignore="true"
             required
-          ></textarea>
+          />
           <button type="submit" id="recover-submit" class="button primary">
             Open Action Items
           </button>

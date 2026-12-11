@@ -72,6 +72,10 @@ export async function enablePasskeyUnlock(id, profile, jwk) {
   const credential = await assertion("unlock", id);
   if (credential.id !== id)
     throw Error("Select the passkey you are setting up.");
+  if (!credential.getClientExtensionResults().prf?.results?.first) {
+    await accountCall(endpoint + "finish", { credential: publicProof(credential) });
+    return { browserKey: await importPrivate(jwk) };
+  }
   const wrapped = await wrapPrivateKey(
     jwk,
     await wrapKey(credential),
@@ -83,6 +87,7 @@ export async function enablePasskeyUnlock(id, profile, jwk) {
     reviewWrap: wrapped,
   });
   await rememberKey(profile, key);
+  return { browserKey: null };
 }
 export async function unlockWithPasskey(profile) {
   const credential = await assertion("unlock");

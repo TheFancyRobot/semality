@@ -3,7 +3,8 @@ import { catalogExplanation, changedModelSelections, hydrateModelSelections } fr
 import { emailTypes, attentionLabels } from "../../review/email-types.js";
 import { priorities, actions } from "../../review/training-labels.js";
 import { mountReview } from "../../review/review.js";
-import { rememberedKey, restoreKey } from "/review/device-key.js";
+import { pasteRecoveryPhrase } from "../../review/phrase-input.js";
+import { rememberKey, rememberedKey, restoreKey } from "/review/device-key.js";
 import { openTaskReport, originalURL, unlockKey } from "/review/keyring.js";
 import {
   accountInvite,
@@ -34,6 +35,7 @@ import {
   takeFragment,
 } from "./account.js";
 const $ = (id) => document.getElementById(id);
+document.addEventListener("paste", pasteRecoveryPhrase);
 const pages = {
   overview: ["Overview", "layers-3"],
   review: ["Action Items", "inbox"],
@@ -854,14 +856,16 @@ function account() {
       : "")
   );
 }
-const phraseInput = '<label>Backup recovery phrase<textarea name="phrase" required autocomplete="off" spellcheck="false"></textarea></label>';
+const phraseField = (name = "phrase") =>
+  `<input type="password" name="${name}" data-recovery-phrase autocomplete="off" autocapitalize="none" spellcheck="false" data-bwignore="true" data-1p-ignore="true" required>`;
+const phraseInput = `<label>Backup recovery phrase${phraseField()}</label>`;
 async function setupPasskey(knownPhrase, existingId, prepared) {
   let profile = await accountReviewKey();
   const username = session.user.username;
   const canLink = !!profile.recoveryWrap ||
     (!profile.key && (!!knownPhrase || (await accountRecovery()).phraseResetAvailable));
   const needsPhrase = canLink && !knownPhrase;
-  const linkHelp = '<p>Enter your backup phrase once to link Action Items to your passkey. After that, use your device screen lock to unlock reviews.</p>';
+  const linkHelp = '<p>Enter your backup phrase to link Action Items to your passkey. If your passkey only supports sign-in, you can choose to remember reviews in this browser.</p>';
   async function openReviewKey(phrase) {
     const device = await deviceKeyModule();
     if (!profile.key) {
@@ -874,12 +878,25 @@ async function setupPasskey(knownPhrase, existingId, prepared) {
       throw Error("That phrase could not open your review key. Check your backup phrase and try again.");
     }
   }
+  async function finishLink(id, key) {
+    const previous = dialogSubmit;
+    const { browserKey } = await enablePasskeyUnlock(id, profile, key);
+    delete data.recovery;
+    if (!browserKey) return "Passkey ready for sign-in and review unlock.";
+    if (dialogSubmit !== previous || !$("modal").open) return;
+    confirmAction("Remember reviews in this browser?",
+      "Your passkey can sign you in here. This browser can remember the review key you just opened, so reviews open after either passkey or password sign-in. Lock Action Items or clear site data to forget the key.",
+      "Remember this browser", async () => {
+        if (!await rememberKey(profile, browserKey))
+          throw Error("This browser could not save the review key. Open Action Items with your backup phrase for this visit.");
+        clearReview();
+        return "Reviews unlocked in this browser. Your passkey is set up for sign-in only.";
+      }, false);
+  }
   if (existingId) {
     modalForm("Enable review unlock", linkHelp + phraseInput, async fields => {
       const key = await openReviewKey(fields.get("phrase"));
-      await enablePasskeyUnlock(existingId, profile, key);
-      delete data.recovery;
-      return "Your passkey can now unlock saved reviews.";
+      return finishLink(existingId, key);
     }, "Enable review unlock");
     return;
   }
@@ -893,8 +910,7 @@ async function setupPasskey(knownPhrase, existingId, prepared) {
     delete data.recovery;
     if (key) {
       try {
-        await enablePasskeyUnlock(id, profile, key);
-        return "Passkey ready for sign-in and review unlock.";
+        return await finishLink(id, key);
       } catch (err) {
         if (err.name === "NotSupportedError") return "Passkey saved for sign-in only. This passkey provider could not unlock reviews on this device.";
         return "Passkey saved for sign-in only. To finish linking Action Items, choose Enable review unlock in Security.";
@@ -1868,7 +1884,7 @@ function showForgot() {
     <fieldset class="form-grid"><legend>Reset with</legend>
     <label class="check"><input type="radio" name="method" value="phrase" checked>Recovery phrase (24 words)</label>
     <label class="check"><input type="radio" name="method" value="code">Reset code (smr1_)</label></fieldset>
-    <label id="phrase-field">Recovery phrase<textarea name="phrase" rows="4" autocomplete="off" spellcheck="false" required></textarea></label>
+    <label id="phrase-field">Recovery phrase${phraseField()}</label>
     <label id="code-field" hidden>Reset code<input name="code" autocomplete="off" spellcheck="false"></label>
     <label>New password<input type="password" name="password" autocomplete="new-password" required minlength="15"></label>
     <label>Confirm new password<input type="password" name="confirm" autocomplete="new-password" required minlength="15"></label>
@@ -1927,7 +1943,7 @@ async function rotatePhrase() {
     `<p class="dialog-help">${r.phraseResetAvailable ? "The current phrase stops working for password reset and for reopening your saved reviews." : "The current phrase was already used to reset your password. It still reopens your saved reviews until you replace it."} Save the new phrase before continuing.</p>` +
       kitHtml(username) +
       (key?.recoveryWrap
-        ? `<label>Current recovery phrase<textarea name="oldPhrase" rows="4" autocomplete="off" spellcheck="false" required></textarea></label>`
+        ? `<label>Current recovery phrase${phraseField("oldPhrase")}</label>`
         : key ? `<label>Existing review passphrase<input type="password" name="oldPassphrase" autocomplete="off" required></label>` : "") +
       savedCheck("I saved this new phrase separately."),
     async (f) => {
@@ -1976,7 +1992,7 @@ async function retireReviewPassphrase() {
   const keyring = await keyringModule();
   passwordForm("Retire old review passphrase",
     '<p>First confirm that your recovery phrase opens saved reviews in a fresh browser.</p>' +
-    '<label>Recovery phrase<textarea name="phrase" autocomplete="off" spellcheck="false" required></textarea></label>',
+    `<label>Recovery phrase${phraseField()}</label>`,
     async (fields) => {
       const proof = await recovery.phraseProof(fields.get("phrase"), canonical(session.user.username));
       const jwk = await recovery.unwrapPrivateKey(profile.recoveryWrap, proof.wrapKey, {
@@ -2026,7 +2042,7 @@ async function restoreReviews() {
   modalForm(
     "Restore saved reviews",
     `<p class="dialog-help">Enter your recovery phrase to unlock saved reviews in this browser.</p>
-    <label>Recovery phrase<textarea name="phrase" rows="4" autocomplete="off" spellcheck="false" required></textarea></label>`,
+    <label>Recovery phrase${phraseField()}</label>`,
     async (f) => {
       const device = await deviceKeyModule();
       let remembered;

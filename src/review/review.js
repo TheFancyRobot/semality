@@ -1,6 +1,7 @@
 import { activeRequest, conversationReviewState, conversationKey, messageSections } from "./conversation.js";
 import { emailTypes, attentionLabels } from "./email-types.js";
 import { priorities, actions } from "./training-labels.js";
+import { pasteRecoveryPhrase } from "./phrase-input.js";
 import {
   kinds,
   modelReviewVersion,
@@ -11,6 +12,7 @@ import {
 
 export function mountReview(root) {
   const lifetime = new AbortController();
+  root.addEventListener("paste", pasteRecoveryPhrase, { signal: lifetime.signal });
   const embedded = root !== document || document.body.classList.contains("embedded-review");
   const active = () => root === document || !root.host.closest("[hidden]");
   const signalFor = (signal) => signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
