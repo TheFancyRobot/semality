@@ -86,6 +86,8 @@ Track import lag by provider/scope, stalled jobs, index backlog, fallback rate, 
 
 ## Passkey sign-in and review unlock
 
+The sign-in form places a filled passkey button first and an outlined password submit button directly below the password field. Browsers without passkey support show password sign-in as the filled primary action.
+
 The account dashboard prefers discoverable WebAuthn credentials with user verification on its configured HTTPS hostname. Enrollment requires an active account session and password confirmation. Each ceremony uses a short-lived, browser-bound, single-use challenge and validates the configured origin and relying party. Successful assertions enter the existing account session lifecycle. Password sign-in and the offline recovery kit continue to work.
 
 A browser with WebAuthn PRF support can use a credential-specific secret to encrypt another copy of the existing review private key. This requires opening the original review key locally and confirming that the new encrypted copy opens. Only ciphertext and public credential metadata reach Semality. Recovery-phrase encryption remains independent. A new browser with access to the same PRF-capable credential can use that passkey to sign in and open the same saved reviews. A credential without PRF supports sign-in and the browser offers the recovery phrase for review unlock.

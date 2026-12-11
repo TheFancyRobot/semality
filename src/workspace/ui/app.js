@@ -1685,7 +1685,7 @@ function showAccountGate(message = "") {
   $("signin-error").textContent = "";
   const available = supportsPasskeys();
   $("passkey-signin").hidden = !available;
-  $("account-signin-button").className = available ? "btn quiet" : "btn primary";
+  $("account-signin-button").className = available ? "btn secondary" : "btn primary";
   $("account-signin-button").textContent = available ? "Sign in with password" : "Sign in";
   (available ? $("passkey-signin") : $("account-signin").elements.username).focus();
 }
