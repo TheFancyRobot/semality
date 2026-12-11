@@ -9,6 +9,10 @@ const unb64 = (text) =>
   Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
 const aad = (...parts) => utf8.encode(JSON.stringify(["semality/portable-vault/v1", ...parts]));
 let active = null;
+const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("semality-vault-lock") : null;
+channel?.addEventListener("message", event => {
+  if (event.data === "lock") active = null;
+});
 async function encrypt(key, bytes, context) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const boxed = new Uint8Array(
@@ -132,7 +136,11 @@ export async function unlockedVaultKey(username) {
     return null;
   }
   const profile = await response.json();
-  if (!profile.vault?.password_wrap || (username && profile.username !== username)) return null;
+  if (!profile.vault?.password_wrap) {
+    await forgetPortableVault();
+    return null;
+  }
+  if (username && profile.username !== username) return null;
   const { vault, lease } = profile;
   const key = active?.lease === lease ? active.key : await slot("get", lease).catch(() => null);
   if (!key) return null;
@@ -140,8 +148,9 @@ export async function unlockedVaultKey(username) {
   return { ...active, profile };
 }
 export async function forgetPortableVault() {
-  await slot("forget", active?.lease ?? "").catch(() => {});
   active = null;
+  await slot("forget", "").catch(() => {});
+  channel?.postMessage("lock");
 }
 export async function wrapLegacyRecipient(key, vaultId, profile, jwk) {
   const { readPrivateBytes, privateBytes } = await import("./keyring.js");

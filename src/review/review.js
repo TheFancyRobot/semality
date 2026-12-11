@@ -2023,6 +2023,7 @@ export function mountReview(root) {
       try {
         await device.forgetKey(vaultProfile);
         await (await import("/review/portable-vault.js")).forgetPortableVault();
+        signOutChannel?.postMessage({ type: "lock-reviews" });
       } catch {
         return lock("This browser could not forget the saved key.", "unavailable");
       }
@@ -2049,7 +2050,13 @@ export function mountReview(root) {
     typeof BroadcastChannel === "function"
       ? new BroadcastChannel("semality-account")
       : null;
-  signOutChannel?.addEventListener("message", (event) => {
+  signOutChannel?.addEventListener("message", async (event) => {
+    if (event.data?.type === "lock-reviews" && ui.managed) {
+      await (await import("/review/portable-vault.js")).forgetPortableVault();
+      lock();
+      void boot();
+      return;
+    }
     if (event.data?.type === "sign-out" && ui.managed) {
       lock("Your session ended. Sign in again to open Action Items.");
     }
