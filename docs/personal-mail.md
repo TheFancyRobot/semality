@@ -66,7 +66,7 @@ First-run ordering:
 
 1. Migrate the database (`npm run mailbox:migrate`). This provisions the dedicated `gateway_dashboard` login in `.secrets/mailbox/dashboard.env`. The dashboard requires that role and the migrated schema. Workers continue using the separate database credential in `worker.env`.
 2. Provision the default account with the superadmin role using `npm run mailbox:accounts -- bootstrap <username>`. The command needs an interactive terminal and prints a one-time `/dashboard/#invite=<token>` link. The token is stored only as a digest, expires after 24 hours, and can never be shown again.
-3. Open the link, choose a password and save the generated recovery kit. The browser generates a 24-word recovery phrase and an independent `smr1_…` reset code. Both are downloadable separately. The gateway receives recovery proofs and the encrypted review key. The phrase stays in the browser.
+3. Open the link and choose a password. It signs you in and opens your saved reviews on a new device. Your browser also generates an optional backup kit. Save the 24-word phrase if you want to recover encrypted reviews after losing your password. The independent `smr1_…` reset code restores sign-in access. Each is available as a separate download. The phrase stays in your browser.
 
 ### Account and organization roles
 
@@ -106,9 +106,9 @@ Recovery limits, consistent with [ADR 0005](decisions/0005-zero-access-review-st
 
 - The recovery phrase resets the sign-in password **and** can reopen the saved-review key. The reset code resets the password only; it cannot reopen saved reviews.
 - Consuming either factor is final: a used phrase cannot reset the password again until it is rotated in **Security**. Consuming the last remaining factor is refused.
-- The browser sets up the review key during account creation and remembers it in that browser. An existing account that predates this setup can enter its recovery phrase once in Action Items. A new browser also uses the recovery phrase. **Lock Action Items** removes that browser's saved key.
+- New managed accounts use the account password to open reviews on each device. **Lock Action Items** clears the local unlock and locks other open review tabs in that profile. Enter your account password to reopen them. An older account can enable one-password sign-in in **Security** after opening its existing recipient key. [Managed upgrade steps](security.md#upgrading-a-managed-instance)
 - Existing review passphrases still open the keys they originally protected. In **Security**, an account with an older key can rotate the recovery phrase to link it to saved reviews. After the phrase opens reviews in a fresh browser, use **Retire old review passphrase** to replace the old wrap without changing the saved reviews.
-- Saved reviews stay zero-access. Restoring the key opens the same saved ciphertext. If you lose every browser that remembers the key and every usable copy of the recovery phrase or original review passphrase, the operator and database backups cannot recover those reviews.
+- Saved reviews stay zero-access. Restoring the key opens the same saved ciphertext. If all working unlock methods are lost, the operator and database backups cannot recover the reviews. Keep a copy of the backup phrase available in case you lose your account password.
 
 Provider sign-in in account mode uses operator-registered first-party web OAuth clients (`GMAIL_WEB_CLIENT_ID`/`GMAIL_WEB_CLIENT_SECRET`, `HOTMAIL_WEB_CLIENT_ID`/`HOTMAIL_WEB_CLIENT_SECRET` in the provider settings; configured as pairs, with the callback URI `<DASHBOARD_ORIGIN>/api/account/oauth/<provider>/callback`). A missing pair leaves that connector unavailable with setup guidance; it never falls back to another registration. Existing native-CLI credentials keep refreshing with their original registration.
 
@@ -191,7 +191,7 @@ For a size warning, open **Review coverage** for a count by cause. [Action Items
 
 Action Items uses the system chat model and optional second reviewer. The deployment defaults run Qwen3.5-4B and Gemma 4 E2B locally. The selected review names its assessment model or pair. [Install the models, configure the queue and manage optional training contributions](action-items-training.md)
 
-In account mode, sign in to the dashboard and select your mailboxes in **Workspace settings**. Open **Action Items** from the sidebar. The browser uses the key set up during account creation. If you're on a new browser or created your account before automatic setup, use your 24-word recovery phrase once.
+In account mode, sign in to the dashboard and select your mailboxes in **Workspace settings**. Open **Action Items** from the sidebar. For a new or migrated account, signing in with your password unlocks the review key on that device. An older account continues to use its recovery phrase or original review passphrase until you enable one-password sign-in in **Security**.
 
 For a standalone local review, issue a credential with `npm run mailbox:review -- issue gmail` and paste it into [the local Action Items queue](http://127.0.0.1:3472/review/). Use `hotmail` for a connected personal Outlook.com mailbox. Each issue replaces the preceding credential and its scope. `npm run mailbox:review -- revoke` withdraws access. Private mailboxes in this mode use a review passphrase that stays in the browser. Another browser can use the same passphrase and a valid review credential.
 
