@@ -168,7 +168,7 @@ export function createRecoveryRoutes(deps: {
       kitVersion: status?.version ?? "1",
       wrapVersion: review.wrapVersion,
       hasReviewKey: review.hasKey,
-      hybridAvailable: !!(await run(hybridProfile(deps.sessionDigest(req)!))).portable,
+      ...(vault?.password_wrap && vault.recipient_id && { hybridAvailable: true }),
     });
   }
   // The account's own ciphertext for recovery: independent of a temporary review

@@ -107,8 +107,6 @@ export const protectReviewHistory = (o: Owner, recipient: string, session: Buffe
       });
         yield* db`INSERT INTO review_archive_staging (session_digest,kind,bucket,id,key_id,original_hash,envelope)
           VALUES (${session},${p.kind},${c.bucket},${c.id},${key.active_hybrid_id},${digest},${wrapped}) ON CONFLICT DO NOTHING`;
-        if (p.kind === "message" || p.kind === "label") yield* db`INSERT INTO disclosures
-          (tenant_id,principal_id,message_ids,operation) VALUES (${o.tenant},${recipient},ARRAY[${object}::uuid],'messages.read')`;
         prepared.push({ account,object,type:types[p.kind],envelope:wrapped });
         return false;
       }

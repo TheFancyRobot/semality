@@ -51,6 +51,26 @@ CREATE TABLE review_archive_staging (
 );
 CREATE INDEX review_archive_staging_expiry ON review_archive_staging(expires_at);
 GRANT SELECT,INSERT,DELETE ON review_archive_staging TO gateway_dashboard;
+-- Staging a private message for owner verification is a disclosure under the
+-- same session mapping and collection grant as a normal review read.
+CREATE FUNCTION public.audit_review_archive_read() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+BEGIN
+  INSERT INTO public.disclosures(tenant_id,principal_id,message_ids,operation)
+  SELECT i.tenant_id,i.principal_id,ARRAY[i.id],'messages.read'
+    FROM public.user_sessions s JOIN public.user_accounts a ON a.id=s.user_id AND a.disabled_at IS NULL
+    JOIN public.user_workspaces u ON u.user_id=a.id
+    JOIN public.private_review_items i ON (i.tenant_id,i.principal_id)=(u.tenant_id,u.review_principal_id)
+    JOIN public.access_grants g ON (g.tenant_id,g.principal_id,g.account_id,g.collection_id)=
+      (i.tenant_id,i.principal_id,i.account_id,i.collection_id)
+    WHERE s.digest=NEW.session_digest AND s.expires_at>now() AND s.last_seen_at>now()-interval '30 minutes'
+      AND g.read_messages AND (i.account_id,i.id)=(NEW.bucket,NEW.id);
+  IF NOT FOUND THEN RAISE EXCEPTION 'review scope changed'; END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.audit_review_archive_read() FROM PUBLIC;
+CREATE TRIGGER audit_review_archive_read AFTER INSERT ON review_archive_staging
+  FOR EACH ROW WHEN (NEW.kind IN ('message','label')) EXECUTE FUNCTION public.audit_review_archive_read();
 CREATE TABLE review_hybrid_challenges (
   session_digest bytea PRIMARY KEY REFERENCES user_sessions (digest) ON DELETE CASCADE,
   expected bytea NOT NULL CHECK (octet_length(expected)=32),
