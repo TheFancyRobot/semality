@@ -62,6 +62,17 @@ In account mode, `POST /v1/search` on the dashboard origin uses your sign-in ses
 
 The dashboard runs in account mode (`DASHBOARD_MODE=accounts`, the default) and serves only its configured origin (`DASHBOARD_ORIGIN`, default `http://127.0.0.1:3473`). Over HTTPS behind a trusted loopback proxy, set `DASHBOARD_TRUST_PROXY=true`. The dashboard accepts `http` origins only on its loopback socket. Sessions expire after eight hours or thirty idle minutes. Signing out revokes the current session. Changing or resetting a password, or disabling an account, revokes all of that account's sessions.
 
+### Sign in and unlock reviews with a passkey
+
+Open the account dashboard at its permanent HTTPS hostname. On your first visit with an existing account, sign in with your password, open **Security → Add a passkey**, and enter your backup recovery phrase to enable review unlock. Approve the device prompts. New accounts get the passkey prompt immediately after saving the recovery kit. **Security** shows whether each enrolled passkey can unlock reviews.
+
+On another phone or browser with access to the same passkey, choose **Sign in with a passkey**. A compatible browser and passkey provider can also open the existing review key during sign-in. When Action Items is locked, choose **Unlock with a passkey**. If the provider supports sign-in only, use the recovery phrase for reviews. Keep an offline copy of the phrase in case you lose access to your passkey provider. The separate reset code restores password access only.
+
+To enable review unlock for a sign-in-only passkey later, open **Security → Enable review unlock** and supply the phrase. For an older review key, link it to the phrase first under **Security → Rotate recovery phrase**. **Remove** revokes the selected credential and removes its encrypted copy of the review key from Semality. The independent recovery wrap continues to open the original reviews.
+
+For a tailnet deployment, dedicate a MagicDNS hostname to Semality. Run the mailbox migration, set `DASHBOARD_ORIGIN` to the full HTTPS origin, and point Tailscale Serve at the loopback account dashboard. For a default local instance the command on that dedicated node is `tailscale serve --bg http://127.0.0.1:3473`. Open the same hostname on your phone with Tailscale connected. The hostname scopes the passkey and changing it requires enrollment again. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
+
+
 First-run ordering:
 
 1. Migrate the database (`npm run mailbox:migrate`). This provisions the dedicated `gateway_dashboard` login in `.secrets/mailbox/dashboard.env`. The dashboard requires that role and the migrated schema. Workers continue using the separate database credential in `worker.env`.
@@ -106,7 +117,7 @@ Recovery limits, consistent with [ADR 0005](decisions/0005-zero-access-review-st
 
 - The recovery phrase resets the sign-in password **and** can reopen the saved-review key. The reset code resets the password only; it cannot reopen saved reviews.
 - Consuming either factor is final: a used phrase cannot reset the password again until it is rotated in **Security**. Consuming the last remaining factor is refused.
-- The browser sets up the review key during account creation and remembers it in that browser. An existing account that predates this setup can enter its recovery phrase once in Action Items. A new browser also uses the recovery phrase. **Lock Action Items** removes that browser's saved key.
+- The browser sets up the review key during account creation and remembers it in that browser. An existing account that predates this setup can enter its recovery phrase once in Action Items. A new browser can use a review-capable passkey or the recovery phrase. **Lock Action Items** removes that browser's saved key.
 - Existing review passphrases still open the keys they originally protected. In **Security**, an account with an older key can rotate the recovery phrase to link it to saved reviews. After the phrase opens reviews in a fresh browser, use **Retire old review passphrase** to replace the old wrap without changing the saved reviews.
 - Saved reviews stay zero-access. Restoring the key opens the same saved ciphertext. If you lose every browser that remembers the key and every usable copy of the recovery phrase or original review passphrase, the operator and database backups cannot recover those reviews.
 
@@ -191,7 +202,7 @@ For a size warning, open **Review coverage** for a count by cause. [Action Items
 
 Action Items uses the system chat model and optional second reviewer. The deployment defaults run Qwen3.5-4B and Gemma 4 E2B locally. The selected review names its assessment model or pair. [Install the models, configure the queue and manage optional training contributions](action-items-training.md)
 
-In account mode, sign in to the dashboard and select your mailboxes in **Workspace settings**. Open **Action Items** from the sidebar. The browser uses the key set up during account creation. If you're on a new browser or created your account before automatic setup, use your 24-word recovery phrase once.
+In account mode, sign in to the dashboard and select your mailboxes in **Workspace settings**. Open **Action Items** from the sidebar. The browser uses the key set up during account creation. On a new browser, use the passkey you enabled for review unlock or enter your backup phrase. Older accounts can set up their review key with the 24-word phrase.
 
 For a standalone local review, issue a credential with `npm run mailbox:review -- issue gmail` and paste it into [the local Action Items queue](http://127.0.0.1:3472/review/). Use `hotmail` for a connected personal Outlook.com mailbox. Each issue replaces the preceding credential and its scope. `npm run mailbox:review -- revoke` withdraws access. Private mailboxes in this mode use a review passphrase that stays in the browser. Another browser can use the same passphrase and a valid review credential.
 

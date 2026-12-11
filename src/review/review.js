@@ -15,6 +15,7 @@ export function mountReview(root) {
   const active = () => root === document || !root.host.closest("[hidden]");
   const signalFor = (signal) => signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
 
+  let passkeys;
   let vaultProfile = null;
   let unlockedVault = null;
   let keyring;
@@ -2107,6 +2108,8 @@ export function mountReview(root) {
     $("login").hidden = true;
     $("vault").hidden = false;
     paintHeader();
+    const passkeyReady = ui.managed && passkeys?.supportsPasskeys() && vaultProfile.unlockPasskeys?.length;
+    $("vault-passkey").hidden = !passkeyReady;
     $("vault-form").hidden = usePhrase;
     $("recover-form").hidden = !usePhrase;
     $("vault-cancel").hidden = ui.managed;
@@ -2136,7 +2139,8 @@ export function mountReview(root) {
             ? "Choose a throwaway passphrase of at least 15 characters to see the fictional sample reviews."
             : "Save and confirm the generated unlock secret. It protects your saved reviews."
           : "Your passphrase unlocks saved reviews in this browser.";
-    $(usePhrase ? "recovery-phrase" : generated ? "generated-passphrase" : "passphrase").focus();
+    if (passkeyReady) $("vault-help").textContent = "Use your passkey or enter your backup phrase below.";
+    $(passkeyReady ? "vault-passkey" : usePhrase ? "recovery-phrase" : generated ? "generated-passphrase" : "passphrase").focus();
   }
   function openVault(profile, key) {
     vaultProfile = profile;
@@ -2160,7 +2164,10 @@ export function mountReview(root) {
       if (attempt !== unlockAttempt) return;
       if (!ui.managed && !profile.required) return loadReview();
       keyring = await import("/review/keyring.js");
-      if (ui.managed) device = await import("/review/device-key.js");
+      if (ui.managed) {
+        device = await import("/review/device-key.js");
+        passkeys = await import("/review/passkeys.js");
+      }
       const remembered = ui.managed && profile.key ? await device.rememberedKey(profile) : null;
       if (attempt !== unlockAttempt) return;
       if (remembered) return openVault(profile, remembered);
@@ -2181,6 +2188,16 @@ export function mountReview(root) {
       lock("Could not open Action Items.", ui.managed ? "unavailable" : "credential");
     }
   }
+  $("vault-passkey").addEventListener("click", async () => {
+    const attempt = unlockAttempt, profile = vaultProfile;
+    $("vault-passkey").disabled = true;
+    try {
+      const key = await passkeys.unlockWithPasskey(profile);
+      if (attempt === unlockAttempt) await openVault(profile,key);
+    } catch {
+      if (attempt === unlockAttempt) $("vault-error").textContent = "Could not unlock with this passkey. Try again or use your recovery phrase.";
+    } finally { $("vault-passkey").disabled = false; }
+  });
   $("retry-session").addEventListener("click", () => void boot());
   $("other-unlock").addEventListener("click", () => showUnlock($("recover-form").hidden));
   $("vault-cancel").addEventListener("click", () => lock());

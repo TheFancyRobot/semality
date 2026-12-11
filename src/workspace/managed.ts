@@ -11,6 +11,7 @@ import { readBody } from "../http.ts";
 import { Content, Services } from "../services.ts";
 import { MailSource } from "../mailbox-sync.ts";
 import { serveReview } from "../review-assets.ts";
+import { passkeyRoutes } from "../identity/passkeys.ts";
 import { createRecoveryRoutes } from "../identity/recovery-routes.ts";
 import {
   ReviewKeyRegistration,
@@ -212,6 +213,7 @@ export function createManagedDashboard(opts: ManagedOptions) {
     organizations.routes.POST["/api/organizations/invitations/accept"];
   mounted.POST["/api/account/sharing/revoke"] =
     organizations.routes.POST["/api/account/sharing/revoke"];
+  Object.assign(mounted.POST, passkeyRoutes(run, config, routes).POST);
   // Recovery endpoints ride the same session and step-up guards as the rest of
   // the account surface.
   for (const method of ["GET", "POST"] as const)

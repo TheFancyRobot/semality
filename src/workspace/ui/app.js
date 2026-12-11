@@ -1,3 +1,4 @@
+import { supportsPasskeys, signInWithPasskey, registrationOptions, registerPasskey, enablePasskeyUnlock, unlockWithPasskey } from "/review/passkeys.js";
 import { catalogExplanation, changedModelSelections, hydrateModelSelections } from "./model-catalog.js";
 import { emailTypes, attentionLabels } from "../../review/email-types.js";
 import { priorities, actions } from "../../review/training-labels.js";
@@ -272,6 +273,9 @@ const messages = {
   user_missing: "No active account has that username.",
   workspace_claimed: "This workspace was already claimed by an account.",
   workspace_managed: "This workspace is managed by an account.",
+  invalid_passkey: "This passkey could not be verified. Try again or use your password.",
+  passkey_unlock_unavailable: "Use your recovery phrase to open saved reviews.",
+  passkey_unavailable: "Open Semality at its HTTPS hostname to use a passkey.",
   invalid_recovery_code: "Enter the reset code exactly as saved, starting with smr1_.",
   wrap_required: "Nothing to save: provide a new wrap.",
   invalid_recovery_wrap:
@@ -745,6 +749,11 @@ async function openReport(run) {
   };
   const saved = await rememberedKey(profile);
   if (saved) return show(saved);
+  if (supportsPasskeys() && profile.unlockPasskeys?.length) {
+    let key;
+    try { key = await unlockWithPasskey(profile); } catch { /* Offer the backup below. */ }
+    if (key) return show(key);
+  }
   modalForm("Unlock saved report",
     `<label>${profile.recoveryWrap ? "Recovery phrase" : "Review passphrase"}<input name="secret" required type="password" autocomplete="off"></label>`,
     async (form) => {
@@ -845,10 +854,39 @@ function account() {
       : "")
   );
 }
+const phraseInput = '<label>Backup recovery phrase<textarea name="phrase" required autocomplete="off" spellcheck="false"></textarea></label>';
+async function setupPasskey(knownPhrase, existingId, prepared) {
+  const profile = await accountReviewKey();
+  const username = session.user.username;
+  const needsPhrase = profile.key && profile.recoveryWrap && !knownPhrase;
+  const help = '<p>Use your device screen lock to sign in. A compatible passkey can also open your saved reviews.</p>';
+  if (existingId) {
+    modalForm("Enable review unlock", phraseInput, async fields => {
+      await enablePasskeyUnlock(existingId,profile,fields.get("phrase"),username);
+      delete data.recovery;
+      return "Your passkey can now unlock saved reviews.";
+    }, "Enable review unlock");
+    return;
+  }
+  const ask = prepared ? modalForm : passwordForm;
+  ask("Add a passkey", help + (needsPhrase ? '<label>Recovery phrase for review unlock (optional)<textarea name="phrase" autocomplete="off" spellcheck="false"></textarea></label>' : ""), async fields => {
+    const id = await registerPasskey(prepared ?? await registrationOptions(fields.get("current")));
+    delete data.recovery;
+    if (profile.recoveryWrap && (knownPhrase || fields.get("phrase"))) {
+      try {
+        await enablePasskeyUnlock(id,profile,knownPhrase || fields.get("phrase"),username);
+        return "Passkey ready for sign-in and review unlock.";
+      } catch {
+        return "Passkey saved for sign-in. To try review unlock again, open Security and choose Enable review unlock.";
+      }
+    }
+    return "Passkey saved for sign-in. You can set up review unlock in Security.";
+  }, "Create passkey");
+}
 function security() {
   const base = heading(
     "Security",
-    "Your sign-in password and the recovery kit that protects your saved reviews.",
+    "Manage passkeys, your password and your backup recovery phrase.",
   );
   if (!accounts)
     return (
@@ -878,7 +916,13 @@ function security() {
       : "Your original review passphrase opens this older key. Rotate your recovery phrase to link it to saved reviews.";
   return (
     base +
-    `<div class="forms"><section class="card"><h2>Sign-in password</h2><form data-form="password" class="form-grid">
+    `<div class="forms">${supportsPasskeys() ? `<section class="card"><h2>Passkeys</h2>
+      ${(r.passkeys ?? []).map(k => `<div class="row"><div class="grow"><strong>Passkey added ${escape(format(k.created))}</strong>
+      <small>${k.key_id ? "Sign-in and review unlock" : "Sign-in only"}</small></div><div class="actions">
+      ${!k.key_id && r.reviewKeyRecoverable ? button("passkey-enable","Enable review unlock",k.id,"btn quiet") : ""}
+      ${button("passkey-remove","Remove",k.id,"btn quiet")}</div></div>`).join("")}
+      ${button("passkey-add","Add a passkey","","btn primary")}</section>` : ""}
+    <section class="card"><h2>Sign-in password</h2><form data-form="password" class="form-grid">
     <label>Current password<input type="password" name="current" autocomplete="current-password" required></label>
     <label>New password<input type="password" name="password" autocomplete="new-password" required minlength="15"></label>
     <label>Confirm new password<input type="password" name="confirm" autocomplete="new-password" required minlength="15"></label>
@@ -1639,7 +1683,11 @@ function showAccountGate(message = "") {
   $("signup-button").hidden = !(session?.publicSignup || pending.invite);
   $("account-signin").elements.password.value = "";
   $("signin-error").textContent = "";
-  $("account-signin").elements.username.focus();
+  const available = supportsPasskeys();
+  $("passkey-signin").hidden = !available;
+  $("account-signin-button").className = available ? "btn quiet" : "btn primary";
+  $("account-signin-button").textContent = available ? "Sign in with password" : "Sign in";
+  (available ? $("passkey-signin") : $("account-signin").elements.username).focus();
 }
 function clearGate() {
   releaseKit();
@@ -1944,6 +1992,13 @@ async function restoreReviews() {
   if (!profile.key || !profile.recoveryWrap)
     throw Error("There is no recoverable saved-review key.");
   const username = session.user.username;
+  if (supportsPasskeys() && profile.unlockPasskeys?.length) {
+    try {
+      await unlockWithPasskey(profile);
+      clearReview();
+      return tell("Saved reviews unlocked in this browser.");
+    } catch { /* Offer the backup below. */ }
+  }
   modalForm(
     "Restore saved reviews",
     `<p class="dialog-help">Enter your recovery phrase to unlock saved reviews in this browser.</p>
@@ -2112,6 +2167,14 @@ async function perform(name, id) {
         orgId = id;
         navigate("organizations");
         return;
+      case "passkey-add": return setupPasskey();
+      case "passkey-enable": return setupPasskey(undefined,id);
+      case "passkey-remove":
+        return passwordForm("Remove passkey", "<p>This passkey will lose access to Semality.</p>", async fields => {
+          await accountCall("/api/account/passkeys/remove",{id,currentPassword:fields.get("current")});
+          delete data.recovery;
+          return "Passkey removed.";
+        }, "Remove passkey", true);
       case "recovery-phrase":
         await rotatePhrase();
         return;
@@ -2983,6 +3046,8 @@ async function signup(form) {
     phraseDigest: kit.phraseDigest,
     resetCodeDigest: kit.codeDigest,
   });
+  const prepared = supportsPasskeys()
+    ? await registrationOptions(form.elements.password.value).catch(() => null) : null;
   pending.invite = pending.inviteInfo = undefined;
   clearFields(form, ["password", "confirm"]);
   clearGate();
@@ -2997,6 +3062,7 @@ async function signup(form) {
     enrollmentFailed = true;
   }
   await showShell();
+  if (prepared) await setupPasskey(phrase, undefined, prepared);
   if (enrollmentFailed) tell("Use your recovery phrase when you first open Action Items.");
   await acceptOrgInvite();
 }
@@ -3089,6 +3155,20 @@ $("signin").addEventListener("submit", async (event) => {
   } finally {
     $("signin-button").disabled = false;
   }
+});
+$("passkey-signin").addEventListener("click", async () => {
+  $("passkey-signin").disabled = true;
+  $("signin-error").textContent = "";
+  try {
+    const message = await signInWithPasskey();
+    session = await accountSession();
+    await showShell();
+    await acceptOrgInvite();
+    if (message) tell(message);
+  } catch (err) {
+    $("signin-error").textContent = err.name === "NotAllowedError"
+      ? "Passkey sign-in was canceled or unavailable. Try again or use your password." : errorText(err);
+  } finally { $("passkey-signin").disabled = false; }
 });
 $("account-signin").addEventListener("submit", async (event) => {
   event.preventDefault();
