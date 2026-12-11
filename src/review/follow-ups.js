@@ -28,6 +28,7 @@ function openDatabase() {
 // derived server-side, never from a bearer or session value.
 export async function openFollowUps(token, profile, vault, seed = "") {
   const db = await openDatabase();
+  const hybridModule = vault?.hybridActive ? await import("/review/hybrid.js") : null;
   const identity = vault
     ? [vault.tenant, vault.recipient, vault.keyId].join("/")
     : seed || token;
@@ -43,7 +44,7 @@ export async function openFollowUps(token, profile, vault, seed = "") {
       );
   const decryptKey = vault?.key ?? encryptKey;
   const key = (ref) => hash(scope + "/" + ref.accountId + "/" + ref.messageId);
-  async function save(ref, status, initial = false) {
+  async function save(ref, status, initial = false, expected) {
     const id = await key(ref);
     const bookmark = {
       accountId: ref.accountId,
@@ -52,7 +53,20 @@ export async function openFollowUps(token, profile, vault, seed = "") {
       receivedAt: ref.receivedAt,
       ...(ref.encryptedReview && { encryptedReview: true }),
     };
-    const box = await new CompactEncrypt(
+    let box;
+    if (vault?.hybridActive) {
+      if (!vault.hybrid) throw Error("Unlock your review vault to save follow-ups");
+      const { reviewInfo, encodeBytes } = hybridModule;
+      const info = reviewInfo(vault.hybrid.keyId, vault.tenant, vault.recipient, scope, id, "semality-follow-up-v2");
+      const payload = utf8.encode(JSON.stringify({ ref: bookmark, status }));
+      try {
+        box = "srev2." + vault.hybrid.keyId + "." + encodeBytes(await vault.hybrid.seal(info, payload));
+        if (expected !== undefined) {
+          const copy = await hybridModule.openHybridRecord(vault,{accountId:scope,messageId:id},box,"semality-follow-up-v2");
+          if (JSON.stringify(copy) !== new TextDecoder().decode(payload)) throw Error("Follow-up upgrade could not be verified");
+        }
+      } finally { payload.fill(0); }
+    } else box = await new CompactEncrypt(
       utf8.encode(JSON.stringify({ ref: bookmark, status })),
     )
       .setProtectedHeader({
@@ -66,7 +80,10 @@ export async function openFollowUps(token, profile, vault, seed = "") {
       const tx = db.transaction("items", "readwrite");
       const items = tx.objectStore("items"),
         slot = [scope, id];
-      if (initial) {
+      if (expected !== undefined) {
+        const current = items.get(slot);
+        current.onsuccess = () => { if (current.result === expected) items.put(box,slot); };
+      } else if (initial) {
         const lookup = items.getKey(slot);
         lookup.onsuccess = () => {
           if (!lookup.result) items.put(box, slot);
@@ -76,17 +93,24 @@ export async function openFollowUps(token, profile, vault, seed = "") {
       tx.onabort = () => reject(tx.error);
     });
   }
-  async function records() {
+  async function records(upgrade = false) {
     const boxes = await new Promise((resolve, reject) => {
-      const request = db
-        .transaction("items")
-        .objectStore("items")
-        .getAll(IDBKeyRange.bound([scope], [scope, []]));
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+      const tx = db.transaction("items");
+      const store = tx.objectStore("items");
+      const range = IDBKeyRange.bound([scope], [scope, []]);
+      const values = store.getAll(range), keys = store.getAllKeys(range);
+      tx.oncomplete = () => resolve(values.result.map((box, i) => [keys.result[i][1], box]));
+      tx.onabort = () => reject(tx.error);
     });
     const rows = [];
-    for (const box of boxes) {
+    for (const [slot, box] of boxes) {
+      if (box.startsWith("srev2.")) {
+        if (!vault?.hybrid) throw Error("Unlock your review vault to open follow-ups");
+        const item = await hybridModule.openHybridRecord(vault, { accountId: scope, messageId: slot }, box, "semality-follow-up-v2");
+        if (slot !== await key(item.ref)) throw Error("Invalid follow-up");
+        rows.push(item);
+        continue;
+      }
       const { plaintext, protectedHeader } = await compactDecrypt(
         box,
         decryptKey,
@@ -99,9 +123,10 @@ export async function openFollowUps(token, profile, vault, seed = "") {
         const data = JSON.parse(new TextDecoder().decode(plaintext));
         if (
           protectedHeader.typ !== "semality-follow-up-v1" ||
-          protectedHeader.kid !== (await key(data.ref))
+          protectedHeader.kid !== slot || slot !== (await key(data.ref))
         )
           throw Error("Invalid follow-up");
+        if (upgrade && vault?.hybrid) await save(data.ref,data.status,false,box);
         rows.push(data);
       } finally {
         plaintext.fill(0);

@@ -6,6 +6,8 @@ The account dashboard resolves personal workspace access, deployment administrat
 
 New private review mailboxes keep original mail at the provider and encrypt saved review items for the owner's browser. The server-side searchable corpus described below applies to indexed self-hosted mailboxes. [Zero-access review storage decision](decisions/0005-zero-access-review-storage.md)
 
+Future changes to sign-in and recipient keys must keep previously saved records readable by their authorized owner. The [v1 browser compatibility test](../scripts/legacy-review-browser.test.mjs) opens frozen fictional messages, labels, thread assessments, task reports and local follow-ups using a standalone unlock secret or a managed recovery wrap. The [database upgrade test](../test/legacy-review-upgrade.test.mjs) loads the same records under the migration 036 schema and checks ciphertext, wrapped keys and access after subsequent migrations.
+
 The synchronization worker fetches a message by provider identity and normalizes it in bounded memory. With default redaction enabled, a local detector strips detected PII and secrets from the body, subject, address fields, quoted history, filenames and other free text before the first durable content write. Omit unnecessary headers, raw MIME, attachments and reversible placeholder mappings. Use opaque participant IDs if needed and limit address filtering to permitted identities. Connection and credential records are separate from searchable email content.
 
 Store one message payload per tenant/account/message revision using application-side authenticated envelope encryption. Bind ciphertext to its tenant, account, message and revision, and hold the key-encryption key outside PostgreSQL. Record whether the payload was redacted so search and read responses report provenance accurately. Derive full-text terms from the stored payload. Restrict raw terms to signed-in owner keyword retrieval and require verified redaction before embedding any message or chunk. Migration 030 removes vectors and pending jobs from raw and unverified revisions. Persist vectors with their source revision, model, dimensions and policy version. A failed required detector leaves only an opaque retry reference. A failed embedding leaves keyword search available and semantic coverage pending. Domain-specific interpretation belongs to consuming applications.
@@ -83,3 +85,47 @@ For hosted SOC 2 readiness, privileged access changes, support access, sensitive
 Bootstrap the first operator through a one-time local CLI flow. Require authentication and TLS for remote use. CLI commands should call administrative services for setup, grants, policy inspection, failed jobs, retry/cancel, export and deletion. The hosted deployment can use a managed database, separate key service, private worker networks and per-tenant quotas. The self-host deployment uses separately mounted key material and encrypted volumes/backups. Document that SQL indexes require trusted database access to their searchable representation.
 
 Track import lag by provider/scope, stalled jobs, index backlog, fallback rate, disclosure volume, audit failures, and latency during backfill. Use bounded tag cardinality and a content-free telemetry allowlist. Export only when the caller, provider terms and retention policy permit it. Apply deletion across payloads, search data, derived artifacts and backups. Gate restored data on reconciliation with current deletion records. External event delivery can be added later by authorizing the subscriber and projecting data at delivery time.
+
+### Planned single-password access to managed reviews
+
+Managed clients can enroll an RFC 9807 OPAQUE registration for their canonical username. The credential exchange authenticates a new or existing dashboard session. Its client-only export key derives a purpose-specific AES wrapping key in the browser. A random 256-bit vault key wraps recipient material and has separate password and recovery wraps. The server receives registration records and ciphertext. A different browser can recover the vault through the same account password. Historical review key IDs, terms of authorization and standalone review credentials continue to govern legacy reads.
+
+Migration authenticates the existing account and requires an existing owner unlock to transfer a historical recipient key. A remembered nonextractable key alone cannot be copied into a portable vault. Registration and the verified new wraps must commit together under the account credential version before the old login method is retired. Password change rewraps the same vault. A reset without data recovery preserves the inaccessible vault and historical ciphertext. Browser-side secret handling, recovery, rate limits, session invalidation and old-client behavior must be exercised before rollout.
+### Planned saved-review key migration
+
+Managed accounts with a portable, client-opened vault can enroll an independent hybrid recipient. Keep the original RSA profile and its key ID so existing message reviews, labels, thread assessments, reports and browser bookmarks keep their current decryption path. New records select an explicit envelope version and bind the tenant, recipient, mailbox, record type, object and encryption key. The browser restores hybrid private material from an authenticated vault wrap. The worker only receives the public recipient. A mixed deployment must reject an obsolete writer attempting to save a classical envelope after hybrid activation. The candidate suite uses the Go standard library implementation of HPKE with MLKEM768-X25519, HKDF-SHA256 and ChaCha20-Poly1305. The PQ HPKE group is currently specified in an IETF draft.
+
+The planned historical upgrade is an owner action in Security. The service
+encrypts the exact persisted RSA JWE inside a recipient-bound hybrid envelope.
+Both layers authenticate the original object and purpose. This keeps
+worker-authored reports and their source snapshots intact and gives the client
+no API for supplying replacement report content. The operation reuses live
+review grants and report/source checks, compares each old ciphertext before
+replacing it, preserves thread source generations, and can restart after any
+committed batch. The reader keeps the RSA key for these nested historical
+objects. Follow-ups live only in the browser and upgrade locally after the
+reader verifies each old entry. Existing backups retain their original format.
+
+#### Hybrid deployment and rollback
+
+Deploy WI-001 compatibility checks and WI-002 (migration 038) before WI-003.
+On a rolling installation, set `SEMALITY_HYBRID_ENROLLMENT=paused` on every
+dashboard before upgrading. Apply database migration 040 after 038, then deploy
+the dual-format dashboard, review assets, gateway and workers to every replica.
+040 marks earlier OPAQUE vaults as requiring hybrid encryption. Such accounts
+pause new writes until recipient activation. Pre-OPAQUE accounts retain their
+existing wire format. Exercise a synthetic old review and verify both browser
+worker assets across serving replicas before setting the dashboard variable to
+`active` and restarting those processes. A completed installation defaults to
+`active`. Reload open pages to receive the matching reader before enrollment.
+
+To pause a rollout, restore `paused` on all dashboards. This prevents enrollment
+begins, finishes and historical upgrades. Accounts with hybrid ciphertext keep
+the same decryption path, and an already-enrolled writer uses its hybrid key.
+Stop background workers if all new writes must pause. Keep migrations 038/040,
+the OPAQUE sign-in path, both readers, the archived RSA recipient and the hybrid
+seed wrap. Reverting to a v1-only reader would make newer records unavailable.
+An owner can choose **Security → Upgrade saved review encryption** again after
+an interruption. The browser verifies the exact prepared envelope and original
+JWE before each replacement. Previously exported copies and backups retain their
+original protection.

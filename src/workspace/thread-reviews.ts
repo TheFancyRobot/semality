@@ -5,7 +5,7 @@ import { Content } from "../services.ts";
 import { failure } from "../errors.ts";
 import { listingEligibility } from "../listing-projection.ts";
 import { open, seal } from "../privacy.ts";
-import { importRecipient, sealReview } from "../private-review.ts";
+import { activeRecipient, sealReview } from "../private-review.ts";
 import type { ReviewPublicKey } from "../review-keys.ts";
 import { reviewPrincipal } from "../review-grant.ts";
 import { threadPolicy } from "../thread-attention.ts";
@@ -162,8 +162,8 @@ export const processThreadReview = (tenant: string) =>
         }>`SELECT public_key FROM review_keys WHERE tenant_id=${tenant}
         AND principal_id=${row.principal} AND key_id=${row.key_id}`;
         if (!k) return yield* failure(409, "thread_key_changed");
-        const recipient = yield* importRecipient(
-          row.principal,
+        const recipient = yield* activeRecipient(
+          tenant, row.principal,
           row.key_id,
           k.public_key,
         );

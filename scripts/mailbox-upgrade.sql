@@ -129,4 +129,12 @@ SELECT NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='pu
 \if :needs_system_inference
 \i /docker-entrypoint-initdb.d/036-system-inference.sql
 \endif
+SELECT to_regclass('public.account_vaults') IS NULL AS needs_opaque_vaults \gset
+\if :needs_opaque_vaults
+\i /docker-entrypoint-initdb.d/038-opaque-account-vaults.sql
+\endif
+SELECT to_regclass('public.review_hybrid_keys') IS NULL AS needs_hybrid_reviews \gset
+\if :needs_hybrid_reviews
+\i /docker-entrypoint-initdb.d/040-hybrid-review-keys.sql
+\endif
 SELECT pg_advisory_unlock(861275413);

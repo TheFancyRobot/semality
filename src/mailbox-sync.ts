@@ -16,7 +16,7 @@ import { GmailImportPace, gmailImportPacer, MailboxError, readPage, listFolders,
 import { prepareChange, storeChange, folderKeys, localId } from "./mail-projection.ts";
 import { reviewPrincipal } from "./review-grant.ts";
 import {
-  importRecipient,
+  activeRecipient,
   storePrivateReview,
   type Recipient,
 } from "./private-review.ts";
@@ -482,8 +482,8 @@ export const syncMailbox = (provider: Provider, rebuild = false) =>
             }>`SELECT key_id,public_key FROM review_keys
               WHERE tenant_id=${op.tenant} AND principal_id=${row.principal}`;
             if (!profile) return yield* failure(409, "review_key_required");
-            recipient = yield* importRecipient(
-              row.principal,
+            recipient = yield* activeRecipient(
+              op.tenant, row.principal,
               profile.key_id,
               profile.public_key,
             );
@@ -737,6 +737,7 @@ const purgeAccount = (tenant: string, account: string) =>
       WHERE tenant_id=${tenant} AND id=${account} RETURNING review_principal`;
     if (removed?.review_principal)
       yield* db`DELETE FROM review_keys WHERE tenant_id=${tenant} AND principal_id=${removed.review_principal}
+        AND NOT hybrid_required AND active_hybrid_id IS NULL
         AND NOT EXISTS (SELECT FROM accounts WHERE tenant_id=${tenant} AND review_principal=${removed.review_principal})
         AND NOT EXISTS (
           SELECT FROM report_tasks t JOIN user_workspaces u USING (tenant_id)

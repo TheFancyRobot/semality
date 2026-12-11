@@ -2,7 +2,7 @@ import { emailTypes } from "../review/email-types.js";
 import { priorities, actions } from "../review/training-labels.js";
 import { seal } from "../privacy.ts";
 import { Content } from "../services.ts";
-import { importRecipient, sealReview } from "../private-review.ts";
+import { activeRecipient, sealReview } from "../private-review.ts";
 import type { ReviewPublicKey } from "../review-keys.ts";
 import { createHash } from "node:crypto";
 import { Effect } from "effect";
@@ -108,7 +108,7 @@ export const sendTrainingExample = (o: Owner, c: Collector | null, f: Fields) =>
         FROM private_review_items i JOIN review_keys k USING (tenant_id,principal_id,key_id)
         WHERE i.tenant_id=${o.tenant} AND i.account_id=${account} AND i.id=${message} AND i.principal_id=${principal}`;
       if (privateKey) {
-        const recipient = yield* importRecipient(principal,privateKey.key_id,privateKey.public_key);
+        const recipient = yield* activeRecipient(o.tenant,principal,privateKey.key_id,privateKey.public_key);
         const envelope = yield* sealReview(o.tenant,account,message,recipient,"semality-review-labels-v1",annotation);
         yield* db`UPDATE private_review_items SET label_envelope=${envelope} WHERE tenant_id=${o.tenant}
           AND account_id=${account} AND id=${message} AND principal_id=${principal}`;

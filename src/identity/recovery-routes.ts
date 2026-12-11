@@ -1,3 +1,7 @@
+import { accountVault, isOpaqueCredential, type opaqueExchange, vaultFrame } from "./opaque.ts";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+import { beginHybrid, finishHybrid, hybridProfile } from "./hybrid-review.ts";
 import { failure } from "../errors.ts";
 import { readBody } from "../http.ts";
 import { verifiedKeyId, verifiedRecoveryWrap } from "../review-keys.ts";
@@ -30,6 +34,7 @@ const decimal = (value: unknown) => {
 // touches the password and its own factor only, and never a review wrap.
 export function createRecoveryRoutes(deps: {
   run: Runner;
+  exchange: ReturnType<typeof opaqueExchange>;
   config: IdentityConfig;
   authenticate: (req: Parameters<Handler>[0], touch?: boolean) => Promise<Principal | null>;
   stepUp: (
@@ -48,8 +53,7 @@ export function createRecoveryRoutes(deps: {
     const body = await fields(req);
     const username = identity.usernameFor(body.username);
     const method = body.method;
-    if (method !== "phrase" && method !== "code")
-      throw failure(400, "invalid_option");
+    if (method !== "phrase" && method !== "code") throw failure(400, "invalid_option");
     const budget = await deps.meter(req, username);
     if (!budget.allowed) {
       res.setHeader("retry-after", String(budget.retryAfter));
@@ -66,10 +70,7 @@ export function createRecoveryRoutes(deps: {
               identity.digestBytes(body.proof),
             ]),
           )
-        : resetCodeDigest(body.proof);
-    const newPassword = identity.normalizePassword(body.newPassword);
-    if (await identity.weakPasswordDenied(newPassword, username))
-      throw failure(400, "weak_password");
+        : resetCodeDigests(body.proof);
     const account = await run(identity.lookupAccount(username));
     const kit = account ? await run(identity.recoveryRow(account.id)) : null;
     const stored =
@@ -80,23 +81,68 @@ export function createRecoveryRoutes(deps: {
           : kit.reset_code_digest;
     // Unknown user, missing factor, disabled account, consumed or replayed
     // credential: one indistinguishable answer.
-    if (!account || account.disabled_at || !stored || !matches(stored, expected)) {
+    const valid = Array.isArray(expected)
+      ? expected.map(digest => matches(stored,digest)).includes(true)
+      : matches(stored,expected);
+    if (!account || account.disabled_at || !valid) {
       await run(identity.audit("recovery.failure"));
       throw failure(401, "invalid_recovery");
     }
     const version = Number(kit!.version);
     // Hashing runs outside the lock; the mutation re-checks the digest under it.
-    const hashed = await hashPassword(newPassword);
+    const enrolled = isOpaqueCredential(account.password_hash);
+    if (body.prepare === true) {
+      const vault = enrolled && method === "phrase" ? await run(accountVault(account.id)) : null;
+      return json(res, 200, {
+        enrolled,
+        vault: vault && {
+          vault_id: vault.vault_id,
+          recovery_wrap: vault.recovery_wrap,
+          revision: vault.revision,
+        },
+      });
+    }
+    let hashed: string;
+    if (enrolled) {
+      hashed = await deps.exchange.finish(
+        username,
+        body.registrationProof,
+        "register",
+        "/api/account/password/reset",
+      );
+    } else {
+      const next = identity.normalizePassword(body.newPassword);
+      if (await identity.weakPasswordDenied(next, username)) throw failure(400, "weak_password");
+      hashed = await hashPassword(next);
+    }
+    const nextWrap = enrolled && method === "phrase" ? vaultFrame(body.passwordWrap) : null;
     const applied = await run(
-      identity.applyPasswordReset(account.id, method, hashed, version),
+      Effect.gen(function* () {
+        const db = yield* SqlClient.SqlClient;
+        return yield* db.withTransaction(
+          Effect.gen(function* () {
+            const [current] = yield* db`SELECT id FROM user_accounts WHERE id=${account.id}
+          AND password_hash=${account.password_hash} AND disabled_at IS NULL FOR UPDATE`;
+            if (!current || !(yield* identity.applyPasswordReset(account.id, method, hashed, version)))
+              return false;
+            if (enrolled) {
+              const updated =
+                yield* db`UPDATE account_vaults SET password_wrap=${nextWrap},revision=revision+1
+            WHERE user_id=${account.id} AND (${method === "code"} OR (revision::text=${String(body.revision)}
+            AND vault_id::text=${String(body.vaultId)})) RETURNING user_id`;
+              if (!updated.length) return yield* failure(409, "recovery_changed");
+            }
+            return true;
+          }),
+        );
+      }),
     );
     if (!applied) throw failure(401, "invalid_recovery");
-    await run(
-      identity.audit("password.reset", { actor: account.id }),
-    );
+    await run(identity.audit("password.reset", { actor: account.id }));
     const after = await run(identity.recoveryProfile(account.id));
     return json(res, 200, {
       reset: true,
+      ...(enrolled ? {enrolled: true} : {}),
       // Only the used login factor was consumed: the same phrase still opens the
       // local data wrap until the user rotates it.
       dataRecoveryAvailable: after.recoverable,
@@ -109,13 +155,20 @@ export function createRecoveryRoutes(deps: {
     if (!principal) throw failure(401, "account_session_required");
     const status = await run(identity.recoveryStatus(principal.id));
     const review = await run(identity.recoveryProfile(principal.id));
+    const vault = await run(accountVault(principal.id));
     return json(res, 200, {
+      ...(vault ? {
+        opaqueEnrolled: true,
+        needsRecipientTransfer: !!vault.password_wrap && review.hasKey && !vault.recipient_id,
+        needsVaultRecovery: vault.password_wrap === null,
+      } : {}),
       phraseResetAvailable: status?.phrase === true,
       passwordCodeAvailable: status?.code === true,
       reviewKeyRecoverable: review.recoverable,
       kitVersion: status?.version ?? "1",
       wrapVersion: review.wrapVersion,
       hasReviewKey: review.hasKey,
+      ...(vault?.password_wrap && vault.recipient_id && { hybridAvailable: true }),
     });
   }
   // The account's own ciphertext for recovery: independent of a temporary review
@@ -126,10 +179,13 @@ export function createRecoveryRoutes(deps: {
     const digest = deps.sessionDigest(req);
     if (!digest) throw failure(401, "invalid_session");
     const profile = await run(identity.managedKey(digest));
+    const vault = await run(accountVault(principal.id));
     return json(res, 200, {
+      ...(vault ? {passwordUnlock: !!vault.password_wrap && (!profile.key || vault.recipient_id === profile.key.keyId)} : {}),
       tenant: profile.tenant,
       recipient: profile.recipient,
       key: profile.key,
+      ...await run(hybridProfile(digest)),
       recoveryWrap: profile.recoveryWrap,
       kitVersion: profile.kitVersion,
     });
@@ -242,45 +298,75 @@ export function createRecoveryRoutes(deps: {
         }),
       );
     }
-    let version: string;
-    if (recoveryWrap) {
-      // Version bump, proof rotation and the re-wrapped recovery wrap commit in
-      // one definer transaction, so a stale version changes nothing partially.
-      const digest = deps.sessionDigest(req);
-      if (!digest) throw failure(401, "invalid_session");
-      const written = await run(
-        identity.writeManagedKey(digest, {
-          op: "rotate_kit",
-          keyId,
-          wrapVersion,
-          kitVersion: String(expectVersion),
-          phraseDigest: body.phraseDigest,
-          recoveryWrap,
-          ...(body.wrappedPrivateKey === undefined
-            ? {}
-            : { wrappedPrivateKey: text(body.wrappedPrivateKey, 8192) }),
-        }),
-      );
-      version = written.kitVersion !== undefined ? written.kitVersion : String(expectVersion + 1);
-    } else {
-      const written = await run(
-        identity.writeRecovery(userId, {
-          expectVersion,
-          ...(phrase === null ? {} : { phrase }),
-          ...(code === null ? {} : { code }),
-        }),
-      );
-      version = written.version;
-    }
+    const vaultRecovery =
+      phrase && isOpaqueCredential(stepped.stored) ? vaultFrame(body.vaultRecoveryWrap) : null;
+    const version = await run(
+      Effect.gen(function* () {
+        const db = yield* SqlClient.SqlClient;
+        return yield* db.withTransaction(
+          Effect.gen(function* () {
+            const digest = deps.sessionDigest(req);
+            yield* db`SELECT id FROM user_accounts WHERE id=${userId} FOR UPDATE`;
+            if (!digest || !(yield* identity.verifiedSessionRole(digest, userId, stepped.stored)))
+              return yield* failure(401, "invalid_credentials");
+            if (!(yield* identity.recoveryRow(userId))) {
+              if (expectVersion !== 1) return yield* failure(409, "recovery_changed");
+              yield* db`INSERT INTO user_recovery(user_id,version,phrase_digest,reset_code_digest)
+            VALUES(${userId},1,${phrase},${code})`;
+              if (!recoveryWrap) return "1";
+            }
+            if (vaultRecovery) {
+              const updated =
+                yield* db`UPDATE account_vaults SET recovery_wrap=${vaultRecovery},revision=revision+1
+            WHERE user_id=${userId} AND vault_id::text=${String(body.vaultId)} AND revision::text=${String(body.vaultRevision)} RETURNING user_id`;
+              if (!updated.length) return yield* failure(409, "recovery_changed");
+            }
+            if (recoveryWrap) {
+              // Version bump, proof rotation and the re-wrapped recovery wrap commit in
+              // one definer transaction, so a stale version changes nothing partially.
+              const digest = deps.sessionDigest(req);
+              if (!digest) throw failure(401, "invalid_session");
+              const written = yield* identity.writeManagedKey(digest, {
+                op: "rotate_kit",
+                keyId,
+                wrapVersion,
+                kitVersion: String(expectVersion),
+                phraseDigest: body.phraseDigest,
+                recoveryWrap,
+                ...(body.wrappedPrivateKey === undefined
+                  ? {}
+                  : { wrappedPrivateKey: text(body.wrappedPrivateKey, 8192) }),
+              });
+              return written.kitVersion !== undefined ? written.kitVersion : String(expectVersion + 1);
+            } else {
+              const written = yield* identity.writeRecovery(userId, {
+                expectVersion,
+                ...(phrase === null ? {} : { phrase }),
+                ...(code === null ? {} : { code }),
+              });
+              return written.version;
+            }
+          }),
+        );
+      }),
+    );
     await run(identity.audit("recovery.kit", { actor: userId }));
     return json(res, 200, { version });
   }
+  const hybridHandler = (handler: typeof beginHybrid | typeof finishHybrid): Handler => async (req, res) => {
+    const principal = await deps.authenticate(req, true);
+    const session = deps.sessionDigest(req);
+    if (!principal || !session) throw failure(401, "account_session_required");
+    return json(res, 200, await handler(run, session, await fields(req)));
+  };
   const routes: RouteMap = {
     GET: {
       "/api/account/recovery": recoveryState,
       "/api/account/recovery/review-key": reviewKey,
     },
     POST: {
+      "/api/account/recovery/hybrid/begin": hybridHandler(beginHybrid),
+      "/api/account/recovery/hybrid/finish": hybridHandler(finishHybrid),
       "/api/account/password/reset": passwordReset,
       "/api/account/recovery/review-key": submitReviewKey,
       "/api/account/recovery/kit": recoveryKit,
@@ -288,13 +374,14 @@ export function createRecoveryRoutes(deps: {
   };
   return routes;
 }
-const resetCodeDigest = (value: unknown) => {
+const resetCodeDigests = (value: unknown) => {
   const raw = text(value, 80);
   if (!raw.startsWith("smr1_")) throw failure(400, "invalid_recovery_code");
-  return identity.sha256(
-    Buffer.concat([
-      Buffer.from("semality/password-code/v1:", "utf8"),
-      identity.digestBytes(raw.slice("smr1_".length)),
-    ]),
-  );
+  const secret = identity.digestBytes(raw.slice("smr1_".length));
+  const namespace = Buffer.from("semality/password-code/v1:");
+  // Older dashboard builds re-encoded the decimal string representation of a
+  // Uint8Array. Accept those saved 256-bit codes with the same one-time semantics.
+  const previousNamespace = Buffer.from(Array.from(namespace).join(","));
+  return [namespace, previousNamespace].map(prefix =>
+    identity.sha256(Buffer.concat([prefix,secret])));
 };

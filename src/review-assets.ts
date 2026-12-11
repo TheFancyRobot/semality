@@ -26,7 +26,12 @@ const files: Record<string, string> = {
   "conversation.js": "text/javascript; charset=utf-8",
   "review.js": "text/javascript; charset=utf-8",
   "follow-ups.js": "text/javascript; charset=utf-8",
+  "hybrid.js": "text/javascript; charset=utf-8",
+  "hpke-worker.js": "text/javascript; charset=utf-8",
+  "vendor/hpke/wasm_exec.js": "text/javascript; charset=utf-8",
+  "vendor/hpke/review.wasm": "application/wasm",
   "keyring.js": "text/javascript; charset=utf-8",
+  "portable-vault.js": "text/javascript; charset=utf-8",
   "device-key.js": "text/javascript; charset=utf-8",
   "recovery.js": "text/javascript; charset=utf-8",
   "triage.js": "text/javascript; charset=utf-8",
@@ -69,6 +74,9 @@ export async function serveReview(
       "; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors " +
       (path === "/review/embedded" ? "'self'" : "'none'"),
   );
+  if (path === "/review/hpke-worker.js") {
+    res.setHeader("content-security-policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'");
+  }
   res.setHeader("x-content-type-options", "nosniff");
   res.setHeader("referrer-policy", "no-referrer");
   if (await reload.serve(path, res, reloadEnabled)) return true;

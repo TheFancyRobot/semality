@@ -3,7 +3,7 @@ import { Cause, Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { failure, GatewayError } from "../errors.ts";
 import { mailboxPreview } from "../mailbox-sync.ts";
-import { importRecipient, sealReview } from "../private-review.ts";
+import { activeRecipient, sealReview } from "../private-review.ts";
 import { type ReportSearchScope } from "../search.ts";
 import { pack, unpack, type Owner } from "../workspace/store.ts";
 import { buildBillsReport } from "./bills-report.ts";
@@ -77,7 +77,7 @@ const executeReportRun = (o: Owner, run: ReportRun) =>
         cited: [...new Set(report.bills.flatMap((bill) =>
           [bill.notice.id, ...(bill.update ? [bill.update.id] : []), ...(bill.conflict ? [bill.conflict.id] : [])]))],
       } satisfies Snapshot;
-      const recipient = yield* importRecipient(live.recipient, live.key.key_id, live.key.public_key);
+      const recipient = yield* activeRecipient(o.tenant, live.recipient, live.key.key_id, live.key.public_key);
       const envelope = yield* sealReview(o.tenant, live.mailbox.id, run.id + "/" + snapshotHash(snapshot),
         recipient, "semality-report-v1", report);
       const box = pack(o, snapshotField(run.id), JSON.stringify(snapshot));

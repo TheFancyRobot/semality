@@ -12,7 +12,7 @@ const iterations = 600000;
 // Verified private JWK bytes: the same thumbprint and shape rules guard every
 // path that touches extracted key material, so normal unlock, rewrap and
 // recovery unwrap can never accept a mismatched key.
-async function readPrivateBytes(bytes, publicKey, keyId) {
+export async function readPrivateBytes(bytes, publicKey, keyId) {
   const jwk = JSON.parse(decoder.decode(bytes));
   if (
     jwk.kty !== "RSA" ||
@@ -136,6 +136,19 @@ export async function unlockKey(profile, passphrase) {
 }
 
 async function openBoundRecord(vault, ref, envelope, type) {
+  if (envelope.startsWith("srev2.")) {
+    const { openHybridRecord } = await import("/review/hybrid.js");
+    return openHybridRecord(vault, ref, envelope, type);
+  }
+  if (envelope.startsWith("srev2a.")) {
+    const { openHybridRecord } = await import("/review/hybrid.js");
+    envelope = (await openHybridRecord(vault, ref, envelope, type + "/archive-v1", "srev2a")).jwe;
+    if (typeof envelope !== "string" || envelope.split(".").length !== 5) throw Error("Invalid archived review");
+  }
+  return openLegacyRecord(vault, ref, envelope, type);
+}
+
+export async function openLegacyRecord(vault, ref, envelope, type) {
   const { plaintext, protectedHeader: h } = await compactDecrypt(
     envelope,
     vault.key,
