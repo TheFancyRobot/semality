@@ -29,7 +29,7 @@ CREATE TABLE review_hybrid_keys (
   principal_id uuid NOT NULL,
   legacy_id text NOT NULL,
   key_id text NOT NULL CHECK (key_id ~ '^pq1-[A-Za-z0-9_-]{43}$'),
-  public_key text NOT NULL CHECK (public_key ~ '^[A-Za-z0-9_-]{1622}$'),
+  public_key text NOT NULL CHECK (length(public_key)=1622 AND public_key ~ '^[A-Za-z0-9_-]+$'),
   vault_id uuid NOT NULL,
   seed_wrap text NOT NULL CHECK (seed_wrap ~ '^[A-Za-z0-9_-]{16}[.][A-Za-z0-9_-]{64}$'),
   PRIMARY KEY (tenant_id, principal_id),
