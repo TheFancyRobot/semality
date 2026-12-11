@@ -1015,3 +1015,186 @@ test("the indexed Tasks editor previews a weekly report and opens it after brows
   await page.getByText("Cedar Water · $48.27", { exact: true }).waitFor();
   await page.getByText("The mailbox import starts after the requested lookback", { exact: true }).waitFor();
 });
+
+test("a verified passkey signs in and opens the original review key after local storage is cleared", async t => {
+  const demo = await openAccountsDemo({hostname:"localhost", mail:{provider:"gmail", messages:[]}});
+  t.after(demo.close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  const {authenticatorId} = await cdp.send("WebAuthn.addVirtualAuthenticator",{options:{
+    protocol:"ctap2", ctap2Version:"ctap2_1", transport:"internal", hasResidentKey:true,
+    hasUserVerification:true, isUserVerified:true, automaticPresenceSimulation:true, hasPrf:true,
+  }});
+  const username = "passkey.owner";
+  const invite = await demo.mintBootstrap(username);
+  await page.goto(demo.origin + "/dashboard/#invite=" + invite.token);
+  const signup = gate(page);
+  await signup.getByLabel("Password",{exact:true}).fill(PASSWORD);
+  await signup.getByLabel("Confirm password").fill(PASSWORD);
+  await signup.getByRole("button",{name:"Continue",exact:true}).click();
+  const {phrase} = await captureKit(page);
+  await signup.getByLabel(/saved both separately/i).check();
+  await signup.getByRole("button",{name:"Create account"}).click();
+  const modal = page.getByRole("dialog");
+  const bodies: Record<string, unknown>[] = [];
+  page.on("request",req => {
+    if (req.url().endsWith("/passkeys/finish")) bodies.push(req.postDataJSON());
+  });
+  await modal.getByRole("button",{name:"Create passkey"}).click();
+  await page.getByText("Passkey ready for sign-in and review unlock.",{exact:true}).waitFor();
+  const encrypted = await page.evaluate(async () => {
+    const profile = await (await fetch("/api/account/recovery/review-key")).json();
+    if (profile.unlockPasskeys.length !== 1) throw Error("Missing review-capable passkey");
+    const key = await crypto.subtle.importKey("jwk",profile.key.publicKey,{name:"RSA-OAEP",hash:"SHA-256"},false,["encrypt"]);
+    const ciphertext = await crypto.subtle.encrypt({name:"RSA-OAEP"},key,new TextEncoder().encode("existing saved review"));
+    const path = "/review/device-key.js";
+    await (await import(path)).forgetKey(profile);
+    return Array.from(new Uint8Array(ciphertext));
+  });
+  await context.clearCookies();
+  await page.reload();
+  const login = page.getByRole("button",{name:"Sign in with a passkey"});
+  await login.click();
+  await page.getByRole("link",{name:"Overview",exact:true}).waitFor();
+  const plaintext = await page.evaluate(async ({encrypted,phrase,username}) => {
+    const profile = await (await fetch("/api/account/recovery/review-key")).json();
+    const path = "/review/device-key.js";
+    const {rememberedKey,restoreKey,forgetKey} = await import(path);
+    const decrypt = async (key:CryptoKey) => new TextDecoder().decode(
+      await crypto.subtle.decrypt({name:"RSA-OAEP"},key,Uint8Array.from(encrypted)));
+    const first = await decrypt(await rememberedKey(profile));
+    await forgetKey(profile);
+    const passkeys = "/review/passkeys.js";
+    const second = await decrypt(await (await import(passkeys)).unlockWithPasskey(profile));
+    const backup = await decrypt((await restoreKey(profile,phrase,username)).key);
+    return [first,second,backup];
+  },{encrypted,phrase,username});
+  assert.deepEqual(plaintext,Array(3).fill("existing saved review"));
+  assert.ok(bodies.length >= 4);
+  for (const body of bodies) {
+    assert.deepEqual((body.credential as {clientExtensionResults:object}).clientExtensionResults,{});
+    assert.ok(!JSON.stringify(body).includes(phrase));
+  }
+  const replay = await page.request.post(demo.origin + "/api/account/passkeys/finish", {
+    headers:{origin:demo.origin,"x-semality-workspace":"1"},data:bodies.at(-1),
+  });
+  assert.equal(replay.status(),401);
+
+  await page.goto(demo.origin + "/dashboard/security");
+  await page.getByRole("button",{name:"Remove",exact:true}).click();
+  await modal.getByLabel("Sign-in password").fill(PASSWORD);
+  await modal.getByRole("button",{name:"Remove passkey"}).click();
+  await page.getByText("Passkey removed.",{exact:true}).waitFor();
+  await context.clearCookies();
+  await page.goto(demo.origin + "/dashboard/");
+  await login.click();
+  await page.getByText("This passkey could not be verified. Try again or use your password.").waitFor();
+  await signin(page).getByLabel("Username").fill(username);
+  await signin(page).getByLabel("Password",{exact:true}).fill(PASSWORD);
+  await page.getByRole("button",{name:"Sign in with password"}).click();
+  await page.getByRole("link",{name:"Overview",exact:true}).waitFor();
+  await page.goto(demo.origin + "/dashboard/security");
+  await page.getByRole("button",{name:"Add a passkey"}).click();
+  await modal.getByLabel("Sign-in password").fill(PASSWORD);
+  const backup = modal.getByLabel("Backup recovery phrase");
+  assert.equal(await backup.evaluate(el => el.hasAttribute("required")), true);
+  assert.equal(await backup.getAttribute("type"), "password");
+  await backup.evaluate(el => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "first\nsecond");
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles:true, cancelable:true }));
+  });
+  assert.equal(await backup.inputValue(), "first second");
+  await backup.fill("incorrect phrase");
+  await modal.getByRole("button",{name:"Create passkey"}).click();
+  await page.getByText(/That phrase could not open your review key/).waitFor();
+  assert.equal((await (await page.request.get(demo.origin + "/api/account/recovery")).json()).passkeys.length, 0);
+  await modal.getByLabel("Use this passkey for sign-in only").check();
+  await modal.getByRole("button",{name:"Create passkey"}).click();
+  await page.getByText("Sign-in only",{exact:true}).waitFor();
+
+  const owner = (await demo.run(identity.lookupAccount(username)))!;
+  await demo.seedMailbox(owner.id, "gmail", {sync:false});
+  const grant = await page.request.post(demo.origin + "/api/workspace/actions", {
+    headers:{origin:demo.origin,"x-semality-workspace":"1"}, data:{action:"review.grant",providers:["gmail"]},
+  });
+  assert.equal(grant.status(), 200);
+  await page.evaluate(async () => {
+    const profile = await (await fetch("/api/account/recovery/review-key")).json();
+    const path = "/review/device-key.js";
+    await (await import(path)).forgetKey(profile);
+  });
+  const actionItems = page.getByRole("link",{name:"Action Items",exact:true});
+  await actionItems.click();
+  await page.getByRole("link",{name:"Enable review unlock in Security"}).click();
+  await page.getByRole("button",{name:"Enable review unlock"}).click();
+  await modal.getByLabel("Backup recovery phrase").fill(phrase);
+  await modal.getByRole("button",{name:"Enable review unlock"}).click();
+  await page.getByText("Sign-in and review unlock",{exact:true}).waitFor();
+  await actionItems.click();
+  const reader = page.locator("#review-pane");
+  await reader.getByRole("heading",{name:"Conversations"}).waitFor();
+  await reader.getByRole("button",{name:"Lock Action Items"}).click();
+  const unlock = reader.getByRole("button",{name:"Unlock with a passkey"});
+  await unlock.waitFor();
+  assert.equal(await reader.getByLabel("Recovery phrase",{exact:true}).isVisible(), false);
+  await reader.getByRole("button",{name:"Use recovery phrase instead"}).click();
+  await reader.getByLabel("Recovery phrase",{exact:true}).waitFor();
+  await unlock.click();
+  await reader.getByRole("heading",{name:"Conversations"}).waitFor();
+
+  await cdp.send("WebAuthn.removeVirtualAuthenticator",{authenticatorId});
+  await cdp.send("WebAuthn.addVirtualAuthenticator",{options:{
+    protocol:"ctap2", transport:"internal", hasResidentKey:true, hasUserVerification:true,
+    isUserVerified:true, automaticPresenceSimulation:true, hasPrf:false,
+  }});
+  const hasRememberedKey = (forget = false) => page.evaluate(async forget => {
+    const profile = await (await fetch("/api/account/recovery/review-key")).json();
+    const path = "/review/device-key.js";
+    const { forgetKey, rememberedKey } = await import(path);
+    if (forget) await forgetKey(profile);
+    return !!await rememberedKey(profile);
+  }, forget);
+  assert.equal(await hasRememberedKey(true), false);
+  await page.goto(demo.origin + "/dashboard/security");
+  await page.getByRole("button",{name:"Add a passkey"}).click();
+  await modal.getByLabel("Sign-in password").fill(PASSWORD);
+  await modal.getByLabel("Backup recovery phrase").fill(phrase);
+  await modal.getByRole("button",{name:"Create passkey"}).click();
+  await modal.getByRole("button",{name:"Remember this browser"}).waitFor();
+  assert.equal(await modal.getByLabel("Backup recovery phrase").count(), 0);
+  await modal.getByRole("button",{name:"Cancel"}).click();
+  assert.equal(await hasRememberedKey(), false);
+  await page.getByText("No review key saved in this browser", {exact:true}).waitFor();
+  await page.getByText("Sign-in only",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"Enable review unlock", exact:true}).click();
+  await modal.getByLabel("Backup recovery phrase").fill(phrase);
+  await modal.getByRole("button",{name:"Enable review unlock"}).click();
+  await modal.getByRole("button",{name:"Remember this browser"}).click();
+  await page.getByText("Reviews unlocked in this browser. Your passkey is set up for sign-in only.").waitFor();
+  assert.equal(await hasRememberedKey(), true);
+  await page.reload();
+  await page.getByText("This browser remembers your review key", {exact:true}).waitFor();
+  await page.getByText("Sign-in only", {exact:true}).waitFor();
+  await page.getByRole("button", {name:"Link passkey to reviews"}).waitFor();
+  await page.getByRole("link", {name:"Open Action Items"}).click();
+  await reader.getByRole("heading",{name:"Conversations"}).waitFor();
+  assert.ok(bodies.every(body => !JSON.stringify(body).includes(phrase)));
+  await context.clearCookies();
+  await page.goto(demo.origin + "/dashboard/");
+  await login.click();
+  await page.getByRole("link",{name:"Overview",exact:true}).waitFor();
+  await actionItems.click();
+  await reader.getByRole("heading",{name:"Conversations"}).waitFor();
+  await reader.getByRole("button",{name:"Lock Action Items"}).click();
+  await reader.getByRole("heading",{name:"Unlock Action Items"}).waitFor();
+  assert.equal(await hasRememberedKey(), false);
+  await page.getByRole("link",{name:"Security",exact:true}).click();
+  await page.getByText("No review key saved in this browser", {exact:true}).waitFor();
+  assert.equal(await page.getByRole("link", {name:"Open Action Items"}).count(), 0);
+});

@@ -1,3 +1,4 @@
+import { userPasskeys } from "./passkeys.ts";
 import { failure } from "../errors.ts";
 import { readBody } from "../http.ts";
 import { verifiedKeyId, verifiedRecoveryWrap } from "../review-keys.ts";
@@ -110,6 +111,7 @@ export function createRecoveryRoutes(deps: {
     const status = await run(identity.recoveryStatus(principal.id));
     const review = await run(identity.recoveryProfile(principal.id));
     return json(res, 200, {
+      passkeys: await run(userPasskeys(principal.id, config.origin.hostname)),
       phraseResetAvailable: status?.phrase === true,
       passwordCodeAvailable: status?.code === true,
       reviewKeyRecoverable: review.recoverable,
@@ -127,6 +129,7 @@ export function createRecoveryRoutes(deps: {
     if (!digest) throw failure(401, "invalid_session");
     const profile = await run(identity.managedKey(digest));
     return json(res, 200, {
+      unlockPasskeys: (await run(userPasskeys(principal.id, config.origin.hostname))).filter(k => k.key_id && k.key_id === profile.keyId).map(k => k.id),
       tenant: profile.tenant,
       recipient: profile.recipient,
       key: profile.key,

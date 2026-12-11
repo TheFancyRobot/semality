@@ -83,3 +83,19 @@ For hosted SOC 2 readiness, privileged access changes, support access, sensitive
 Bootstrap the first operator through a one-time local CLI flow. Require authentication and TLS for remote use. CLI commands should call administrative services for setup, grants, policy inspection, failed jobs, retry/cancel, export and deletion. The hosted deployment can use a managed database, separate key service, private worker networks and per-tenant quotas. The self-host deployment uses separately mounted key material and encrypted volumes/backups. Document that SQL indexes require trusted database access to their searchable representation.
 
 Track import lag by provider/scope, stalled jobs, index backlog, fallback rate, disclosure volume, audit failures, and latency during backfill. Use bounded tag cardinality and a content-free telemetry allowlist. Export only when the caller, provider terms and retention policy permit it. Apply deletion across payloads, search data, derived artifacts and backups. Gate restored data on reconciliation with current deletion records. External event delivery can be added later by authorizing the subscriber and projecting data at delivery time.
+
+## Passkey sign-in and review unlock
+
+The sign-in form places a filled passkey button first and an outlined password submit button directly below the password field. Browsers without passkey support show password sign-in as the filled primary action.
+
+Passkey enrollment defaults to linking the review key. An existing account opens its phrase-protected key once in the browser before registering the credential, or explicitly selects sign-in only. A successful link remembers the verified key in the current browser. On a locked device, Action Items presents the linked passkey first and reveals the backup phrase field on request. For a sign-in-only credential it points the owner to the linking step in Security.
+
+If a verified passkey assertion supplies no PRF output, setup offers to remember the already-opened review key in this browser. This is an explicit device-local choice. It uses the same non-extractable key storage as phrase recovery. The credential remains sign-in only, and Lock Action Items clears the remembered key. Recovery phrase entry is masked.
+
+Security shows whether this browser has the current account’s review key alongside each passkey’s capabilities. The browser checks the same local key that Action Items uses. This status stays on the device.
+
+The account dashboard prefers discoverable WebAuthn credentials with user verification on its configured HTTPS hostname. Enrollment requires an active account session and password confirmation. Each ceremony uses a short-lived, browser-bound, single-use challenge and validates the configured origin and relying party. Successful assertions enter the existing account session lifecycle. Password sign-in and the offline recovery kit continue to work.
+
+A browser with WebAuthn PRF support can use a credential-specific secret to encrypt another copy of the existing review private key. This requires opening the original review key locally and confirming that the new encrypted copy opens. Only ciphertext and public credential metadata reach Semality. Recovery-phrase encryption remains independent. A new browser with access to the same PRF-capable credential can use that passkey to sign in and open the same saved reviews. A credential without PRF supports sign-in and the browser offers the recovery phrase for review unlock.
+
+For the phone preview, one private Tailscale Serve hostname terminates trusted HTTPS and forwards requests to a loopback account dashboard. That hostname is the relying party ID and must stay stable for enrolled credentials.

@@ -129,4 +129,8 @@ SELECT NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='pu
 \if :needs_system_inference
 \i /docker-entrypoint-initdb.d/036-system-inference.sql
 \endif
+SELECT to_regclass('public.account_passkeys') IS NULL AS needs_passkeys \gset
+\if :needs_passkeys
+\i /docker-entrypoint-initdb.d/037-account-passkeys.sql
+\endif
 SELECT pg_advisory_unlock(861275413);

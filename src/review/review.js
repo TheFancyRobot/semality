@@ -1,6 +1,7 @@
 import { activeRequest, conversationReviewState, conversationKey, messageSections } from "./conversation.js";
 import { emailTypes, attentionLabels } from "./email-types.js";
 import { priorities, actions } from "./training-labels.js";
+import { pasteRecoveryPhrase } from "./phrase-input.js";
 import {
   kinds,
   modelReviewVersion,
@@ -11,10 +12,12 @@ import {
 
 export function mountReview(root) {
   const lifetime = new AbortController();
+  root.addEventListener("paste", pasteRecoveryPhrase, { signal: lifetime.signal });
   const embedded = root !== document || document.body.classList.contains("embedded-review");
   const active = () => root === document || !root.host.closest("[hidden]");
   const signalFor = (signal) => signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
 
+  let passkeys;
   let vaultProfile = null;
   let unlockedVault = null;
   let keyring;
@@ -2100,18 +2103,26 @@ export function mountReview(root) {
   window.addEventListener("pageshow", (event) => {
     if (event.persisted && active()) boot();
   }, { signal: lifetime.signal });
-  function showUnlock(usePhrase = false) {
+  function showUnlock(usePhrase = false, showBackup = false) {
     const setup = !vaultProfile.key;
     const generated = setup && !ui.managed && !ui.sample;
     const canSwitch = ui.managed && !!vaultProfile.recoveryWrap;
     $("login").hidden = true;
     $("vault").hidden = false;
     paintHeader();
-    $("vault-form").hidden = usePhrase;
-    $("recover-form").hidden = !usePhrase;
+    const canUsePasskeys = ui.managed && passkeys?.supportsPasskeys();
+    const passkeyReady = canUsePasskeys && vaultProfile.unlockPasskeys?.length > 0;
+    const passkeyFirst = passkeyReady && !showBackup;
+    const offerLink = canSwitch && canUsePasskeys && !passkeyReady;
+    $("vault-passkey").hidden = !passkeyReady;
+    $("link-review-passkey").hidden = !offerLink;
+    $("vault-form").hidden = passkeyFirst || usePhrase;
+    $("recover-form").hidden = passkeyFirst || !usePhrase;
     $("vault-cancel").hidden = ui.managed;
-    $("other-unlock").hidden = !canSwitch;
-    $("other-unlock").textContent = usePhrase ? "Use a previously created review passphrase" : "Use recovery phrase instead";
+    $("other-unlock").hidden = !canSwitch && !passkeyFirst;
+    $("other-unlock").textContent = passkeyFirst
+      ? canSwitch ? "Use recovery phrase instead" : "Use review passphrase instead"
+      : usePhrase ? "Use a previously created review passphrase" : "Use recovery phrase instead";
     $("vault-error").textContent = "";
     $("passphrase").value = $("passphrase-confirm").value = $("recovery-phrase").value = "";
     $("generated-passphrase-row").hidden = !generated;
@@ -2136,7 +2147,10 @@ export function mountReview(root) {
             ? "Choose a throwaway passphrase of at least 15 characters to see the fictional sample reviews."
             : "Save and confirm the generated unlock secret. It protects your saved reviews."
           : "Your passphrase unlocks saved reviews in this browser.";
-    $(usePhrase ? "recovery-phrase" : generated ? "generated-passphrase" : "passphrase").focus();
+    if (passkeyFirst) $("vault-help").textContent = "Use your device screen lock to open your saved reviews.";
+    if (offerLink && usePhrase) $("vault-help").textContent = "To open reviews with a passkey, link it to your review key once in Security. You can also open reviews here with your backup phrase.";
+    const field = usePhrase ? "recovery-phrase" : generated ? "generated-passphrase" : "passphrase";
+    $(passkeyFirst ? "vault-passkey" : offerLink && usePhrase ? "link-review-passkey" : field).focus();
   }
   function openVault(profile, key) {
     vaultProfile = profile;
@@ -2160,7 +2174,10 @@ export function mountReview(root) {
       if (attempt !== unlockAttempt) return;
       if (!ui.managed && !profile.required) return loadReview();
       keyring = await import("/review/keyring.js");
-      if (ui.managed) device = await import("/review/device-key.js");
+      if (ui.managed) {
+        device = await import("/review/device-key.js");
+        passkeys = await import("/review/passkeys.js");
+      }
       const remembered = ui.managed && profile.key ? await device.rememberedKey(profile) : null;
       if (attempt !== unlockAttempt) return;
       if (remembered) return openVault(profile, remembered);
@@ -2181,8 +2198,18 @@ export function mountReview(root) {
       lock("Could not open Action Items.", ui.managed ? "unavailable" : "credential");
     }
   }
+  $("vault-passkey").addEventListener("click", async () => {
+    const attempt = unlockAttempt, profile = vaultProfile;
+    $("vault-passkey").disabled = true;
+    try {
+      const key = await passkeys.unlockWithPasskey(profile);
+      if (attempt === unlockAttempt) await openVault(profile,key);
+    } catch {
+      if (attempt === unlockAttempt) $("vault-error").textContent = "Could not unlock with this passkey. Try again or use your recovery phrase.";
+    } finally { $("vault-passkey").disabled = false; }
+  });
   $("retry-session").addEventListener("click", () => void boot());
-  $("other-unlock").addEventListener("click", () => showUnlock($("recover-form").hidden));
+  $("other-unlock").addEventListener("click", () => showUnlock(!!vaultProfile.recoveryWrap && $("recover-form").hidden, true));
   $("vault-cancel").addEventListener("click", () => lock());
   $("vault-rewrap").addEventListener("click", () => {
     $("generated-passphrase").value = crypto.randomUUID();
