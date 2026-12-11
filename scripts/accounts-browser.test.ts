@@ -13,7 +13,7 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { enrollmentDigests, openAccountsDemo, randomKitSecrets } from "./accounts-demo.ts";
 import * as identity from "../src/identity/store.ts";
-import { importRecipient, sealReview } from "../src/private-review.ts";
+import { activeRecipient, importRecipient, sealReview } from "../src/private-review.ts";
 import { pack } from "../src/workspace/store.ts";
 
 const PASSWORD = "correct horse battery staple";
@@ -985,7 +985,9 @@ test("the indexed Tasks editor previews a weekly report and opens it after brows
     const [job] = yield* db<{ id: string; calendar: { received: { start: string; end: string } }; account_id: string }>`
       SELECT r.id,r.calendar,t.account_id FROM report_runs r JOIN report_tasks t
         ON (r.tenant_id,r.task_id)=(t.tenant_id,t.id) WHERE r.tenant_id=${mapping.tenant}`;
-    const recipient = yield* importRecipient(profile.recipient, profile.key.keyId, profile.key.publicKey);
+    const recipient = yield* activeRecipient(mapping.tenant, profile.recipient, profile.key.keyId, profile.key.publicKey);
+    assert.ok(recipient.hybrid, "the new account has a hybrid recipient before the report is written");
+    assert.equal(recipient.hybrid.id, profile.hybrid.keyId);
     const [message] = yield* db<{ id: string; revision: number; payload: string; received: string }>`
       SELECT id,revision,payload,received_at::text AS received FROM messages WHERE tenant_id=${mapping.tenant}`;
     const snapshot = {
