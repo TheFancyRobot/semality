@@ -465,7 +465,12 @@ test(
     await resetPage.reload();
     await resetFrame.getByRole("heading", { name: "Conversations" }).waitFor();
     await resetFrame.locator("blockquote.evidence").filter({ hasText: BODY }).waitFor();
+    const otherTab = await resetCtx.newPage();
+    await otherTab.goto(base + "/review/");
+    await otherTab.locator("blockquote.evidence").filter({ hasText: BODY }).waitFor();
     await resetFrame.getByRole("button", { name: "Lock Action Items" }).click();
+    await otherTab.getByLabel("Account password", { exact:true }).waitFor();
+    await otherTab.close();
     await resetFrame.getByLabel("Account password", { exact: true }).waitFor();
     await resetPage.reload();
     await resetFrame.getByLabel("Account password", { exact: true }).fill(NEW_PASSWORD);

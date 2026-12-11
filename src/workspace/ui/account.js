@@ -121,12 +121,16 @@ export async function accountInvite(token) {
   return call("/api/account/invite", { token });
 }
 export async function accountLogin(username, password, legacy = false) {
-  if (legacy) return rawCall("/api/account/login", { username, password });
+  if (legacy) {
+    const signed = await rawCall("/api/account/login", { username, password });
+    await (await portable()).forgetPortableVault();
+    return signed;
+  }
   const { proof, exportKey } = await prove(rawCall, username, password, "login");
   const signed = await rawCall("/api/account/login", { username, loginProof: proof });
   const profile = await vaultProfile();
-  if (profile.vault?.password_wrap)
-    await (await portable()).openPortableVault(username, exportKey, profile);
+  if (profile.vault?.password_wrap) await (await portable()).openPortableVault(username, exportKey, profile);
+  else await (await portable()).forgetPortableVault();
   return signed;
 }
 export async function unlockWithPassword(password) {
