@@ -1170,6 +1170,7 @@ test("a verified passkey signs in and opens the original review key after local 
   assert.equal(await modal.getByLabel("Backup recovery phrase").count(), 0);
   await modal.getByRole("button",{name:"Cancel"}).click();
   assert.equal(await hasRememberedKey(), false);
+  await page.getByText("No review key saved in this browser", {exact:true}).waitFor();
   await page.getByText("Sign-in only",{exact:true}).waitFor();
   await page.getByRole("button",{name:"Enable review unlock", exact:true}).click();
   await modal.getByLabel("Backup recovery phrase").fill(phrase);
@@ -1177,6 +1178,12 @@ test("a verified passkey signs in and opens the original review key after local 
   await modal.getByRole("button",{name:"Remember this browser"}).click();
   await page.getByText("Reviews unlocked in this browser. Your passkey is set up for sign-in only.").waitFor();
   assert.equal(await hasRememberedKey(), true);
+  await page.reload();
+  await page.getByText("This browser remembers your review key", {exact:true}).waitFor();
+  await page.getByText("Sign-in only", {exact:true}).waitFor();
+  await page.getByRole("button", {name:"Link passkey to reviews"}).waitFor();
+  await page.getByRole("link", {name:"Open Action Items"}).click();
+  await reader.getByRole("heading",{name:"Conversations"}).waitFor();
   assert.ok(bodies.every(body => !JSON.stringify(body).includes(phrase)));
   await context.clearCookies();
   await page.goto(demo.origin + "/dashboard/");
@@ -1187,4 +1194,7 @@ test("a verified passkey signs in and opens the original review key after local 
   await reader.getByRole("button",{name:"Lock Action Items"}).click();
   await reader.getByRole("heading",{name:"Unlock Action Items"}).waitFor();
   assert.equal(await hasRememberedKey(), false);
+  await page.getByRole("link",{name:"Security",exact:true}).click();
+  await page.getByText("No review key saved in this browser", {exact:true}).waitFor();
+  assert.equal(await page.getByRole("link", {name:"Open Action Items"}).count(), 0);
 });

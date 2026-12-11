@@ -397,6 +397,7 @@ function navigate(p, push = true) {
   if ($("notice").querySelector(".sync-notice")) $("notice").replaceChildren();
   if (p !== "organizations") orgId = null;
   if (isInferencePage(p)) delete data.admin;
+  if (p === "security" && page !== p) delete data.recovery;
   page = p;
   setMenu(false);
   if (push && location.pathname !== path(p)) history.pushState({}, "", path(p));
@@ -923,6 +924,24 @@ async function setupPasskey(knownPhrase, existingId, prepared) {
     signInOnly.addEventListener("change", () => { phrase.disabled = signInOnly.checked; });
   }
 }
+async function securityStatus() {
+  const recovery = await accountRecovery();
+  if (!recovery.hasReviewKey) return recovery;
+  // The five-second status poll only needs the local key's address, not its encrypted contents.
+  const previous = data.recovery;
+  let keyRef = previous && previous.wrapVersion === recovery.wrapVersion ? previous.keyRef : null;
+  if (!keyRef) {
+    try {
+      const { tenant, recipient, key } = await accountReviewKey();
+      if (!key) return recovery;
+      keyRef = { tenant, recipient, key: { keyId: key.keyId } };
+    } catch (err) {
+      if (err.status === 401) throw err;
+      return recovery;
+    }
+  }
+  return { ...recovery, keyRef, browserRemembered: !!await rememberedKey(keyRef) };
+}
 function security() {
   const base = heading(
     "Security",
@@ -937,7 +956,7 @@ function security() {
     );
   const r = data.recovery;
   if (!r || r.failed) {
-    if (!r) void load("recovery", accountRecovery);
+    if (!r) void load("recovery", securityStatus);
     return (
       base +
       empty(r ? failedText(r) : "Loading…") +
@@ -954,14 +973,22 @@ function security() {
     : r.reviewKeyRecoverable
       ? "Use your recovery phrase to unlock saved reviews in a new browser. This browser can remember your key."
       : "Your original review passphrase opens this older key. Rotate your recovery phrase to link it to saved reviews.";
+  const passkeysAvailable = supportsPasskeys();
+  const browserStatus = r.browserRemembered
+    ? "This browser remembers your review key"
+    : r.browserRemembered === false ? "No review key saved in this browser" : "Could not check this browser’s review key";
   return (
     base +
-    `<div class="forms">${supportsPasskeys() ? `<section class="card"><h2>Passkeys</h2>
+    `<div class="forms">${passkeysAvailable || r.hasReviewKey ? `<section class="card"><h2>${passkeysAvailable ? "Passkeys" : "Review access"}</h2>
+      ${r.hasReviewKey ? `<div class="row"><div class="grow"><strong>${browserStatus}</strong>
+        ${r.browserRemembered ? "<small>Reviews open after passkey or password sign-in.</small>" : ""}</div>
+        ${r.browserRemembered ? link("review", "Open Action Items") : ""}</div>` : ""}
+      ${passkeysAvailable ? `
       ${(r.passkeys ?? []).map(k => `<div class="row"><div class="grow"><strong>Passkey added ${escape(format(k.created))}</strong>
       <small>${k.key_id ? "Sign-in and review unlock" : "Sign-in only"}</small></div><div class="actions">
-      ${!k.key_id && r.reviewKeyRecoverable ? button("passkey-enable","Enable review unlock",k.id,"btn quiet") : ""}
+      ${!k.key_id && r.reviewKeyRecoverable ? button("passkey-enable",r.browserRemembered ? "Link passkey to reviews" : "Enable review unlock",k.id,"btn quiet") : ""}
       ${button("passkey-remove","Remove",k.id,"btn quiet")}</div></div>`).join("")}
-      ${button("passkey-add","Add a passkey","","btn primary")}</section>` : ""}
+      ${button("passkey-add","Add a passkey","","btn primary")}` : ""}</section>` : ""}
     <section class="card"><h2>Sign-in password</h2><form data-form="password" class="form-grid">
     <label>Current password<input type="password" name="current" autocomplete="current-password" required></label>
     <label>New password<input type="password" name="password" autocomplete="new-password" required minlength="15"></label>
@@ -2799,7 +2826,7 @@ async function reloadContext() {
   if (page === "account") return load("billing", accountBilling, true);
   if (page === "administration" || isInferencePage(page)) return load("admin", adminState, true);
   if (page === "sharing") return load("shared", accountSharing, true);
-  if (page === "security") return load("recovery", accountRecovery, true);
+  if (page === "security") return load("recovery", securityStatus, true);
 }
 function handleError(err) {
   if (accounts && state && (err.status === 401 || err.code === "account_session_required")) {
@@ -2825,7 +2852,7 @@ function handleError(err) {
   if (accounts && err.code === "recovery_changed") {
     data.recovery = undefined;
     data.org = undefined;
-    void load("recovery", accountRecovery, true);
+    void load("recovery", securityStatus, true);
   }
   // After a lost session the gate copy already says why; nothing else is shown.
   if (accounts && !state && (err.status === 401 || err.code === "account_session_required")) return;
@@ -3306,7 +3333,7 @@ setInterval(() => {
     // A view whose last load failed waits for the user's "Try again" instead
     // of polling a broken endpoint.
     if (page === "security" && !data.recovery?.failed)
-      return void load("recovery", accountRecovery);
+      return void load("recovery", securityStatus);
     if (page === "sharing")
       return session.multiTenant && !data.shared?.failed
         ? void load("shared", accountSharing)

@@ -92,6 +92,8 @@ Passkey enrollment defaults to linking the review key. An existing account opens
 
 If a verified passkey assertion supplies no PRF output, setup offers to remember the already-opened review key in this browser. This is an explicit device-local choice. It uses the same non-extractable key storage as phrase recovery. The credential remains sign-in only, and Lock Action Items clears the remembered key. Recovery phrase entry is masked.
 
+Security shows whether this browser has the current account’s review key alongside each passkey’s capabilities. The browser checks the same local key that Action Items uses. This status stays on the device.
+
 The account dashboard prefers discoverable WebAuthn credentials with user verification on its configured HTTPS hostname. Enrollment requires an active account session and password confirmation. Each ceremony uses a short-lived, browser-bound, single-use challenge and validates the configured origin and relying party. Successful assertions enter the existing account session lifecycle. Password sign-in and the offline recovery kit continue to work.
 
 A browser with WebAuthn PRF support can use a credential-specific secret to encrypt another copy of the existing review private key. This requires opening the original review key locally and confirming that the new encrypted copy opens. Only ciphertext and public credential metadata reach Semality. Recovery-phrase encryption remains independent. A new browser with access to the same PRF-capable credential can use that passkey to sign in and open the same saved reviews. A credential without PRF supports sign-in and the browser offers the recovery phrase for review unlock.
