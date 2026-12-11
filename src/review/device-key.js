@@ -36,15 +36,25 @@ export async function enrollKey(profile, phrase, username, register) {
   let backup = {};
   if (phrase) {
     const { phraseProof, wrapPrivateKey } = await import("./recovery.js");
-    const {wrapKey, digest:phraseDigest} = await phraseProof(phrase,username);
-    const recoveryWrap = await wrapPrivateKey(jwk,wrapKey,{tenant,recipient,keyId,kitVersion});
-    backup = {recoveryWrap,kitVersion,phraseDigest};
+    const { wrapKey, digest: phraseDigest } = await phraseProof(phrase, username);
+    const recoveryWrap = await wrapPrivateKey(jwk, wrapKey, { tenant, recipient, keyId, kitVersion });
+    backup = { recoveryWrap, kitVersion, phraseDigest };
   }
-  const {unlockedVaultKey,wrapLegacyRecipient} = await import("./portable-vault.js");
+  const { unlockedVaultKey, wrapLegacyRecipient } = await import("./portable-vault.js");
   const vault = await unlockedVaultKey(username);
   if (!phrase && !vault) throw Error("vault_unlock_required");
-  const fields = vault ? {vaultId:vault.vaultId,vaultRevision:vault.revision,
-    vaultRecipientWrap:await wrapLegacyRecipient(vault.key,vault.vaultId,{...profile,key:{keyId,publicKey}},jwk)} : {};
+  const fields = vault
+    ? {
+        vaultId: vault.vaultId,
+        vaultRevision: vault.revision,
+        vaultRecipientWrap: await wrapLegacyRecipient(
+          vault.key,
+          vault.vaultId,
+          { ...profile, key: { keyId, publicKey } },
+          jwk,
+        ),
+      }
+    : {};
   const written = await register({ publicKey, wrappedPrivateKey, ...backup, ...fields });
   if (written.keyId !== keyId) throw new Error("Review key registration changed");
   const enrolled = { ...profile, key: { keyId, publicKey } };

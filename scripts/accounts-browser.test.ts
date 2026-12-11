@@ -61,7 +61,11 @@ async function signIn(page: Page, username: string, password: string, legacy = f
   await form.getByLabel("Username").fill(username);
   await form.getByLabel("Password", { exact: true }).fill(password);
   await form.locator(legacy ? "#legacy-signin-button" : "#account-signin-button").click();
-  await page.getByRole("link", { name: "Overview", exact: true }).waitFor();
+  const error = page.locator("#signin-error:not(:empty)");
+  await Promise.race([
+    page.locator("#shell").waitFor(),
+    error.waitFor().then(async () => { throw Error(await error.innerText()); }),
+  ]);
 }
 const storageEmpty = (page: Page) =>
   page.evaluate(() => localStorage.length + sessionStorage.length);
@@ -269,6 +273,15 @@ test(
       await adminView.locator("#signup-password-error").innerText(),
       "",
     );
+    // Common passwords are rejected before generating a backup or contacting the OPRF.
+    const blindRequests: string[] = [];
+    admin.on("request",request => { if (request.url().endsWith("/api/account/opaque/start")) blindRequests.push(request.url()); });
+    await adminView.getByLabel("Password", { exact: true }).fill("films+pic+galeries");
+    await adminView.getByLabel("Confirm password").fill("films+pic+galeries");
+    await adminView.getByRole("button", { name:"Continue", exact:true }).click();
+    await adminView.getByText("Choose a less common password.").waitFor();
+    assert.equal(await admin.locator("#signup-kit").isVisible(),false);
+    assert.equal(blindRequests.length,0);
     // Too-short passwords are counted as they are entered.
     await adminView.getByLabel("Password", { exact: true }).fill("short");
     await adminView.getByText(/Use at least 15 characters — 5 so far/).waitFor();
@@ -390,7 +403,7 @@ test(
     // and cannot do, and every secret field is cleared.
     await resetPage.getByRole("heading", { name: "Password changed" }).waitFor();
     await resetPage
-      .getByText(/restore|rotate this consumed sign-in method/i)
+      .getByText("Sign in with your new password to open your saved reviews.")
       .first()
       .waitFor();
     // A five-word run cannot coincide with ordinary page text the way a single
@@ -998,3 +1011,161 @@ test("the indexed Tasks editor previews a weekly report and opens it after brows
   await page.getByText("Cedar Water · $48.27", { exact: true }).waitFor();
   await page.getByText("The mailbox import starts after the requested lookback", { exact: true }).waitFor();
 });
+
+test(
+  "a legacy owner transfers the original recipient and restores the same review after a code-only reset",
+  { timeout: 90000 },
+  async (t) => {
+    const demo = await openAccountsDemo();
+    t.after(demo.close);
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const desktop = await browser.newPage();
+    const phone = await browser.newPage({ viewport: { width: 393, height: 852 } });
+    const username = "transfer.owner";
+    const invitation = await demo.mintBootstrap(username);
+    await desktop.goto(demo.origin + "/dashboard/");
+    const fixture = await desktop.evaluate(
+      async ({ username, token, password }) => {
+        const sdk = await import(String("/dashboard/account.js"));
+        const device = await import(String("/review/device-key.js"));
+        const kit = await sdk.recoveryKitFor(username);
+        // The old dashboard passed an already-encoded namespace to TextEncoder.
+        const prefix = new TextEncoder().encode(String(new TextEncoder().encode("semality/password-code/v1:")));
+        const bytes = new Uint8Array(prefix.length+kit.resetSecret.length);
+        bytes.set(prefix);
+        bytes.set(kit.resetSecret,prefix.length);
+        const previousDigest = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
+        if (previousDigest === kit.resetCodeDigest) throw Error("New browser generated a legacy reset digest");
+        await sdk.accountCall("/api/account/signup", {
+          username,
+          password,
+          inviteToken: token,
+          phraseDigest: kit.phraseDigest,
+          resetCodeDigest: previousDigest,
+        });
+        const profile = await sdk.accountReviewKey();
+        await device.enrollKey(profile, kit.phrase, username, (body: unknown) =>
+          sdk.accountCall("/v1/review/key", body),
+        );
+        return { recipient: await sdk.accountReviewKey(), phrase: kit.phrase, code: kit.resetCode };
+      },
+      { username, token: invitation.token, password: PASSWORD },
+    );
+    const old = fixture.recipient;
+    const recipient = await Effect.runPromise(
+      importRecipient(old.recipient, old.key.keyId, old.key.publicKey),
+    );
+    const envelope = await Effect.runPromise(
+      sealReview(old.tenant, "fixture-account", "fixture-message", recipient, "semality-review-v1", {
+        subject: "Saved before enrollment",
+      }),
+    );
+    const checkOriginal = async (page: Page) => {
+      const content = await page.evaluate(
+        async ({ envelope, keyId }) => {
+          const account = await import(String("/dashboard/account.js"));
+          const portable = await import(String("/review/portable-vault.js"));
+          const keyring = await import(String("/review/keyring.js"));
+          const profile = await account.accountReviewKey();
+          const key = await portable.openLegacyRecipient(profile);
+          if (!key || profile.key.keyId !== keyId) return null;
+          const result = await keyring.openReview(
+            { ...profile, key, keyId },
+            { accountId: "fixture-account", messageId: "fixture-message" },
+            envelope,
+          );
+          return result.subject;
+        },
+        { envelope, keyId: old.key.keyId },
+      );
+      assert.equal(content, "Saved before enrollment");
+    };
+    // Neither a cached device handle nor an incorrect phrase may replace the archive key.
+    const incomplete = await desktop.evaluate(
+      async ({ current, next, username }) => {
+        const sdk = await import(String("/dashboard/account.js"));
+        const wrong = await sdk.recoveryKitFor(username);
+        try {
+          await sdk.adoptVault(current, next, wrong.phrase, "");
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { current: PASSWORD, next: NEW_PASSWORD, username },
+    );
+    assert.equal(incomplete, false);
+    assert.ok(!(await demo.run(identity.lookupAccount(username)))!.password_hash.startsWith("opaque-"));
+    const wire: string[] = [];
+    for (const page of [desktop, phone])
+      page.on("request", (req) => wire.push(req.url() + (req.postData() ?? "")));
+    await desktop.evaluate(
+      async ({ current, next, phrase }) => {
+        const sdk = await import(String("/dashboard/account.js"));
+        await sdk.adoptVault(current, next, phrase, "");
+      },
+      { current: PASSWORD, next: NEW_PASSWORD, phrase: fixture.phrase },
+    );
+    await checkOriginal(desktop);
+    await phone.goto(demo.origin + "/dashboard/");
+    const wrongPassword = "a deliberately incorrect password";
+    await phone.evaluate(
+      async ({ username, wrongPassword }) => {
+        const sdk = await import(String("/dashboard/account.js"));
+        try {
+          await sdk.accountLogin(username, wrongPassword);
+        } catch (error) {
+          if ((error as Error).message === "invalid_credentials") return;
+          throw error;
+        }
+        throw Error("Expected authentication to fail");
+      },
+      { username, wrongPassword },
+    );
+    await signIn(phone, username, NEW_PASSWORD);
+    await checkOriginal(phone);
+    const resetPassword = "a newly recovered one password";
+    await phone.evaluate(
+      async ({ username, proof, newPassword }) => {
+        const sdk = await import(String("/dashboard/account.js"));
+        await sdk.accountPasswordReset({ username, method: "code", proof, newPassword });
+      },
+      { username, proof: fixture.code, newPassword: resetPassword },
+    );
+    assert.equal(
+      await desktop.evaluate(async () => {
+        const sdk = await import(String("/dashboard/account.js"));
+        return (await sdk.accountSession()).authenticated;
+      }),
+      false,
+    );
+    await desktop.reload();
+    await signIn(desktop, username, resetPassword);
+    assert.equal(
+      await desktop.evaluate(async () => {
+        const sdk = await import(String("/dashboard/account.js"));
+        const portable = await import(String("/review/portable-vault.js"));
+        return (await portable.openLegacyRecipient(await sdk.accountReviewKey())) === null;
+      }),
+      true,
+    );
+    await desktop.evaluate(
+      async ({ password, phrase }) => {
+        const sdk = await import(String("/dashboard/account.js"));
+        await sdk.restoreVault(password, phrase);
+      },
+      { password: resetPassword, phrase: fixture.phrase },
+    );
+    await checkOriginal(desktop);
+    await phone.reload();
+    await signIn(phone, username, resetPassword);
+    await checkOriginal(phone);
+    for (const secret of [NEW_PASSWORD, resetPassword, wrongPassword, fixture.phrase]) {
+      assert.ok(
+        wire.every((req) => !req.includes(secret)),
+        "client-only secret in a request",
+      );
+    }
+  },
+);

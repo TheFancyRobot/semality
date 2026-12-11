@@ -1,6 +1,7 @@
 import { catalogExplanation, changedModelSelections, hydrateModelSelections } from "./model-catalog.js";
 import { emailTypes, attentionLabels } from "../../review/email-types.js";
 import { priorities, actions } from "../../review/training-labels.js";
+import { newPassword } from "./opaque-client.js";
 import { mountReview } from "../../review/review.js";
 import { rememberedKey, restoreKey } from "/review/device-key.js";
 import { openTaskReport, originalURL, unlockKey } from "/review/keyring.js";
@@ -1727,6 +1728,13 @@ function signupValidity(form) {
     // the instance name; containment is allowed, so "username-phrase" is fine.
     named = points > 0 && (password.toLowerCase() === username || password.toLowerCase() === "semality"),
     apart = confirm.length > 0 && confirm !== password;
+  let policyError = "";
+  if (points >= 15 && !long && !named) {
+    try { newPassword(password,username); }
+    catch (error) {
+      policyError = error.code === "weak_password" ? "Choose a less common password." : "Use a valid password of 15 to 128 characters.";
+    }
+  }
   setFieldError(
     form,
     "password",
@@ -1736,10 +1744,10 @@ function signupValidity(form) {
         ? "Use 128 characters or fewer — this has " + points + "."
         : named
           ? "Your password cannot be your username."
-          : "",
+          : policyError,
   );
   setFieldError(form, "confirm", apart ? "The passwords do not match." : "");
-  return { points, short, long, named, apart };
+  return { points, short, long, named, apart, policyError };
 }
 // Continue marks the offending box and returns it, so the reason is stated once
 // — inline under the field — instead of also in the gate banner.
@@ -1751,7 +1759,7 @@ function signupBlocked(form) {
     setFieldError(form, "password", "Choose a password first.");
     return "password";
   }
-  if (rules.long || rules.named || rules.points < 15) return "password";
+  if (rules.long || rules.named || rules.policyError || rules.points < 15) return "password";
   if (password !== confirm) {
     // A box nobody has typed in has no live error yet; state it now so the
     // step never looks like it did nothing.
@@ -1808,7 +1816,7 @@ function showForgot() {
     <label>Confirm new password<input type="password" name="confirm" autocomplete="new-password" required minlength="15"></label>
     <div class="actions"><button class="btn primary">Reset password</button><button type="button" class="btn quiet" data-act="gate-back">Back to sign in</button></div></form>`,
     "Reset your password",
-    "Use your recovery phrase or reset code. Neither is sent to Semality.",
+    "Your browser derives a reset proof from the recovery phrase. A reset code restores sign-in access only.",
   );
 }
 async function showSignupKit() {

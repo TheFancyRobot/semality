@@ -125,6 +125,7 @@ export const meter = (buckets: readonly Bucket[]) =>
                   : row.window_start + "Z",
               );
               retry = Math.max(retry, Math.max(1, Math.ceil((start + 900_000 - Date.now()) / 1000)));
+              break;
             }
           }
           return { allowed: retry === 0, retryAfter: retry, windowStart };

@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -182,119 +182,190 @@ export function createIdentityRoutes(
     const body = await bodyFields(req);
     const username = identity.usernameFor(body.username);
     const budget = await meter(req, username);
-    if (!budget.allowed) return throttled(res,budget.retryAfter);
+    if (!budget.allowed) return throttled(res, budget.retryAfter);
     if (body.purpose === "registration")
-      return json(res,200,await exchange.registration(username,body.registrationRequest));
+      return json(res, 200, await exchange.registration(username, body.registrationRequest));
     const purpose = body.purpose;
     if (purpose !== "register" && purpose !== "login" && purpose !== "step")
-      throw failure(400,"invalid_request");
+      throw failure(400, "invalid_request");
     if (purpose === "register") {
       // Prove the proposed record before enrollment. Authorization to create
       // or replace this credential is checked independently at final commit.
-      return json(res,200,await exchange.begin(username,body.startLoginRequest,purpose,"",newOpaqueRecord(body.registrationRecord)));
+      const target = body.target;
+      if (
+        target !== "/api/account/signup" &&
+        target !== "/api/account/password/reset" &&
+        target !== "/api/account/password/change" &&
+        target !== "/api/account/vault/transfer"
+      )
+        throw failure(400, "invalid_request");
+      let binding = target;
+      if (target === "/api/account/password/change" || target === "/api/account/vault/transfer") {
+        const actor = await authenticate(req);
+        if (actor?.username !== username) return unauthorized(res);
+        binding = sessionBinding(req) + "|" + target;
+      }
+      return json(
+        res,
+        200,
+        await exchange.begin(
+          username,
+          body.startLoginRequest,
+          purpose,
+          binding,
+          newOpaqueRecord(body.registrationRecord),
+        ),
+      );
     }
     let binding = "";
     if (purpose === "step") {
       const actor = await authenticate(req);
       if (!actor || actor.username !== username) return unauthorized(res);
-      if (typeof body.target !== "string" || !body.target.startsWith("/api/") || body.target.length>180)
-        throw failure(400,"invalid_request");
+      if (
+        typeof body.target !== "string" ||
+        !body.target.startsWith("/api/") ||
+        body.target.length > 180
+      )
+        throw failure(400, "invalid_request");
       binding = sessionBinding(req) + "|" + body.target;
     }
     const account = await run(identity.lookupAccount(username));
-    return json(res,200,await exchange.begin(username,body.startLoginRequest,purpose,binding,
-      account && !account.disabled_at ? account.password_hash : null,
-      {bucket:`u:${peerAddress(req, config)}|${username}`,window:budget.windowStart}));
+    return json(
+      res,
+      200,
+      await exchange.begin(
+        username,
+        body.startLoginRequest,
+        purpose,
+        binding,
+        account && !account.disabled_at ? account.password_hash : null,
+        { bucket: `u:${peerAddress(req, config)}|${username}`, window: budget.windowStart },
+      ),
+    );
   }
   async function vault(req: IncomingMessage, res: ServerResponse) {
     const actor = await authenticate(req);
     if (!actor) return unauthorized(res);
     const row = await run(accountVault(actor.id));
-    const lease = createHmac("sha256",deps.storageKey).update("semality/vault/device/v1/"+sessionBinding(req)).digest("base64url");
+    const lease = createHmac("sha256", deps.storageKey)
+      .update("semality/vault/device/v1/" + sessionBinding(req))
+      .digest("base64url");
     const account = await run(identity.lookupAccount(actor.username));
-    json(res,200,{username:actor.username,enrolled:!!account && isOpaqueCredential(account.password_hash),vault:row,lease});
+    json(res, 200, {
+      username: actor.username,
+      enrolled: !!account && isOpaqueCredential(account.password_hash),
+      vault: row,
+      lease,
+    });
   }
 
   async function unlockVault(req: IncomingMessage, res: ServerResponse) {
     const body = await bodyFields(req);
-    const stepped = await stepUp(req,res,body.currentPassword);
+    const stepped = await stepUp(req, res, body.currentPassword);
     if (!stepped) return;
     if (!isOpaqueCredential(stepped.stored)) throw failure(409, "legacy_unlock_required");
-    return vault(req,res);
+    return vault(req, res);
   }
 
-  async function restoreVault(req: IncomingMessage,res: ServerResponse) {
+  async function restoreVault(req: IncomingMessage, res: ServerResponse) {
     const body = await bodyFields(req);
-    const stepped = await stepUp(req,res,body.currentPassword);
+    const stepped = await stepUp(req, res, body.currentPassword);
     if (!stepped) return;
     const passwordWrap = vaultFrame(body.passwordWrap);
-    const updated=await run(Effect.gen(function*(){
-      const db=yield* SqlClient.SqlClient;
-      return yield* db.withTransaction(Effect.gen(function*(){
-        const digest=parseSessionCookie(req,config)!;
-        yield* db`SELECT id FROM user_accounts WHERE id=${stepped.principal.id} FOR UPDATE`;
-        if (!(yield* identity.verifiedSessionRole(digest,stepped.principal.id,stepped.stored))) return yield* failure(401,"invalid_credentials");
-        return yield* db`UPDATE account_vaults SET password_wrap=${passwordWrap},revision=revision+1
+    const updated = await run(
+      Effect.gen(function* () {
+        const db = yield* SqlClient.SqlClient;
+        return yield* db.withTransaction(
+          Effect.gen(function* () {
+            const digest = parseSessionCookie(req, config)!;
+            yield* db`SELECT id FROM user_accounts WHERE id=${stepped.principal.id} FOR UPDATE`;
+            if (!(yield* identity.verifiedSessionRole(digest, stepped.principal.id, stepped.stored)))
+              return yield* failure(401, "invalid_credentials");
+            return yield* db`UPDATE account_vaults SET password_wrap=${passwordWrap},revision=revision+1
           WHERE user_id=${stepped.principal.id} AND vault_id::text=${String(body.vaultId)} AND revision::text=${String(body.revision)}
             AND password_wrap IS NULL RETURNING user_id`;
-      }));
-    }));
-    if (!updated.length) throw failure(409,"recovery_changed");
-    json(res,200,{restored:true});
+          }),
+        );
+      }),
+    );
+    if (!updated.length) throw failure(409, "recovery_changed");
+    json(res, 200, { restored: true });
   }
 
   async function transfer(req: IncomingMessage, res: ServerResponse) {
     const body = await bodyFields(req);
-    const stepped = await stepUp(req,res,body.currentPassword);
+    const stepped = await stepUp(req, res, body.currentPassword);
     if (!stepped) return;
     const id = stepped.principal.id;
     const initial = !isOpaqueCredential(stepped.stored);
-    const next = initial ? await exchange.finish(stepped.principal.username,body.registrationProof,"register","") : stepped.stored;
+    const next = initial
+      ? await exchange.finish(
+          stepped.principal.username,
+          body.registrationProof,
+          "register",
+          sessionBinding(req) + "|/api/account/vault/transfer",
+        )
+      : stepped.stored;
     const proposed = initial ? vaultInput(body.vault) : null;
-    const digest = parseSessionCookie(req,config)!;
+    const digest = parseSessionCookie(req, config)!;
     const frame = body.recipientWrap;
-    if (frame !== undefined && (typeof frame!=="string" || !/^[A-Za-z0-9_-]{500,16000}$/.test(frame)))
-      throw failure(400,"invalid_vault");
-    const fresh = await run(Effect.gen(function*() {
-      const db = yield* SqlClient.SqlClient;
-      return yield* db.withTransaction(Effect.gen(function*() {
-        yield* db`SELECT id FROM user_accounts WHERE id=${id} FOR UPDATE`;
-        if (!(yield* identity.verifiedSessionRole(digest,id,stepped.stored))) return yield* failure(401,"invalid_credentials");
-        const profile = yield* identity.managedKey(digest);
-        if (frame !== undefined && (!profile.key || body.keyId!==profile.key.keyId)) return yield* failure(409,"recovery_changed");
-        if (initial) {
-          if (profile.key && !frame) return yield* failure(409,"legacy_unlock_required");
-          const kit = yield* identity.recoveryRow(id);
-          const digestValue = identity.digestBytes(body.phraseDigest);
-          if (!kit?.phrase_digest || !kit.phrase_digest.equals(digestValue)) return yield* failure(409,"recovery_changed");
-          if (!(yield* identity.casPassword(id,stepped.stored,next))) return yield* failure(409,"credentials_changed");
-          yield* insertVault(id,proposed!);
-        }
-        if (frame !== undefined) {
-          const updated = yield* db`UPDATE account_vaults SET recipient_id=${String(body.keyId)},recipient_wrap=${String(frame)},
+    if (frame !== undefined && (typeof frame !== "string" || !/^[A-Za-z0-9_-]{500,16000}$/.test(frame)))
+      throw failure(400, "invalid_vault");
+    const fresh = await run(
+      Effect.gen(function* () {
+        const db = yield* SqlClient.SqlClient;
+        return yield* db.withTransaction(
+          Effect.gen(function* () {
+            yield* db`SELECT id FROM user_accounts WHERE id=${id} FOR UPDATE`;
+            if (!(yield* identity.verifiedSessionRole(digest, id, stepped.stored)))
+              return yield* failure(401, "invalid_credentials");
+            const profile = yield* identity.managedKey(digest);
+            if (frame !== undefined && (!profile.key || body.keyId !== profile.key.keyId))
+              return yield* failure(409, "recovery_changed");
+            if (initial) {
+              if (profile.key && !frame) return yield* failure(409, "legacy_unlock_required");
+              const kit = yield* identity.recoveryRow(id);
+              const digestValue = identity.digestBytes(body.phraseDigest);
+              if (!kit?.phrase_digest || !timingSafeEqual(kit.phrase_digest, digestValue))
+                return yield* failure(409, "recovery_changed");
+              if (!(yield* identity.casPassword(id, stepped.stored, next)))
+                return yield* failure(409, "credentials_changed");
+              yield* insertVault(id, proposed!);
+            }
+            if (frame !== undefined) {
+              const updated =
+                yield* db`UPDATE account_vaults SET recipient_id=${String(body.keyId)},recipient_wrap=${String(frame)},
             revision=revision+1 WHERE user_id=${id} AND recipient_id IS NULL AND revision=${String(initial ? "1" : body.revision)} RETURNING user_id`;
-          if (!updated.length) return yield* failure(409,"recovery_changed");
-        }
-        if (initial) { yield* identity.dropSessions(id); return yield* identity.loginSession(id,next); }
-        return null;
-      }));
-    }));
-    if (fresh) res.setHeader("set-cookie",sessionCookie(config,fresh.token));
-    json(res,200,{transferred:true});
+              if (!updated.length) return yield* failure(409, "recovery_changed");
+            }
+            if (initial) {
+              yield* identity.dropSessions(id);
+              return yield* identity.loginSession(id, next);
+            }
+            return null;
+          }),
+        );
+      }),
+    );
+    if (fresh) res.setHeader("set-cookie", sessionCookie(config, fresh.token));
+    json(res, 200, { transferred: true });
   }
 
   async function login(req: IncomingMessage, res: ServerResponse) {
     const body = await bodyFields(req);
     const username = identity.usernameFor(body.username);
-    const budget = body.loginProof === undefined ? await meter(req, username) : await meter(req, undefined, "proof");
+    const budget =
+      body.loginProof === undefined ? await meter(req, username) : await meter(req, undefined, "proof");
     if (!budget.allowed) return throttled(res, budget.retryAfter);
     const account = await run(identity.lookupAccount(username));
     const stored = account?.password_hash ?? config.dummyHash;
     const proved = body.loginProof !== undefined;
     const password = proved ? "" : identity.normalizePassword(body.password);
     const matches = proved
-      ? await exchange.finish(username,body.loginProof,"login","") === stored
-      : await verifyPassword(password,isOpaqueCredential(stored) ? config.dummyHash : stored).catch(() => false) && !isOpaqueCredential(stored);
+      ? (await exchange.finish(username, body.loginProof, "login", "")) === stored
+      : (await verifyPassword(password, isOpaqueCredential(stored) ? config.dummyHash : stored).catch(
+          () => false,
+        )) && !isOpaqueCredential(stored);
     // Every authentication failure is the same answer, so existence never leaks.
     if (!account || !matches || account.disabled_at) {
       await run(identity.audit("login.failure"));
@@ -303,7 +374,7 @@ export function createIdentityRoutes(
     // Lock and recheck the account before issuing the session, so a concurrent
     // reset cannot be resurrected into a live cookie.
     const created = await run(identity.loginSession(account.id, stored));
-    if (!proved && await needsRehash(stored).catch(() => false)) {
+    if (!proved && (await needsRehash(stored).catch(() => false))) {
       const upgraded = await hashPassword(password);
       await run(identity.casPassword(account.id, stored, upgraded));
     }
@@ -352,7 +423,7 @@ export function createIdentityRoutes(
       typeof rawInvite === "string" && rawInvite !== "" ? rawInvite : null;
     if (token === null && !(await run(systemSettings(config))).publicSignup)
       throw failure(400, "signup_unavailable");
-    const hashed = enrolled ? await exchange.finish(username,body.registrationProof,"register","") : await hashPassword(password);
+    const hashed = enrolled ? await exchange.finish(username,body.registrationProof,"register","/api/account/signup") : await hashPassword(password);
     const vault = enrolled ? vaultInput(body.vault) : null;
     const created = await run(
       Effect.gen(function* () {
@@ -435,31 +506,40 @@ export function createIdentityRoutes(
     if (!hasPermission(stepped.principal.role, "password.self")) throw failure(403, "forbidden");
     const enrolled = isOpaqueCredential(stepped.stored);
     const next = enrolled ? "" : identity.normalizePassword(body.newPassword);
-    if (!enrolled && await identity.weakPasswordDenied(next, stepped.principal.username))
+    if (!enrolled && (await identity.weakPasswordDenied(next, stepped.principal.username)))
       throw failure(400, "weak_password");
     if (!enrolled && next === stepped.password) throw failure(400, "password_unchanged");
-    const hashed = enrolled ? await exchange.finish(stepped.principal.username,body.registrationProof,"register","") : await hashPassword(next);
+    const hashed = enrolled
+      ? await exchange.finish(
+          stepped.principal.username,
+          body.registrationProof,
+          "register",
+          sessionBinding(req) + "|/api/account/password/change",
+        )
+      : await hashPassword(next);
     const newWrap = enrolled ? vaultFrame(body.passwordWrap) : null;
     // Sessions die with the credential in one transaction; no login is issued.
     const applied = await run(
-      Effect.gen(function*() {
+      Effect.gen(function* () {
         const db = yield* SqlClient.SqlClient;
-        return yield* db.withTransaction(Effect.gen(function*(){
-          if (!(yield* identity.applyPasswordChange(stepped.principal.id,stepped.stored,hashed))) return false;
-          if (newWrap) {
-            const updated = yield* db`UPDATE account_vaults SET password_wrap=${newWrap},revision=revision+1
+        return yield* db.withTransaction(
+          Effect.gen(function* () {
+            if (!(yield* identity.applyPasswordChange(stepped.principal.id, stepped.stored, hashed)))
+              return false;
+            if (newWrap) {
+              const updated =
+                yield* db`UPDATE account_vaults SET password_wrap=${newWrap},revision=revision+1
               WHERE user_id=${stepped.principal.id} AND revision=${String(body.revision)} AND vault_id::text=${String(body.vaultId)} RETURNING user_id`;
-            if (!updated.length) return yield* failure(409,"recovery_changed");
-          }
-          return true;
-        }));
+              if (!updated.length) return yield* failure(409, "recovery_changed");
+            }
+            return true;
+          }),
+        );
       }),
     );
     if (!applied) throw failure(409, "credentials_changed");
     res.setHeader("set-cookie", clearedSessionCookie(config));
-    await run(
-      identity.audit("password.change", { actor: stepped.principal.id }),
-    );
+    await run(identity.audit("password.change", { actor: stepped.principal.id }));
     return json(res, 200, { changed: true });
   }
   async function billing(req: IncomingMessage, res: ServerResponse) {
