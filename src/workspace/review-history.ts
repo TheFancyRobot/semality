@@ -1,6 +1,6 @@
 // Upgrade the public-key protection of a worker-authored ciphertext without
 // granting the client write access to a message, assessment, label or report.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { decodeProtectedHeader } from "jose";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
@@ -102,19 +102,22 @@ export const protectReviewHistory = (o: Owner, recipient: string, session: Buffe
       const digest = createHash("sha256").update(original).digest("hex");
       const staging = db`session_digest=${session} AND kind=${p.kind} AND bucket=${c.bucket} AND id=${c.id}`;
       if (confirmations === undefined) {
+        const ticket = randomBytes(32).toString("base64url");
+        const confirmation = createHash("sha256").update(ticket).update("\0").update(original).digest("hex");
         const wrapped = yield* Effect.tryPromise({
           try: () => sealHybridRecord(key.active_hybrid_id,pub,o.tenant,recipient,account,object,
-          types[p.kind]+"/archive-v1",original,"srev2a"),
+          types[p.kind]+"/archive-v1",{jwe:original,ticket},"srev2a"),
           catch: () => failure(503,"review_encryption_failed"),
         });
-        yield* db`INSERT INTO review_archive_staging (session_digest,kind,bucket,id,key_id,original_hash,envelope)
-          VALUES (${session},${p.kind},${c.bucket},${c.id},${key.active_hybrid_id},${digest},${wrapped}) ON CONFLICT DO NOTHING`;
+        yield* db`INSERT INTO review_archive_staging (session_digest,kind,bucket,id,key_id,original_hash,confirmation_hash,envelope)
+          VALUES (${session},${p.kind},${c.bucket},${c.id},${key.active_hybrid_id},${digest},${confirmation},${wrapped}) ON CONFLICT DO NOTHING`;
         prepared.push({ account,object,type:types[p.kind],envelope:wrapped });
         return false;
       }
-      if (!proofs.has(digest)) return false;
+      if (!proofs.size) return false;
       const [verified] = yield* db<{envelope:string}>`DELETE FROM review_archive_staging WHERE ${staging}
-        AND key_id=${key.active_hybrid_id} AND original_hash=${digest} AND expires_at>now() RETURNING envelope`;
+        AND key_id=${key.active_hybrid_id} AND original_hash=${digest} AND confirmation_hash IN ${db.in([...proofs])}
+        AND expires_at>now() RETURNING envelope`;
       if (!verified) return false;
       const wrapped = verified.envelope;
       if (message) {

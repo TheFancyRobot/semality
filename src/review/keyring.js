@@ -142,7 +142,7 @@ async function openBoundRecord(vault, ref, envelope, type) {
   }
   if (envelope.startsWith("srev2a.")) {
     const { openHybridRecord } = await import("/review/hybrid.js");
-    envelope = await openHybridRecord(vault, ref, envelope, type + "/archive-v1", "srev2a");
+    envelope = (await openHybridRecord(vault, ref, envelope, type + "/archive-v1", "srev2a")).jwe;
     if (typeof envelope !== "string" || envelope.split(".").length !== 5) throw Error("Invalid archived review");
   }
   return openLegacyRecord(vault, ref, envelope, type);

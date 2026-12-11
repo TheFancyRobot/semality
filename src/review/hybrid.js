@@ -160,9 +160,9 @@ export async function confirmArchive(vault, staged) {
   const { openLegacyRecord } = await import("./keyring.js");
   const {account,object,type,envelope} = staged;
   const ref = {accountId:account,messageId:object};
-  const old = await openHybridRecord(vault,ref,envelope,type + "/archive-v1","srev2a");
-  if (typeof old !== "string") throw Error("Invalid archived review");
+  const {jwe:old,ticket} = await openHybridRecord(vault,ref,envelope,type + "/archive-v1","srev2a");
+  if (typeof old !== "string" || typeof ticket !== "string" || !/^[a-zA-Z0-9_-]{43}$/.test(ticket)) throw Error("Invalid archived review");
   await openLegacyRecord(vault,ref,old,type);
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",utf8.encode(old)));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",utf8.encode(ticket+"\0"+old)));
   return digest.toHex();
 }

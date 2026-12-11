@@ -52,7 +52,7 @@ CREATE POLICY hybrid_writer_key ON review_hybrid_keys FOR SELECT TO gateway_writ
 CREATE TABLE review_archive_staging (
   session_digest bytea NOT NULL REFERENCES user_sessions(digest) ON DELETE CASCADE,
   kind text NOT NULL CHECK (kind IN ('message','label','thread','report')), bucket uuid NOT NULL, id uuid NOT NULL,
-  key_id text NOT NULL, original_hash text NOT NULL, envelope text NOT NULL,
+  key_id text NOT NULL, original_hash text NOT NULL, confirmation_hash text NOT NULL, envelope text NOT NULL,
   expires_at timestamptz NOT NULL DEFAULT now()+interval '10 minutes',
   PRIMARY KEY(session_digest,kind,bucket,id)
 );

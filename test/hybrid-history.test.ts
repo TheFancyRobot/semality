@@ -110,15 +110,17 @@ test("hybrid activation and verified archive batches preserve messages, labels, 
   const run = (cursor:unknown,confirmations?:unknown) => asDashboard(protectReviewHistory(o,principal,session,cursor,confirmations));
   const confirm = async (stage: {type:string;envelope:string;account:string;object:string},index:number) => {
     const info = reviewInfo(keyId,o.tenant,principal,stage.account,stage.object,stage.type+"/archive-v1");
-    const inner = JSON.parse(Buffer.from(hpke("open",seed,info,Buffer.from(stage.envelope.split(".")[2],"base64url"))).toString()) as string;
+    const {jwe:inner,ticket} = JSON.parse(Buffer.from(hpke("open",seed,info,Buffer.from(stage.envelope.split(".")[2],"base64url"))).toString()) as {jwe:string;ticket:string};
     assert.equal(inner,stage.object===secondMessage ? extra : envelopes[index]);
     const {plaintext} = await compactDecrypt(inner,rsa.privateKey);
     assert.deepEqual(JSON.parse(Buffer.from(plaintext).toString()),{index});
-    return createHash("sha256").update(inner).digest("hex");
+    return createHash("sha256").update(ticket).update("\0").update(inner).digest("hex");
   };
   let batch = await run(null);
   assert.equal(batch.prepared.length,2);
   assert.equal((await run(null,["1".repeat(64)])).upgraded,0);
+  const oldDigest = createHash("sha256").update(envelopes[0]).digest("hex");
+  assert.equal((await run(null,[oldDigest])).upgraded,0,"access to an old ciphertext does not prove its proposed outer wrap opened");
   const firstProof = await confirm(batch.prepared[0],0);
   await db.query("UPDATE access_grants SET read_messages=false");
   assert.equal((await run(null,[firstProof])).upgraded,0);
