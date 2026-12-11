@@ -64,7 +64,7 @@ The dashboard runs in account mode (`DASHBOARD_MODE=accounts`, the default) and 
 
 ### Sign in and unlock reviews with a passkey
 
-Open the account dashboard at its permanent HTTPS hostname. On your first visit with an existing account, sign in with your password, open **Security → Add a passkey**, and enter your backup recovery phrase to enable review unlock. Approve the device prompts. New accounts get the passkey prompt immediately after saving the recovery kit. **Security** shows whether each enrolled passkey can unlock reviews.
+Open the account dashboard at its permanent HTTPS hostname. On your first visit with an existing account, sign in with your password, open **Security → Add a passkey**, and enter your backup recovery phrase once to link your existing reviews. Approve the device prompts. Look for **Sign-in and review unlock** under the passkey. Choosing **Use this passkey for sign-in only** skips linking. New accounts get the passkey prompt immediately after saving the recovery kit.
 
 On another phone or browser with access to the same passkey, choose **Sign in with a passkey**. A compatible browser and passkey provider can also open the existing review key during sign-in. When Action Items is locked, choose **Unlock with a passkey**. If the provider supports sign-in only, use the recovery phrase for reviews. Keep an offline copy of the phrase in case you lose access to your passkey provider. The separate reset code restores password access only.
 

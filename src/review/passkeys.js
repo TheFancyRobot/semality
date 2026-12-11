@@ -28,8 +28,9 @@ async function assertion(purpose, id) {
 async function wrapKey(credential) {
   const bytes = credential.getClientExtensionResults().prf?.results?.first;
   if (!bytes)
-    throw Error(
+    throw new DOMException(
       "This passkey can sign in. Use your recovery phrase to open saved reviews on this device.",
+      "NotSupportedError",
     );
   return crypto.subtle.importKey("raw", bytes, { name: "AES-GCM" }, false, [
     "encrypt",
@@ -66,16 +67,8 @@ export async function registerPasskey(options) {
   });
   return credential.id;
 }
-export async function enablePasskeyUnlock(id, profile, phrase, username) {
-  const { phraseProof, unwrapPrivateKey, wrapPrivateKey } =
-    await import("./recovery.js");
-  const proof = await phraseProof(phrase, username);
-  const jwk = await unwrapPrivateKey(
-    profile.recoveryWrap,
-    proof.wrapKey,
-    { ...binding(profile), kitVersion: profile.kitVersion },
-    profile.key.publicKey,
-  );
+export async function enablePasskeyUnlock(id, profile, jwk) {
+  const { wrapPrivateKey } = await import("./recovery.js");
   const credential = await assertion("unlock", id);
   if (credential.id !== id)
     throw Error("Select the passkey you are setting up.");
@@ -84,11 +77,12 @@ export async function enablePasskeyUnlock(id, profile, phrase, username) {
     await wrapKey(credential),
     binding(profile),
   );
-  await openWrap(profile, wrapped, credential);
+  const key = await openWrap(profile, wrapped, credential);
   await accountCall(endpoint + "finish", {
     credential: publicProof(credential),
     reviewWrap: wrapped,
   });
+  await rememberKey(profile, key);
 }
 export async function unlockWithPasskey(profile) {
   const credential = await assertion("unlock");
@@ -112,5 +106,5 @@ export async function signInWithPasskey() {
   } catch {
     /* Account sign-in succeeded even when local unlock is unavailable. */
   }
-  return "Signed in. Use your recovery phrase to open saved reviews in this browser.";
+  return "Signed in. Open Action Items and choose Unlock with a passkey.";
 }

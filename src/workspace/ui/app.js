@@ -856,32 +856,56 @@ function account() {
 }
 const phraseInput = '<label>Backup recovery phrase<textarea name="phrase" required autocomplete="off" spellcheck="false"></textarea></label>';
 async function setupPasskey(knownPhrase, existingId, prepared) {
-  const profile = await accountReviewKey();
+  let profile = await accountReviewKey();
   const username = session.user.username;
-  const needsPhrase = profile.key && profile.recoveryWrap && !knownPhrase;
-  const help = '<p>Use your device screen lock to sign in. A compatible passkey can also open your saved reviews.</p>';
+  const canLink = !!profile.recoveryWrap ||
+    (!profile.key && (!!knownPhrase || (await accountRecovery()).phraseResetAvailable));
+  const needsPhrase = canLink && !knownPhrase;
+  const linkHelp = '<p>Enter your backup phrase once to link Action Items to your passkey. After that, use your device screen lock to unlock reviews.</p>';
+  async function openReviewKey(phrase) {
+    const device = await deviceKeyModule();
+    if (!profile.key) {
+      await device.enrollKey(profile, phrase, username, body => accountCall("/v1/review/key", body));
+      profile = await accountReviewKey();
+    }
+    try {
+      return await device.recoverPrivateKey(profile, phrase, username);
+    } catch {
+      throw Error("That phrase could not open your review key. Check your backup phrase and try again.");
+    }
+  }
   if (existingId) {
-    modalForm("Enable review unlock", phraseInput, async fields => {
-      await enablePasskeyUnlock(existingId,profile,fields.get("phrase"),username);
+    modalForm("Enable review unlock", linkHelp + phraseInput, async fields => {
+      const key = await openReviewKey(fields.get("phrase"));
+      await enablePasskeyUnlock(existingId, profile, key);
       delete data.recovery;
       return "Your passkey can now unlock saved reviews.";
     }, "Enable review unlock");
     return;
   }
   const ask = prepared ? modalForm : passwordForm;
-  ask("Add a passkey", help + (needsPhrase ? '<label>Recovery phrase for review unlock (optional)<textarea name="phrase" autocomplete="off" spellcheck="false"></textarea></label>' : ""), async fields => {
+  const help = needsPhrase ? linkHelp + phraseInput + check("signInOnly", "yes", "Use this passkey for sign-in only")
+    : canLink ? "<p>Use your device screen lock to sign in and unlock Action Items.</p>"
+    : "<p>This passkey will sign you in. Set up recovery for your review key in Security to enable review unlock.</p>";
+  ask("Add a passkey", help, async fields => {
+    const key = canLink && !fields.has("signInOnly") ? await openReviewKey(knownPhrase || fields.get("phrase")) : null;
     const id = await registerPasskey(prepared ?? await registrationOptions(fields.get("current")));
     delete data.recovery;
-    if (profile.recoveryWrap && (knownPhrase || fields.get("phrase"))) {
+    if (key) {
       try {
-        await enablePasskeyUnlock(id,profile,knownPhrase || fields.get("phrase"),username);
+        await enablePasskeyUnlock(id, profile, key);
         return "Passkey ready for sign-in and review unlock.";
-      } catch {
-        return "Passkey saved for sign-in. To try review unlock again, open Security and choose Enable review unlock.";
+      } catch (err) {
+        if (err.name === "NotSupportedError") return "Passkey saved for sign-in only. This passkey provider could not unlock reviews on this device.";
+        return "Passkey saved for sign-in only. To finish linking Action Items, choose Enable review unlock in Security.";
       }
     }
     return "Passkey saved for sign-in. You can set up review unlock in Security.";
   }, "Create passkey");
+  if (needsPhrase) {
+    const { signInOnly, phrase } = $("editor").elements;
+    signInOnly.addEventListener("change", () => { phrase.disabled = signInOnly.checked; });
+  }
 }
 function security() {
   const base = heading(

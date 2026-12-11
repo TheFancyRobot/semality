@@ -46,16 +46,19 @@ export async function enrollKey(profile, phrase, username, register) {
   return { profile: enrolled, key };
 }
 
-export async function restoreKey(profile, phrase, username) {
+export async function recoverPrivateKey(profile, phrase, username) {
   const { phraseProof, unwrapPrivateKey } = await import("./recovery.js");
   const { wrapKey } = await phraseProof(phrase, username);
   const { key, tenant, recipient, kitVersion, recoveryWrap } = profile;
-  const jwk = await unwrapPrivateKey(
+  return unwrapPrivateKey(
     recoveryWrap,
     wrapKey,
     { keyId: key.keyId, tenant, recipient, kitVersion },
     key.publicKey,
   );
-  const deviceKey = await importPrivate(jwk);
+}
+
+export async function restoreKey(profile, phrase, username) {
+  const deviceKey = await importPrivate(await recoverPrivateKey(profile, phrase, username));
   return { key: deviceKey, remembered: await rememberKey(profile, deviceKey) };
 }

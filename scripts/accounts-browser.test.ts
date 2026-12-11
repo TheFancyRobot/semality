@@ -1017,7 +1017,7 @@ test("the indexed Tasks editor previews a weekly report and opens it after brows
 });
 
 test("a verified passkey signs in and opens the original review key after local storage is cleared", async t => {
-  const demo = await openAccountsDemo({hostname:"localhost"});
+  const demo = await openAccountsDemo({hostname:"localhost", mail:{provider:"gmail", messages:[]}});
   t.after(demo.close);
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -1094,11 +1094,6 @@ test("a verified passkey signs in and opens the original review key after local 
   await page.goto(demo.origin + "/dashboard/");
   await login.click();
   await page.getByText("This passkey could not be verified. Try again or use your password.").waitFor();
-  await cdp.send("WebAuthn.removeVirtualAuthenticator",{authenticatorId});
-  await cdp.send("WebAuthn.addVirtualAuthenticator",{options:{
-    protocol:"ctap2", transport:"internal", hasResidentKey:true, hasUserVerification:true,
-    isUserVerified:true, automaticPresenceSimulation:true, hasPrf:false,
-  }});
   await signin(page).getByLabel("Username").fill(username);
   await signin(page).getByLabel("Password",{exact:true}).fill(PASSWORD);
   await page.getByRole("button",{name:"Sign in with password"}).click();
@@ -1106,6 +1101,55 @@ test("a verified passkey signs in and opens the original review key after local 
   await page.goto(demo.origin + "/dashboard/security");
   await page.getByRole("button",{name:"Add a passkey"}).click();
   await modal.getByLabel("Sign-in password").fill(PASSWORD);
+  const backup = modal.getByLabel("Backup recovery phrase");
+  assert.equal(await backup.evaluate(el => el.hasAttribute("required")), true);
+  await backup.fill("incorrect phrase");
+  await modal.getByRole("button",{name:"Create passkey"}).click();
+  await page.getByText(/That phrase could not open your review key/).waitFor();
+  assert.equal((await (await page.request.get(demo.origin + "/api/account/recovery")).json()).passkeys.length, 0);
+  await modal.getByLabel("Use this passkey for sign-in only").check();
+  await modal.getByRole("button",{name:"Create passkey"}).click();
+  await page.getByText("Sign-in only",{exact:true}).waitFor();
+
+  const owner = (await demo.run(identity.lookupAccount(username)))!;
+  await demo.seedMailbox(owner.id, "gmail", {sync:false});
+  const grant = await page.request.post(demo.origin + "/api/workspace/actions", {
+    headers:{origin:demo.origin,"x-semality-workspace":"1"}, data:{action:"review.grant",providers:["gmail"]},
+  });
+  assert.equal(grant.status(), 200);
+  await page.evaluate(async () => {
+    const profile = await (await fetch("/api/account/recovery/review-key")).json();
+    const path = "/review/device-key.js";
+    await (await import(path)).forgetKey(profile);
+  });
+  const actionItems = page.getByRole("link",{name:"Action Items",exact:true});
+  await actionItems.click();
+  await page.getByRole("link",{name:"Enable review unlock in Security"}).click();
+  await page.getByRole("button",{name:"Enable review unlock"}).click();
+  await modal.getByLabel("Backup recovery phrase").fill(phrase);
+  await modal.getByRole("button",{name:"Enable review unlock"}).click();
+  await page.getByText("Sign-in and review unlock",{exact:true}).waitFor();
+  await actionItems.click();
+  const reader = page.locator("#review-pane");
+  await reader.getByRole("heading",{name:"Conversations"}).waitFor();
+  await reader.getByRole("button",{name:"Lock Action Items"}).click();
+  const unlock = reader.getByRole("button",{name:"Unlock with a passkey"});
+  await unlock.waitFor();
+  assert.equal(await reader.getByLabel("Recovery phrase",{exact:true}).isVisible(), false);
+  await reader.getByRole("button",{name:"Use recovery phrase instead"}).click();
+  await reader.getByLabel("Recovery phrase",{exact:true}).waitFor();
+  await unlock.click();
+  await reader.getByRole("heading",{name:"Conversations"}).waitFor();
+
+  await cdp.send("WebAuthn.removeVirtualAuthenticator",{authenticatorId});
+  await cdp.send("WebAuthn.addVirtualAuthenticator",{options:{
+    protocol:"ctap2", transport:"internal", hasResidentKey:true, hasUserVerification:true,
+    isUserVerified:true, automaticPresenceSimulation:true, hasPrf:false,
+  }});
+  await page.goto(demo.origin + "/dashboard/security");
+  await page.getByRole("button",{name:"Add a passkey"}).click();
+  await modal.getByLabel("Sign-in password").fill(PASSWORD);
+  await modal.getByLabel("Backup recovery phrase").fill(phrase);
   await modal.getByRole("button",{name:"Create passkey"}).click();
   await page.getByText("Sign-in only",{exact:true}).waitFor();
   await context.clearCookies();

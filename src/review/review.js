@@ -2101,20 +2101,26 @@ export function mountReview(root) {
   window.addEventListener("pageshow", (event) => {
     if (event.persisted && active()) boot();
   }, { signal: lifetime.signal });
-  function showUnlock(usePhrase = false) {
+  function showUnlock(usePhrase = false, showBackup = false) {
     const setup = !vaultProfile.key;
     const generated = setup && !ui.managed && !ui.sample;
     const canSwitch = ui.managed && !!vaultProfile.recoveryWrap;
     $("login").hidden = true;
     $("vault").hidden = false;
     paintHeader();
-    const passkeyReady = ui.managed && passkeys?.supportsPasskeys() && vaultProfile.unlockPasskeys?.length;
+    const canUsePasskeys = ui.managed && passkeys?.supportsPasskeys();
+    const passkeyReady = canUsePasskeys && vaultProfile.unlockPasskeys?.length > 0;
+    const passkeyFirst = passkeyReady && !showBackup;
+    const offerLink = canSwitch && canUsePasskeys && !passkeyReady;
     $("vault-passkey").hidden = !passkeyReady;
-    $("vault-form").hidden = usePhrase;
-    $("recover-form").hidden = !usePhrase;
+    $("link-review-passkey").hidden = !offerLink;
+    $("vault-form").hidden = passkeyFirst || usePhrase;
+    $("recover-form").hidden = passkeyFirst || !usePhrase;
     $("vault-cancel").hidden = ui.managed;
-    $("other-unlock").hidden = !canSwitch;
-    $("other-unlock").textContent = usePhrase ? "Use a previously created review passphrase" : "Use recovery phrase instead";
+    $("other-unlock").hidden = !canSwitch && !passkeyFirst;
+    $("other-unlock").textContent = passkeyFirst
+      ? canSwitch ? "Use recovery phrase instead" : "Use review passphrase instead"
+      : usePhrase ? "Use a previously created review passphrase" : "Use recovery phrase instead";
     $("vault-error").textContent = "";
     $("passphrase").value = $("passphrase-confirm").value = $("recovery-phrase").value = "";
     $("generated-passphrase-row").hidden = !generated;
@@ -2139,8 +2145,10 @@ export function mountReview(root) {
             ? "Choose a throwaway passphrase of at least 15 characters to see the fictional sample reviews."
             : "Save and confirm the generated unlock secret. It protects your saved reviews."
           : "Your passphrase unlocks saved reviews in this browser.";
-    if (passkeyReady) $("vault-help").textContent = "Use your passkey or enter your backup phrase below.";
-    $(passkeyReady ? "vault-passkey" : usePhrase ? "recovery-phrase" : generated ? "generated-passphrase" : "passphrase").focus();
+    if (passkeyFirst) $("vault-help").textContent = "Use your device screen lock to open your saved reviews.";
+    if (offerLink && usePhrase) $("vault-help").textContent = "To open reviews with a passkey, link it to your review key once in Security. You can also open reviews here with your backup phrase.";
+    const field = usePhrase ? "recovery-phrase" : generated ? "generated-passphrase" : "passphrase";
+    $(passkeyFirst ? "vault-passkey" : offerLink && usePhrase ? "link-review-passkey" : field).focus();
   }
   function openVault(profile, key) {
     vaultProfile = profile;
@@ -2199,7 +2207,7 @@ export function mountReview(root) {
     } finally { $("vault-passkey").disabled = false; }
   });
   $("retry-session").addEventListener("click", () => void boot());
-  $("other-unlock").addEventListener("click", () => showUnlock($("recover-form").hidden));
+  $("other-unlock").addEventListener("click", () => showUnlock(!!vaultProfile.recoveryWrap && $("recover-form").hidden, true));
   $("vault-cancel").addEventListener("click", () => lock());
   $("vault-rewrap").addEventListener("click", () => {
     $("generated-passphrase").value = crypto.randomUUID();
