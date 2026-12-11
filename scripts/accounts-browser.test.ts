@@ -56,11 +56,11 @@ async function signUp(page: Page, username: string, password = PASSWORD) {
   await page.getByRole("link", { name: "Overview", exact: true }).waitFor();
   return kit;
 }
-async function signIn(page: Page, username: string, password: string) {
+async function signIn(page: Page, username: string, password: string, legacy = false) {
   const form = signin(page);
   await form.getByLabel("Username").fill(username);
   await form.getByLabel("Password", { exact: true }).fill(password);
-  await form.getByRole("button", { name: "Sign in" }).click();
+  await form.locator(legacy ? "#legacy-signin-button" : "#account-signin-button").click();
   await page.getByRole("link", { name: "Overview", exact: true }).waitFor();
 }
 const storageEmpty = (page: Page) =>
@@ -121,7 +121,7 @@ test("dashboard login and review gates work behind an HTTPS reverse proxy", { ti
   assert.equal(signup.status(), 201, await signup.text());
   await context.clearCookies();
   const login = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/account/login");
-  await signIn(page, username, PASSWORD);
+  await signIn(page, username, PASSWORD, true);
   const issued = (await (await login).headerValue("set-cookie")) ?? "";
   assert.match(issued, /^__Host-semality_session=[A-Za-z0-9_-]{43};/);
   for (const attribute of ["Path=/", "HttpOnly", "SameSite=Strict", "Max-Age=28800", "Secure"])
@@ -361,15 +361,12 @@ test(
         tenant: key.tenant, recipient: key.recipient, keyId: key.key.keyId, kitVersion: key.kitVersion,
       }, key.key.publicKey);
       const { wrappedPrivateKey } = await keyring.rewrapKey(jwk, passphrase);
-      const updated = await fetch(path, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-semality-workspace": "1" },
-        body: JSON.stringify({ currentPassword: password, keyId: key.key.keyId,
-          kitVersion: key.kitVersion, wrapVersion: key.key.wrapVersion, wrappedPrivateKey }),
-      });
-      return { status: updated.status, wrappedPrivateKey, recoveryWrap: key.recoveryWrap };
+      const account = await import(String("/dashboard/account.js"));
+      await account.accountReviewKey({ currentPassword: password, keyId: key.key.keyId,
+        kitVersion: key.kitVersion, wrapVersion: key.key.wrapVersion, wrappedPrivateKey });
+      return { wrappedPrivateKey, recoveryWrap: key.recoveryWrap };
     }, { phrase: ownerKit.phrase, password: PASSWORD, passphrase: oldReviewPassphrase });
-    assert.equal(legacyWrap.status, 200);
+    assert.ok(legacyWrap.wrappedPrivateKey);
 
     await demo.run(identity.clearMetering());
     // ── Phrase password reset from a fresh context; old credentials die. ──
@@ -424,15 +421,9 @@ test(
       ).status,
       401,
     );
-    assert.equal(
-      (await demo.call("GET", "/api/workspace/state", undefined, demo.cookieOf(
-        await demo.call("POST", "/api/account/login", {
-          username: "mailbox.owner",
-          password: NEW_PASSWORD,
-        }),
-      ))).status,
-      200,
-    );
+    const downgrade = await demo.call("POST","/api/account/login",{username:"mailbox.owner",password:NEW_PASSWORD});
+    assert.equal(downgrade.status,401);
+    assert.ok(!resetTraffic.some(entry => entry.includes(NEW_PASSWORD)));
     // The consumed phrase no longer resets, but the code still can.
     const replay = await demo.call("POST", "/api/account/password/reset", {
       username: "mailbox.owner",
@@ -443,18 +434,12 @@ test(
     assert.equal(replay.status, 400);
 
     await demo.run(identity.clearMetering());
-    // A fresh browser opens the same key using only the existing recovery phrase.
+    // A fresh browser reopens the same historical review from the password.
     await signIn(resetPage, "mailbox.owner", NEW_PASSWORD);
     await resetPage.getByRole("link", { name: "Action Items", exact: true }).click();
     const resetFrame = resetPage.locator("#review-pane");
-    await resetFrame.getByRole("heading", { name: "Unlock Action Items" }).waitFor();
-    await resetFrame.getByLabel("Recovery phrase", { exact: true }).fill("abandon abandon abandon");
-    await resetFrame.getByRole("button", { name: "Open Action Items" }).click();
-    await resetFrame.getByText("Recovery phrase must be 24 words").waitFor();
-    assert.equal(await resetFrame.getByLabel("Recovery phrase", { exact: true }).inputValue(), "");
-    await resetFrame.getByLabel("Recovery phrase", { exact: true }).fill(ownerKit.phrase);
-    await resetFrame.getByRole("button", { name: "Open Action Items" }).click();
     await resetFrame.getByRole("heading", { name: "Conversations" }).waitFor();
+    assert.equal(await resetFrame.getByLabel("Recovery phrase",{exact:true}).isVisible(),false);
 
     const afterRestore = await demo.run(
       Effect.flatMap(SqlClient.SqlClient, (db) =>
@@ -468,9 +453,11 @@ test(
     await resetFrame.getByRole("heading", { name: "Conversations" }).waitFor();
     await resetFrame.locator("blockquote.evidence").filter({ hasText: BODY }).waitFor();
     await resetFrame.getByRole("button", { name: "Lock Action Items" }).click();
-    await resetFrame.getByLabel("Recovery phrase", { exact: true }).waitFor();
+    await resetFrame.getByLabel("Account password", { exact: true }).waitFor();
     await resetPage.reload();
-    await resetFrame.getByLabel("Recovery phrase", { exact: true }).waitFor();
+    await resetFrame.getByLabel("Account password", { exact: true }).fill(NEW_PASSWORD);
+    await resetFrame.getByRole("button", {name: "Unlock Action Items"}).click();
+    await resetFrame.locator("blockquote.evidence").filter({ hasText: BODY }).waitFor();
 
     await resetPage.getByRole("link", { name: "Security", exact: true }).click();
     await resetPage.getByRole("button", { name: "Retire old review passphrase" }).click();
@@ -884,7 +871,7 @@ test(
   },
 );
 
-test("an account with a recovery kit and no review key can finish setup after sign-in", async (t) => {
+test("an interrupted initial review enrollment resumes without asking for a backup", async (t) => {
   const demo = await openAccountsDemo({ mail: { provider: "gmail", messages: [] } });
   t.after(demo.close);
   const browser = await chromium.launch();
@@ -897,15 +884,14 @@ test("an account with a recovery kit and no review key can finish setup after si
 
   const invite = await demo.mintBootstrap("existing.owner");
   const registration = origin + "/v1/review/key";
-  // Model an old account that already has a kit but never created a review key.
+  // Interrupt review recipient creation after account and vault enrollment.
   await page.route(registration, (route) => route.fulfill({ status: 503 }));
   await page.goto(origin + "/dashboard/#invite=" + invite.token);
   const signup = gate(page);
   await signup.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await signup.getByLabel("Confirm password").fill(PASSWORD);
   await signup.getByRole("button", { name: "Continue", exact: true }).click();
-  const { phrase } = await captureKit(page);
-  await signup.getByLabel(/saved both separately/i).check();
+  assert.equal(await signup.getByLabel(/saved both separately/i).isChecked(), false);
   await signup.getByRole("button", { name: "Create account" }).click();
   await page.getByRole("link", { name: "Overview", exact: true }).waitFor();
   await page.unroute(registration);
@@ -921,10 +907,7 @@ test("an account with a recovery kit and no review key can finish setup after si
   });
   assert.equal(grant.status(), 200);
   await page.reload();
-  await page.getByRole("heading", { name: "Set up Action Items" }).waitFor();
-  assert.equal(await page.getByLabel("Review passphrase", { exact: true }).isVisible(), false);
-  await page.getByLabel("Recovery phrase", { exact: true }).fill(phrase);
-  await page.getByRole("button", { name: "Open Action Items" }).click();
+
   await page.getByRole("heading", { name: "Conversations" }).waitFor();
   await page.reload();
   await page.getByRole("heading", { name: "Conversations" }).waitFor();

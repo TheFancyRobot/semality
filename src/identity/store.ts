@@ -109,6 +109,7 @@ export const meter = (buckets: readonly Bucket[]) =>
       db.withTransaction(
         Effect.gen(function* () {
           let retry = 0;
+          let windowStart = "";
           for (const bucket of keys) {
             const [row] = yield* db<{ hits: number; window_start: string }>`
       INSERT INTO identity_rate_limits (bucket,window_start,hits)
@@ -116,6 +117,7 @@ export const meter = (buckets: readonly Bucket[]) =>
       ON CONFLICT (bucket,window_start) DO UPDATE
       SET hits = LEAST(identity_rate_limits.hits + 1, 2147483647)
       RETURNING hits, window_start::text`;
+            if (row) windowStart = row.window_start;
             if (row && row.hits > bucket.limit) {
               const start = Date.parse(
                 row.window_start.endsWith("+00:00")
@@ -125,7 +127,7 @@ export const meter = (buckets: readonly Bucket[]) =>
               retry = Math.max(retry, Math.max(1, Math.ceil((start + 900_000 - Date.now()) / 1000)));
             }
           }
-          return { allowed: retry === 0, retryAfter: retry };
+          return { allowed: retry === 0, retryAfter: retry, windowStart };
         }),
       ),
     );

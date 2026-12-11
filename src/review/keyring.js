@@ -12,7 +12,7 @@ const iterations = 600000;
 // Verified private JWK bytes: the same thumbprint and shape rules guard every
 // path that touches extracted key material, so normal unlock, rewrap and
 // recovery unwrap can never accept a mismatched key.
-async function readPrivateBytes(bytes, publicKey, keyId) {
+export async function readPrivateBytes(bytes, publicKey, keyId) {
   const jwk = JSON.parse(decoder.decode(bytes));
   if (
     jwk.kty !== "RSA" ||

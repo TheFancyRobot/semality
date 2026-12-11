@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -26,6 +26,7 @@ import { inferenceProfiles } from "../inference/profiles.ts";
 import { personalBilling, saveBillingContact } from "./billing.ts";
 import { createOrganization } from "./organizations.ts";
 import * as identity from "./store.ts";
+import { accountVault, insertVault, isOpaqueCredential, newOpaqueRecord, opaqueExchange, vaultFrame, vaultInput } from "./opaque.ts";
 
 export type Runner = <A, E>(
   effect: Effect.Effect<A, E, SqlClient.SqlClient>,
@@ -70,13 +71,15 @@ export function createIdentityRoutes(
   config: IdentityConfig,
   deps: IdentityDeps,
 ) {
+  const exchange = opaqueExchange(run, deps.storageKey);
+  const sessionBinding = (req: IncomingMessage) => parseSessionCookie(req,config)?.toString("base64url") ?? "";
   // Credential metering commits in PostgreSQL before any Argon2 work, so a
   // throttled caller costs one indexed insert.
-  const meter = (req: IncomingMessage, username?: string) => {
+  const meter = (req: IncomingMessage, username?: string, category = "credential") => {
     const peer = peerAddress(req, config);
     const buckets = [
-      { name: "g:credential", limit: 1000 },
-      { name: "p:credential:" + peer, limit: 50 },
+      { name: "g:" + category, limit: 1000 },
+      { name: "p:" + category + ":" + peer, limit: 50 },
     ];
     // The identifier bucket is charged only while the caller can still reach the
     // global budget, so rejected overflow cannot grow unbounded key sets.
@@ -116,7 +119,7 @@ export function createIdentityRoutes(
       unauthorized(res);
       return null;
     }
-    const budget = await meter(req, principal.username);
+    const budget = typeof value === "object" ? await meter(req, undefined, "proof") : await meter(req, principal.username);
     if (!budget.allowed) {
       throttled(res, budget.retryAfter);
       return null;
@@ -126,9 +129,9 @@ export function createIdentityRoutes(
     const account = await run(identity.lookupAccount(principal.username));
     if (!account || account.disabled_at)
       throw failure(401, "invalid_credentials");
-    const ok = await verifyPassword(password, account.password_hash).catch(
-      () => false,
-    );
+    const ok = isOpaqueCredential(account.password_hash)
+      ? await exchange.finish(account.username, value, "step", sessionBinding(req) + "|" + req.url) === account.password_hash
+      : await verifyPassword(password, account.password_hash).catch(() => false);
     if (!ok) throw failure(401, "invalid_credentials");
     return { principal, stored: account.password_hash, password };
   };
@@ -175,15 +178,123 @@ export function createIdentityRoutes(
       workspaceClaimed: invite.workspace_claimed,
     });
   }
-  async function login(req: IncomingMessage, res: ServerResponse) {
+  async function opaqueStart(req: IncomingMessage, res: ServerResponse) {
     const body = await bodyFields(req);
     const username = identity.usernameFor(body.username);
     const budget = await meter(req, username);
+    if (!budget.allowed) return throttled(res,budget.retryAfter);
+    if (body.purpose === "registration")
+      return json(res,200,await exchange.registration(username,body.registrationRequest));
+    const purpose = body.purpose;
+    if (purpose !== "register" && purpose !== "login" && purpose !== "step")
+      throw failure(400,"invalid_request");
+    if (purpose === "register") {
+      // Prove the proposed record before enrollment. Authorization to create
+      // or replace this credential is checked independently at final commit.
+      return json(res,200,await exchange.begin(username,body.startLoginRequest,purpose,"",newOpaqueRecord(body.registrationRecord)));
+    }
+    let binding = "";
+    if (purpose === "step") {
+      const actor = await authenticate(req);
+      if (!actor || actor.username !== username) return unauthorized(res);
+      if (typeof body.target !== "string" || !body.target.startsWith("/api/") || body.target.length>180)
+        throw failure(400,"invalid_request");
+      binding = sessionBinding(req) + "|" + body.target;
+    }
+    const account = await run(identity.lookupAccount(username));
+    return json(res,200,await exchange.begin(username,body.startLoginRequest,purpose,binding,
+      account && !account.disabled_at ? account.password_hash : null,
+      {bucket:`u:${peerAddress(req, config)}|${username}`,window:budget.windowStart}));
+  }
+  async function vault(req: IncomingMessage, res: ServerResponse) {
+    const actor = await authenticate(req);
+    if (!actor) return unauthorized(res);
+    const row = await run(accountVault(actor.id));
+    const lease = createHmac("sha256",deps.storageKey).update("semality/vault/device/v1/"+sessionBinding(req)).digest("base64url");
+    const account = await run(identity.lookupAccount(actor.username));
+    json(res,200,{username:actor.username,enrolled:!!account && isOpaqueCredential(account.password_hash),vault:row,lease});
+  }
+
+  async function unlockVault(req: IncomingMessage, res: ServerResponse) {
+    const body = await bodyFields(req);
+    const stepped = await stepUp(req,res,body.currentPassword);
+    if (!stepped) return;
+    if (!isOpaqueCredential(stepped.stored)) throw failure(409, "legacy_unlock_required");
+    return vault(req,res);
+  }
+
+  async function restoreVault(req: IncomingMessage,res: ServerResponse) {
+    const body = await bodyFields(req);
+    const stepped = await stepUp(req,res,body.currentPassword);
+    if (!stepped) return;
+    const passwordWrap = vaultFrame(body.passwordWrap);
+    const updated=await run(Effect.gen(function*(){
+      const db=yield* SqlClient.SqlClient;
+      return yield* db.withTransaction(Effect.gen(function*(){
+        const digest=parseSessionCookie(req,config)!;
+        yield* db`SELECT id FROM user_accounts WHERE id=${stepped.principal.id} FOR UPDATE`;
+        if (!(yield* identity.verifiedSessionRole(digest,stepped.principal.id,stepped.stored))) return yield* failure(401,"invalid_credentials");
+        return yield* db`UPDATE account_vaults SET password_wrap=${passwordWrap},revision=revision+1
+          WHERE user_id=${stepped.principal.id} AND vault_id::text=${String(body.vaultId)} AND revision::text=${String(body.revision)}
+            AND password_wrap IS NULL RETURNING user_id`;
+      }));
+    }));
+    if (!updated.length) throw failure(409,"recovery_changed");
+    json(res,200,{restored:true});
+  }
+
+  async function transfer(req: IncomingMessage, res: ServerResponse) {
+    const body = await bodyFields(req);
+    const stepped = await stepUp(req,res,body.currentPassword);
+    if (!stepped) return;
+    const id = stepped.principal.id;
+    const initial = !isOpaqueCredential(stepped.stored);
+    const next = initial ? await exchange.finish(stepped.principal.username,body.registrationProof,"register","") : stepped.stored;
+    const proposed = initial ? vaultInput(body.vault) : null;
+    const digest = parseSessionCookie(req,config)!;
+    const frame = body.recipientWrap;
+    if (frame !== undefined && (typeof frame!=="string" || !/^[A-Za-z0-9_-]{500,16000}$/.test(frame)))
+      throw failure(400,"invalid_vault");
+    const fresh = await run(Effect.gen(function*() {
+      const db = yield* SqlClient.SqlClient;
+      return yield* db.withTransaction(Effect.gen(function*() {
+        yield* db`SELECT id FROM user_accounts WHERE id=${id} FOR UPDATE`;
+        if (!(yield* identity.verifiedSessionRole(digest,id,stepped.stored))) return yield* failure(401,"invalid_credentials");
+        const profile = yield* identity.managedKey(digest);
+        if (frame !== undefined && (!profile.key || body.keyId!==profile.key.keyId)) return yield* failure(409,"recovery_changed");
+        if (initial) {
+          if (profile.key && !frame) return yield* failure(409,"legacy_unlock_required");
+          const kit = yield* identity.recoveryRow(id);
+          const digestValue = identity.digestBytes(body.phraseDigest);
+          if (!kit?.phrase_digest || !kit.phrase_digest.equals(digestValue)) return yield* failure(409,"recovery_changed");
+          if (!(yield* identity.casPassword(id,stepped.stored,next))) return yield* failure(409,"credentials_changed");
+          yield* insertVault(id,proposed!);
+        }
+        if (frame !== undefined) {
+          const updated = yield* db`UPDATE account_vaults SET recipient_id=${String(body.keyId)},recipient_wrap=${String(frame)},
+            revision=revision+1 WHERE user_id=${id} AND recipient_id IS NULL AND revision=${String(initial ? "1" : body.revision)} RETURNING user_id`;
+          if (!updated.length) return yield* failure(409,"recovery_changed");
+        }
+        if (initial) { yield* identity.dropSessions(id); return yield* identity.loginSession(id,next); }
+        return null;
+      }));
+    }));
+    if (fresh) res.setHeader("set-cookie",sessionCookie(config,fresh.token));
+    json(res,200,{transferred:true});
+  }
+
+  async function login(req: IncomingMessage, res: ServerResponse) {
+    const body = await bodyFields(req);
+    const username = identity.usernameFor(body.username);
+    const budget = body.loginProof === undefined ? await meter(req, username) : await meter(req, undefined, "proof");
     if (!budget.allowed) return throttled(res, budget.retryAfter);
-    const password = identity.normalizePassword(body.password);
     const account = await run(identity.lookupAccount(username));
     const stored = account?.password_hash ?? config.dummyHash;
-    const matches = await verifyPassword(password, stored).catch(() => false);
+    const proved = body.loginProof !== undefined;
+    const password = proved ? "" : identity.normalizePassword(body.password);
+    const matches = proved
+      ? await exchange.finish(username,body.loginProof,"login","") === stored
+      : await verifyPassword(password,isOpaqueCredential(stored) ? config.dummyHash : stored).catch(() => false) && !isOpaqueCredential(stored);
     // Every authentication failure is the same answer, so existence never leaks.
     if (!account || !matches || account.disabled_at) {
       await run(identity.audit("login.failure"));
@@ -192,7 +303,7 @@ export function createIdentityRoutes(
     // Lock and recheck the account before issuing the session, so a concurrent
     // reset cannot be resurrected into a live cookie.
     const created = await run(identity.loginSession(account.id, stored));
-    if (await needsRehash(stored).catch(() => false)) {
+    if (!proved && await needsRehash(stored).catch(() => false)) {
       const upgraded = await hashPassword(password);
       await run(identity.casPassword(account.id, stored, upgraded));
     }
@@ -226,10 +337,11 @@ export function createIdentityRoutes(
   async function signup(req: IncomingMessage, res: ServerResponse) {
     const body = await bodyFields(req);
     const username = identity.usernameFor(body.username);
-    const budget = await meter(req, username);
+    const budget = body.registrationProof === undefined ? await meter(req, username) : await meter(req, undefined, "proof");
     if (!budget.allowed) return throttled(res, budget.retryAfter);
-    const password = identity.normalizePassword(body.password);
-    if (await identity.weakPasswordDenied(password, username))
+    const enrolled = body.registrationProof !== undefined;
+    const password = enrolled ? "" : identity.normalizePassword(body.password);
+    if (!enrolled && await identity.weakPasswordDenied(password, username))
       throw failure(400, "weak_password");
     const phrase = identity.digestBytes(body.phraseDigest);
     const code = identity.digestBytes(body.resetCodeDigest);
@@ -240,7 +352,8 @@ export function createIdentityRoutes(
       typeof rawInvite === "string" && rawInvite !== "" ? rawInvite : null;
     if (token === null && !(await run(systemSettings(config))).publicSignup)
       throw failure(400, "signup_unavailable");
-    const hashed = await hashPassword(password);
+    const hashed = enrolled ? await exchange.finish(username,body.registrationProof,"register","") : await hashPassword(password);
+    const vault = enrolled ? vaultInput(body.vault) : null;
     const created = await run(
       Effect.gen(function* () {
         const db = yield* SqlClient.SqlClient;
@@ -272,6 +385,7 @@ export function createIdentityRoutes(
             VALUES (${id},${username},${hashed}) RETURNING global_role`;
             const role = roleFor(id, account!.global_role);
             yield* identity.insertRecovery(id, phrase, code);
+            if (vault) yield* insertVault(id,vault);
             const legacy = invite?.legacy_tenant_id ?? null;
             if (invite?.purpose === "legacy" && legacy !== null) {
               const [workspace] = yield* db<{ owner_id: string }>`
@@ -319,18 +433,27 @@ export function createIdentityRoutes(
     const stepped = await stepUp(req, res, body.currentPassword);
     if (!stepped) return;
     if (!hasPermission(stepped.principal.role, "password.self")) throw failure(403, "forbidden");
-    const next = identity.normalizePassword(body.newPassword);
-    if (await identity.weakPasswordDenied(next, stepped.principal.username))
+    const enrolled = isOpaqueCredential(stepped.stored);
+    const next = enrolled ? "" : identity.normalizePassword(body.newPassword);
+    if (!enrolled && await identity.weakPasswordDenied(next, stepped.principal.username))
       throw failure(400, "weak_password");
-    if (next === stepped.password) throw failure(400, "password_unchanged");
-    const hashed = await hashPassword(next);
+    if (!enrolled && next === stepped.password) throw failure(400, "password_unchanged");
+    const hashed = enrolled ? await exchange.finish(stepped.principal.username,body.registrationProof,"register","") : await hashPassword(next);
+    const newWrap = enrolled ? vaultFrame(body.passwordWrap) : null;
     // Sessions die with the credential in one transaction; no login is issued.
     const applied = await run(
-      identity.applyPasswordChange(
-        stepped.principal.id,
-        stepped.stored,
-        hashed,
-      ),
+      Effect.gen(function*() {
+        const db = yield* SqlClient.SqlClient;
+        return yield* db.withTransaction(Effect.gen(function*(){
+          if (!(yield* identity.applyPasswordChange(stepped.principal.id,stepped.stored,hashed))) return false;
+          if (newWrap) {
+            const updated = yield* db`UPDATE account_vaults SET password_wrap=${newWrap},revision=revision+1
+              WHERE user_id=${stepped.principal.id} AND revision=${String(body.revision)} AND vault_id::text=${String(body.vaultId)} RETURNING user_id`;
+            if (!updated.length) return yield* failure(409,"recovery_changed");
+          }
+          return true;
+        }));
+      }),
     );
     if (!applied) throw failure(409, "credentials_changed");
     res.setHeader("set-cookie", clearedSessionCookie(config));
@@ -469,12 +592,17 @@ export function createIdentityRoutes(
   const routes: RouteMap = {
     GET: {
       "/api/account/session": session,
+      "/api/account/vault": vault,
       "/api/account/billing": billing,
       "/api/admin/state": adminState,
       "/api/admin/inference/models": modelCatalog,
     },
     POST: {
       "/api/account/login": login,
+      "/api/account/opaque/start": opaqueStart,
+      "/api/account/vault/transfer": transfer,
+      "/api/account/vault/restore": restoreVault,
+      "/api/account/vault/unlock": unlockVault,
       "/api/account/logout": logout,
       "/api/account/signup": signup,
       // The invite check carries a token, so it travels in a body like signup
@@ -489,6 +617,7 @@ export function createIdentityRoutes(
   return {
     routes,
     authenticate,
+    exchange,
     stepUp,
     meter,
     throttled,

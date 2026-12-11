@@ -3,6 +3,18 @@
 // recovery phrase, review passphrase and reset code exist only in form fields
 // that are cleared on success, cancel or page hide, and are never written to Web
 // Storage, IndexedDB, URLs or the log.
+import { portable, recovery, newPassword, prove, register, validatedLegacyKey } from "./opaque-client.js";
+const vaultProfile = () => rawCall("/api/account/vault");
+async function call(path, body, signal) {
+  if (body && typeof body.currentPassword==="string") {
+    const profile = await vaultProfile();
+    if (profile.enrolled) {
+      const {proof} = await prove(rawCall,profile.username,body.currentPassword,"step",{target:path});
+      body = {...body,currentPassword:proof};
+    }
+  }
+  return rawCall(path,body,signal);
+}
 const utf8 = new TextEncoder();
 const b64 = (bytes) =>
   btoa(String.fromCharCode(...bytes))
@@ -22,7 +34,7 @@ const REQUEST = {
   "content-type": "application/json",
   "x-semality-workspace": "1",
 };
-async function call(path, body, signal) {
+async function rawCall(path, body, signal) {
   const response = await fetch(path, {
     method: body === undefined ? "GET" : "POST",
     credentials: "same-origin",
@@ -106,20 +118,114 @@ export async function accountSession() {
 export async function accountInvite(token) {
   return call("/api/account/invite", { token });
 }
-export async function accountLogin(username, password) {
-  return call("/api/account/login", { username, password });
+export async function accountLogin(username,password,legacy=false) {
+  if (legacy) return rawCall("/api/account/login",{username,password});
+  const {proof,exportKey} = await prove(rawCall,username,password,"login");
+  const signed = await rawCall("/api/account/login",{username,loginProof:proof});
+  const profile = await vaultProfile();
+  if (profile.vault?.password_wrap) await (await portable()).openPortableVault(username,exportKey,profile);
+  return signed;
 }
-export async function accountSignup(payload) {
-  return call("/api/account/signup", payload);
+export async function unlockWithPassword(password) {
+  const {username} = await vaultProfile();
+  const target = "/api/account/vault/unlock";
+  const {proof, exportKey} = await prove(rawCall,username,password,"step",{target});
+  const profile = await rawCall(target,{currentPassword:proof});
+  return (await portable()).openPortableVault(username,exportKey,profile);
 }
-export async function accountPasswordReset(payload) {
-  return call("/api/account/password/reset", payload);
+export async function accountSignup({username,password,...payload},phrase) {
+  const reg = await register(rawCall,username,password);
+  const wrap = await (await recovery()).phraseProof(phrase,username);
+  const api = await portable();
+  const {vault} = await api.createPortableVault(username,reg.exportKey,wrap.wrapKey);
+  const signed = await rawCall("/api/account/signup",{...payload,username,registrationProof:reg.proof,vault});
+  await api.openPortableVault(username,reg.exportKey,await vaultProfile());
+  return signed;
+}
+export async function accountPasswordReset({username,method,proof,newPassword:input},phrase) {
+  const normalized = newPassword(input,username);
+  const prepare = await rawCall("/api/account/password/reset",{username,method,proof,prepare:true});
+  if (!prepare.enrolled) return rawCall("/api/account/password/reset",{username,method,proof,newPassword:normalized});
+  const reg = await register(rawCall,username,normalized);
+  let recoveryFields = {};
+  if (method==="phrase") {
+    const row = prepare.vault, api = await portable();
+    const oldKey = (await (await recovery()).phraseProof(phrase,username)).wrapKey;
+    const kek = await api.exportWrappingKey(reg.exportKey,username,row.vault_id);
+    recoveryFields = {vaultId:row.vault_id,revision:row.revision,passwordWrap:
+      await api.changeWrap(oldKey,row.recovery_wrap,"recovery",kek,"password",username,row.vault_id)};
+  }
+  return rawCall("/api/account/password/reset",{username,method,proof,registrationProof:reg.proof,...recoveryFields});
 }
 export async function accountLogout() {
-  return call("/api/account/logout", {});
+  await (await portable()).forgetPortableVault();
+  return rawCall("/api/account/logout",{});
 }
-export async function accountPasswordChange(currentPassword, newPassword) {
-  return call("/api/account/password/change", { currentPassword, newPassword });
+export async function accountPasswordChange(currentPassword,newInput) {
+  const profile = await vaultProfile(), username=profile.username;
+  if (!profile.enrolled) return rawCall("/api/account/password/change",{currentPassword,newPassword:newInput});
+  const next = newPassword(newInput,username);
+  if (next===currentPassword.normalize("NFC")) throw Error("password_unchanged");
+  const row = profile.vault;
+  if (!row?.password_wrap) throw Error("Restore your vault with the recovery phrase before changing your password.");
+  const api = await portable();
+  const current = await prove(rawCall,username,currentPassword,"step",{target:"/api/account/password/change"});
+  const nextReg = await register(rawCall,username,next);
+  const oldKey = await api.exportWrappingKey(current.exportKey,username,row.vault_id);
+  const newKey = await api.exportWrappingKey(nextReg.exportKey,username,row.vault_id);
+  const passwordWrap = await api.changeWrap(oldKey,row.password_wrap,"password",newKey,"password",username,row.vault_id);
+  const changed = await rawCall("/api/account/password/change",{currentPassword:current.proof,registrationProof:nextReg.proof,
+    vaultId:row.vault_id,revision:row.revision,passwordWrap});
+  await api.forgetPortableVault();
+  return changed;
+}
+export async function adoptVault(currentPassword,nextPassword,phrase,oldPassphrase) {
+  const {username,enrolled} = await vaultProfile();
+  if (enrolled) throw Error("This account already uses one-password sign-in.");
+  const api = await portable(), rec = await recovery();
+  const profile = await accountReviewKey();
+  const {wrapKey,digest} = await rec.phraseProof(phrase,username);
+  const jwk = await validatedLegacyKey(profile,phrase,username,oldPassphrase);
+  if (nextPassword.normalize("NFC") === currentPassword.normalize("NFC")) throw Error("Choose a new password for one-password sign-in.");
+  const registration = await register(rawCall,username,nextPassword);
+  const {vault,key} = await api.createPortableVault(username,registration.exportKey,wrapKey);
+  const fields = jwk ? {keyId:profile.key.keyId,recipientWrap:await api.wrapLegacyRecipient(key,vault.vaultId,profile,jwk)} : {};
+  await rawCall("/api/account/vault/transfer",{vault,...fields,currentPassword,phraseDigest:digest,registrationProof:registration.proof});
+  await api.openPortableVault(username,registration.exportKey,await vaultProfile());
+}
+export async function transferHistoricRecipient(currentPassword,phrase,oldPassphrase) {
+  const profile = await accountReviewKey();
+  const {username} = await vaultProfile();
+  const target = "/api/account/vault/transfer";
+  const {proof,exportKey} = await prove(rawCall,username,currentPassword,"step",{target});
+  const api = await portable();
+  const current = await api.openPortableVault(username,exportKey,await vaultProfile());
+  if (!current || !profile.key) throw Error("Review setup changed. Reload Security.");
+  const jwk = await validatedLegacyKey(profile,phrase,username,oldPassphrase);
+  const recipientWrap = await api.wrapLegacyRecipient(current.key,current.vaultId,profile,jwk);
+  await rawCall(target,{currentPassword:proof,keyId:profile.key.keyId,revision:current.revision,recipientWrap});
+}
+export async function restoreVault(currentPassword,phrase) {
+  const profile = await vaultProfile(), row=profile.vault, username=profile.username;
+  if (!row || row.password_wrap) throw Error("Recovery state changed. Reload the page.");
+  const api=await portable(), target="/api/account/vault/restore";
+  const current=await prove(rawCall,username,currentPassword,"step",{target});
+  const oldKey=(await (await recovery()).phraseProof(phrase,username)).wrapKey;
+  const kek=await api.exportWrappingKey(current.exportKey,username,row.vault_id);
+  const passwordWrap=await api.changeWrap(oldKey,row.recovery_wrap,"recovery",kek,"password",username,row.vault_id);
+  await rawCall(target,{currentPassword:current.proof,passwordWrap,vaultId:row.vault_id,revision:row.revision});
+  await api.openPortableVault(username,current.exportKey,await vaultProfile());
+}
+export async function recoveryVaultFields(currentPassword,nextRecoveryKey) {
+  const profile = await vaultProfile();
+  if (!profile.enrolled) return {};
+  const row = profile.vault, username=profile.username;
+  if (!row?.password_wrap) throw Error("Restore your vault with your existing phrase before replacing it.");
+  // This challenge is consumed by the actual kit update below.
+  const target="/api/account/recovery/kit", active=await prove(rawCall,username,currentPassword,"step",{target});
+  const api=await portable(), oldKey=await api.exportWrappingKey(active.exportKey,username,row.vault_id);
+  return {currentPassword:active.proof,vaultId:row.vault_id,vaultRevision:row.revision,
+    vaultRecoveryWrap:await api.changeWrap(oldKey,row.password_wrap,"password",nextRecoveryKey,"recovery",username,row.vault_id)};
 }
 export async function accountBilling(payload) {
   return call("/api/account/billing", payload);

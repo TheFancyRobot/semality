@@ -31,18 +31,25 @@ export const forgetKey = (profile) => deviceKey(profile, "forget");
 export const rememberKey = (profile, key) => deviceKey(profile, key).then(() => true, () => false);
 
 export async function enrollKey(profile, phrase, username, register) {
-  const { phraseProof, wrapPrivateKey } = await import("./recovery.js");
-  const { wrapKey, digest: phraseDigest } = await phraseProof(phrase, username);
-  // The existing key contract requires a PBES2 wrap. Its random secret is
-  // discarded because the recovery phrase supplies the portable wrap.
   const { jwk, keyId, publicKey, wrappedPrivateKey } = await createKey(crypto.randomUUID());
   const { tenant, recipient, kitVersion } = profile;
-  const recoveryWrap = await wrapPrivateKey(jwk, wrapKey, { tenant, recipient, keyId, kitVersion });
-  const written = await register({ publicKey, wrappedPrivateKey, recoveryWrap, kitVersion, phraseDigest });
+  let backup = {};
+  if (phrase) {
+    const { phraseProof, wrapPrivateKey } = await import("./recovery.js");
+    const {wrapKey, digest:phraseDigest} = await phraseProof(phrase,username);
+    const recoveryWrap = await wrapPrivateKey(jwk,wrapKey,{tenant,recipient,keyId,kitVersion});
+    backup = {recoveryWrap,kitVersion,phraseDigest};
+  }
+  const {unlockedVaultKey,wrapLegacyRecipient} = await import("./portable-vault.js");
+  const vault = await unlockedVaultKey(username);
+  if (!phrase && !vault) throw Error("vault_unlock_required");
+  const fields = vault ? {vaultId:vault.vaultId,vaultRevision:vault.revision,
+    vaultRecipientWrap:await wrapLegacyRecipient(vault.key,vault.vaultId,{...profile,key:{keyId,publicKey}},jwk)} : {};
+  const written = await register({ publicKey, wrappedPrivateKey, ...backup, ...fields });
   if (written.keyId !== keyId) throw new Error("Review key registration changed");
   const enrolled = { ...profile, key: { keyId, publicKey } };
   const key = await importPrivate(jwk);
-  await rememberKey(enrolled, key);
+  if (!vault) await rememberKey(enrolled, key);
   return { profile: enrolled, key };
 }
 
