@@ -52,4 +52,8 @@ The operator controls the host, database, networking and key custody. A tenant o
 
 ## Release boundaries
 
+On GitHub, changes to `main` from anyone below the repository admin role require one approving review. New commits dismiss stale approvals. A separate rule blocks force pushes and deletion even for admins. The Foundation workflow uses a read-only token and discards checkout credentials before running project code. The only external actions on the allowlist are `actions/checkout` and `actions/setup-node`, each pinned to a full commit SHA.
+
+Contributors without write access can have three open pull requests each, including drafts. Maintainers must approve fork workflows from outside contributors before CI runs. Report vulnerabilities privately through the repository's [security advisories](https://github.com/TheFancyRobot/semality/security/advisories/new). GitHub scans for supported credentials on push and opens Dependabot security updates for vulnerable dependencies.
+
 Strong authorization applies even if classification is wrong or the model is offline. Best-effort redaction cannot make arbitrary sensitive mail safe for unrestricted disclosure. A permissive model host or consumer may retain legitimately received results; gateway revocation controls future access. For hosted operation, resolve subprocessor contracts, retention and incident ownership before enabling external inference. For personal self-hosting, document what the operator must protect on disk and on the network.
