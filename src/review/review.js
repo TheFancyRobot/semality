@@ -1668,6 +1668,7 @@ export function mountReview(root) {
     unlockAttempt++;
     clearTimeout(pendingImportTimer);
     vaultProfile = null;
+    unlockedVault?.hybrid?.clear();
     unlockedVault = null;
     $("vault").hidden = true;
     $("passphrase").value = $("passphrase-confirm").value = "";
@@ -2141,9 +2142,19 @@ export function mountReview(root) {
           : "Your passphrase unlocks saved reviews in this browser.";
     $(usePhrase ? "recovery-phrase" : generated ? "generated-passphrase" : "passphrase").focus();
   }
-  function openVault(profile, key) {
+  async function openVault(profile, key) {
+    const attempt = unlockAttempt;
+    let hybrid;
+    if (ui.managed && profile.portable) {
+      const { managedHybrid } = await import("/review/hybrid.js");
+      hybrid = await managedHybrid(profile, key, (path, body) => api(path, MANAGED, undefined, body));
+    }
+    if (attempt !== unlockAttempt) { hybrid?.clear(); return; }
+    unlockedVault?.hybrid?.clear();
     vaultProfile = profile;
     unlockedVault = {
+      hybrid,
+      hybridActive: !!(hybrid || profile.hybrid),
       key,
       keyId: profile.key.keyId,
       tenant: profile.tenant,
@@ -2173,7 +2184,7 @@ export function mountReview(root) {
         if (vault) {
           try {
             const enrolled = await device.enrollKey(profile,null,account.username,body => api("/v1/review/key", MANAGED,undefined,body));
-            if (attempt === unlockAttempt) return openVault(enrolled.profile,enrolled.key);
+            if (attempt === unlockAttempt) return openVault(await api("/api/account/recovery/review-key",token),enrolled.key);
             return;
           } catch (error) {
             if (error.status === 409 && attempt === unlockAttempt) {
@@ -2284,7 +2295,7 @@ export function mountReview(root) {
           if (attempt !== unlockAttempt) throw new Error("Review was closed");
           return api("/v1/review/key", MANAGED, undefined, body);
         });
-        if (attempt === unlockAttempt) await openVault(enrolled.profile, enrolled.key);
+        if (attempt === unlockAttempt) await openVault(await api("/api/account/recovery/review-key",MANAGED), enrolled.key);
       }
     } catch (err) {
       if (attempt !== unlockAttempt) return;

@@ -745,8 +745,17 @@ async function openReport(run) {
   if (!profile.key) throw Error("Set up your review key before opening a saved report.");
   const show = async (key) => {
     const sealed = await act("report.open", { id: run.id, taskId: run.task_id });
-    const report = await openTaskReport({ ...profile, keyId: profile.key.keyId, key }, sealed);
-    if (state?.workspace === workspace && session?.user?.id === user) paintOpenedReport(run, report);
+    let hybrid;
+    try {
+      if (/^srev2a?\./.test(sealed.envelope)) {
+        const { managedHybrid } = await import("/review/hybrid.js");
+        hybrid = await managedHybrid(profile, key, accountCall);
+      }
+      const report = await openTaskReport({ ...profile, keyId: profile.key.keyId, key, hybrid }, sealed);
+      if (state?.workspace === workspace && session?.user?.id === user) paintOpenedReport(run, report);
+    } finally {
+      hybrid?.clear();
+    }
   };
   const saved = ((await (await import("/review/portable-vault.js")).openLegacyRecipient(profile)) ?? await rememberedKey(profile));
   if (saved) return show(saved);
@@ -896,7 +905,7 @@ function security() {
     <div><span>Reset code can reset the password</span>${r.passwordCodeAvailable ? pill("Ready") : pill("Not set", "dim")}</div>
     <div><span>Saved reviews key</span>${pill(...keyState)}</div></div>
     <p class="hint">${escape(keyCopy)}</p>
-    <div class="actions vspace">${button("recovery-phrase", "Rotate recovery phrase")}${button("recovery-code", "Replace reset code", "", "btn quiet")}${r.hasReviewKey && r.reviewKeyRecoverable ? button("restore-reviews", "Restore saved reviews", "", "btn quiet") + button("retire-review-passphrase", "Retire old review passphrase", "", "btn quiet") : ""}</div>
+    <div class="actions vspace">${button("recovery-phrase", "Rotate recovery phrase")}${button("recovery-code", "Replace reset code", "", "btn quiet")}${r.hybridAvailable ? button("protect-history","Upgrade saved review encryption","","btn quiet") : ""}${r.hasReviewKey && r.reviewKeyRecoverable ? button("restore-reviews", "Restore saved reviews", "", "btn quiet") + button("retire-review-passphrase", "Retire old review passphrase", "", "btn quiet") : ""}</div>
     <p class="note">${r.opaqueEnrolled ? "Keep your backup phrase offline in case you lose your account password." : "Keep your recovery phrase offline. You’ll need it if you lose access to every browser that remembers your key."}</p></section></div>`
   );
 }
@@ -2136,6 +2145,35 @@ async function perform(name, id) {
       case "recovery-code":
         await replaceCode();
         return;
+      case "protect-history": {
+        const profile = await accountReviewKey();
+        const portable = await import("/review/portable-vault.js");
+        const key = await portable.openLegacyRecipient(profile);
+        if (!key) throw Error("Sign in with your account password and unlock your existing saved reviews first.");
+        const { managedHybrid, confirmArchive } = await import("/review/hybrid.js");
+        const hybrid = await managedHybrid(profile,key,accountCall);
+        if (!hybrid) throw Error("Finish setting up one-password review unlock first.");
+        const vault = {...profile, key, keyId:profile.key.keyId, hybrid};
+        try {
+          let cursor = null, upgraded = 0;
+          do {
+            const batch = await act("review.protect-history",{cursor});
+            if (batch.prepared.length) {
+              const confirmations = [];
+              for (const item of batch.prepared) confirmations.push(await confirmArchive(vault,item));
+              const committed = await act("review.protect-history",{cursor,confirmations});
+              if (committed.upgraded !== confirmations.length) throw Error("Saved reviews changed. Run the upgrade again to resume.");
+              upgraded += committed.upgraded;
+            }
+            cursor = batch.next;
+          } while (cursor);
+          const {openFollowUps} = await import("/review/follow-ups.js");
+          const local = await openFollowUps("",profile,{...vault,hybridActive:true});
+          await local.records(true);
+          tell("Upgraded " + upgraded + " saved review records. This browser’s follow-ups are up to date.");
+        } finally { hybrid.clear(); }
+        return;
+      }
       case "restore-reviews":
         await restoreReviews();
         return;
@@ -3031,7 +3069,14 @@ async function signup(form) {
     const profile = await accountReviewKey();
     if (!profile.key) {
       const device = await deviceKeyModule();
-      await device.enrollKey(profile, phrase, username, (body) => accountCall("/v1/review/key", body));
+      const { key } = await device.enrollKey(profile, phrase, username, (body) => accountCall("/v1/review/key", body));
+      const current = await accountReviewKey();
+      if (current.portable) {
+        const { managedHybrid } = await import("/review/hybrid.js");
+        const hybrid = await managedHybrid(current, key, accountCall);
+        if (!hybrid) throw Error("Review encryption setup is pending");
+        hybrid.clear();
+      }
     }
   } catch {
     enrollmentFailed = true;

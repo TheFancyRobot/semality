@@ -89,3 +89,17 @@ Track import lag by provider/scope, stalled jobs, index backlog, fallback rate, 
 Managed clients can enroll an RFC 9807 OPAQUE registration for their canonical username. The credential exchange authenticates a new or existing dashboard session. Its client-only export key derives a purpose-specific AES wrapping key in the browser. A random 256-bit vault key wraps recipient material and has separate password and recovery wraps. The server receives registration records and ciphertext. A different browser can recover the vault through the same account password. Historical review key IDs, terms of authorization and standalone review credentials continue to govern legacy reads.
 
 Migration authenticates the existing account and requires an existing owner unlock to transfer a historical recipient key. A remembered nonextractable key alone cannot be copied into a portable vault. Registration and the verified new wraps must commit together under the account credential version before the old login method is retired. Password change rewraps the same vault. A reset without data recovery preserves the inaccessible vault and historical ciphertext. Browser-side secret handling, recovery, rate limits, session invalidation and old-client behavior must be exercised before rollout.
+### Planned saved-review key migration
+
+Managed accounts with a portable, client-opened vault can enroll an independent hybrid recipient. Keep the original RSA profile and its key ID so existing message reviews, labels, thread assessments, reports and browser bookmarks keep their current decryption path. New records select an explicit envelope version and bind the tenant, recipient, mailbox, record type, object and encryption key. The browser restores hybrid private material from an authenticated vault wrap. The worker only receives the public recipient. A mixed deployment must reject an obsolete writer attempting to save a classical envelope after hybrid activation. The candidate suite uses the Go standard library implementation of HPKE with MLKEM768-X25519, HKDF-SHA256 and ChaCha20-Poly1305. The PQ HPKE group is currently specified in an IETF draft.
+
+The planned historical upgrade is an owner action in Security. The service
+encrypts the exact persisted RSA JWE inside a recipient-bound hybrid envelope.
+Both layers authenticate the original object and purpose. This keeps
+worker-authored reports and their source snapshots intact and gives the client
+no API for supplying replacement report content. The operation reuses live
+review grants and report/source checks, compares each old ciphertext before
+replacing it, preserves thread source generations, and can restart after any
+committed batch. The reader keeps the RSA key for these nested historical
+objects. Follow-ups live only in the browser and upgrade locally after the
+reader verifies each old entry. Existing backups retain their original format.

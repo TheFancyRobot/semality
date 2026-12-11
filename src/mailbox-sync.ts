@@ -16,7 +16,7 @@ import { GmailImportPace, gmailImportPacer, MailboxError, readPage, listFolders,
 import { prepareChange, storeChange, folderKeys, localId } from "./mail-projection.ts";
 import { reviewPrincipal } from "./review-grant.ts";
 import {
-  importRecipient,
+  activeRecipient,
   storePrivateReview,
   type Recipient,
 } from "./private-review.ts";
@@ -482,8 +482,8 @@ export const syncMailbox = (provider: Provider, rebuild = false) =>
             }>`SELECT key_id,public_key FROM review_keys
               WHERE tenant_id=${op.tenant} AND principal_id=${row.principal}`;
             if (!profile) return yield* failure(409, "review_key_required");
-            recipient = yield* importRecipient(
-              row.principal,
+            recipient = yield* activeRecipient(
+              op.tenant, row.principal,
               profile.key_id,
               profile.public_key,
             );

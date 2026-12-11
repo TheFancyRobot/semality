@@ -1,0 +1,59 @@
+import { createHash } from "node:crypto";
+import { Worker } from "node:worker_threads";
+import { reviewInfo } from "./review/hybrid.js";
+
+type Request = { resolve: (result: Uint8Array) => void; reject: (error: Error) => void };
+let current: Worker | undefined;
+let next = 0;
+const requests = new Map<number, Request>();
+
+function service() {
+  if (current) return current;
+  const worker = new Worker(new URL("./review-hpke-worker.mjs", import.meta.url));
+  current = worker;
+  const failed = () => {
+    if (current !== worker) return;
+    current = undefined;
+    for (const request of requests.values()) request.reject(Error("Review encryption unavailable"));
+    requests.clear();
+  };
+  worker.on("error", failed);
+  worker.on("exit", failed);
+  worker.on("message", ({ id, result }: { id: number; result?: Uint8Array }) => {
+    const request = requests.get(id);
+    if (!request) return;
+    requests.delete(id);
+    if (result) request.resolve(result);
+    else request.reject(Error("Review encryption failed"));
+    if (!requests.size) worker.unref();
+  });
+  return worker;
+}
+
+export function publicRecipient(keyId: string, encoded: string) {
+  const key = Buffer.from(encoded, "base64url");
+  if (key.length !== 1216 || key.toString("base64url") !== encoded ||
+    keyId !== "pq1-" + createHash("sha256").update(key).digest("base64url")) throw Error("Invalid hybrid recipient");
+  return key;
+}
+
+export async function sealHybridRecord(keyId: string, key: Uint8Array, tenant: string,
+  principal: string, account: string, object: string, type: string, value: unknown, format: "srev2" | "srev2a" = "srev2") {
+  const info = reviewInfo(keyId, tenant, principal, account, object, type);
+  const payload = new TextEncoder().encode(JSON.stringify(value));
+  if (payload.length > (8 << 20) - 1136) throw Error("Review too large");
+  const worker = service();
+  const id = ++next;
+  const result = await new Promise<Uint8Array>((resolve, reject) => {
+    requests.set(id, { resolve, reject });
+    worker.ref();
+    try {
+      worker.postMessage({ id, key, info, payload }, [payload.buffer]);
+    } catch (error) {
+      requests.delete(id);
+      if (!requests.size) worker.unref();
+      reject(error);
+    }
+  });
+  return format + "." + keyId + "." + Buffer.from(result).toString("base64url");
+}

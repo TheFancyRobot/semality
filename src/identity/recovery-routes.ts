@@ -1,6 +1,7 @@
 import { accountVault, isOpaqueCredential, type opaqueExchange, vaultFrame } from "./opaque.ts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
+import { beginHybrid, finishHybrid, hybridProfile } from "./hybrid-review.ts";
 import { failure } from "../errors.ts";
 import { readBody } from "../http.ts";
 import { verifiedKeyId, verifiedRecoveryWrap } from "../review-keys.ts";
@@ -167,6 +168,7 @@ export function createRecoveryRoutes(deps: {
       kitVersion: status?.version ?? "1",
       wrapVersion: review.wrapVersion,
       hasReviewKey: review.hasKey,
+      hybridAvailable: !!(await run(hybridProfile(deps.sessionDigest(req)!))).portable,
     });
   }
   // The account's own ciphertext for recovery: independent of a temporary review
@@ -183,6 +185,7 @@ export function createRecoveryRoutes(deps: {
       tenant: profile.tenant,
       recipient: profile.recipient,
       key: profile.key,
+      ...await run(hybridProfile(digest)),
       recoveryWrap: profile.recoveryWrap,
       kitVersion: profile.kitVersion,
     });
@@ -350,12 +353,20 @@ export function createRecoveryRoutes(deps: {
     await run(identity.audit("recovery.kit", { actor: userId }));
     return json(res, 200, { version });
   }
+  const hybridHandler = (handler: typeof beginHybrid | typeof finishHybrid): Handler => async (req, res) => {
+    const principal = await deps.authenticate(req, true);
+    const session = deps.sessionDigest(req);
+    if (!principal || !session) throw failure(401, "account_session_required");
+    return json(res, 200, await handler(run, session, await fields(req)));
+  };
   const routes: RouteMap = {
     GET: {
       "/api/account/recovery": recoveryState,
       "/api/account/recovery/review-key": reviewKey,
     },
     POST: {
+      "/api/account/recovery/hybrid/begin": hybridHandler(beginHybrid),
+      "/api/account/recovery/hybrid/finish": hybridHandler(finishHybrid),
       "/api/account/password/reset": passwordReset,
       "/api/account/recovery/review-key": submitReviewKey,
       "/api/account/recovery/kit": recoveryKit,
