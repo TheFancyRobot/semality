@@ -141,7 +141,7 @@ export function createRecoveryRoutes(deps: {
     const after = await run(identity.recoveryProfile(account.id));
     return json(res, 200, {
       reset: true,
-      enrolled,
+      ...(enrolled ? {enrolled: true} : {}),
       // Only the used login factor was consumed: the same phrase still opens the
       // local data wrap until the user rotates it.
       dataRecoveryAvailable: after.recoverable,
@@ -156,9 +156,11 @@ export function createRecoveryRoutes(deps: {
     const review = await run(identity.recoveryProfile(principal.id));
     const vault = await run(accountVault(principal.id));
     return json(res, 200, {
-      opaqueEnrolled: !!vault,
-      needsRecipientTransfer: !!vault?.password_wrap && !!review.hasKey && !vault.recipient_id,
-      needsVaultRecovery: !!vault && vault.password_wrap === null,
+      ...(vault ? {
+        opaqueEnrolled: true,
+        needsRecipientTransfer: !!vault.password_wrap && review.hasKey && !vault.recipient_id,
+        needsVaultRecovery: vault.password_wrap === null,
+      } : {}),
       phraseResetAvailable: status?.phrase === true,
       passwordCodeAvailable: status?.code === true,
       reviewKeyRecoverable: review.recoverable,
@@ -177,7 +179,7 @@ export function createRecoveryRoutes(deps: {
     const profile = await run(identity.managedKey(digest));
     const vault = await run(accountVault(principal.id));
     return json(res, 200, {
-      passwordUnlock: !!vault?.password_wrap && (!profile.key || vault.recipient_id === profile.key.keyId),
+      ...(vault ? {passwordUnlock: !!vault.password_wrap && (!profile.key || vault.recipient_id === profile.key.keyId)} : {}),
       tenant: profile.tenant,
       recipient: profile.recipient,
       key: profile.key,
