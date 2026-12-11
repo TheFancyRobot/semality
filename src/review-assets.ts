@@ -27,6 +27,7 @@ const files: Record<string, string> = {
   "review.js": "text/javascript; charset=utf-8",
   "follow-ups.js": "text/javascript; charset=utf-8",
   "keyring.js": "text/javascript; charset=utf-8",
+  "portable-vault.js": "text/javascript; charset=utf-8",
   "device-key.js": "text/javascript; charset=utf-8",
   "recovery.js": "text/javascript; charset=utf-8",
   "triage.js": "text/javascript; charset=utf-8",

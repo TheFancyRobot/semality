@@ -2021,6 +2021,8 @@ export function mountReview(root) {
     if (ui.managed && vaultProfile?.key) {
       try {
         await device.forgetKey(vaultProfile);
+        await (await import("/review/portable-vault.js")).forgetPortableVault();
+        signOutChannel?.postMessage({ type: "lock-reviews" });
       } catch {
         return lock("This browser could not forget the saved key.", "unavailable");
       }
@@ -2047,7 +2049,13 @@ export function mountReview(root) {
     typeof BroadcastChannel === "function"
       ? new BroadcastChannel("semality-account")
       : null;
-  signOutChannel?.addEventListener("message", (event) => {
+  signOutChannel?.addEventListener("message", async (event) => {
+    if (event.data?.type === "lock-reviews" && ui.managed) {
+      await (await import("/review/portable-vault.js")).forgetPortableVault();
+      lock();
+      void boot();
+      return;
+    }
     if (event.data?.type === "sign-out" && ui.managed) {
       lock("Your session ended. Sign in again to open Action Items.");
     }
@@ -2103,6 +2111,7 @@ export function mountReview(root) {
   function showUnlock(usePhrase = false) {
     const setup = !vaultProfile.key;
     const generated = setup && !ui.managed && !ui.sample;
+    const passwordUnlock = ui.managed && vaultProfile.passwordUnlock;
     const canSwitch = ui.managed && !!vaultProfile.recoveryWrap;
     $("login").hidden = true;
     $("vault").hidden = false;
@@ -2111,11 +2120,12 @@ export function mountReview(root) {
     $("recover-form").hidden = !usePhrase;
     $("vault-cancel").hidden = ui.managed;
     $("other-unlock").hidden = !canSwitch;
-    $("other-unlock").textContent = usePhrase ? "Use a previously created review passphrase" : "Use recovery phrase instead";
+    $("other-unlock").textContent = usePhrase ? (passwordUnlock ? "Use your account password" : "Use a previously created review passphrase") : "Use recovery phrase instead";
     $("vault-error").textContent = "";
     $("passphrase").value = $("passphrase-confirm").value = $("recovery-phrase").value = "";
     $("generated-passphrase-row").hidden = !generated;
     $("generated-passphrase").value = generated ? crypto.randomUUID() : "";
+    $("passphrase-label").textContent = passwordUnlock ? "Account password" : "Review passphrase";
     $("passphrase-label").hidden = $("passphrase").hidden = $("passphrase").disabled = generated;
     $("vault-rewrap").hidden = setup || ui.managed || ui.sample;
     $("vault-title").textContent = setup ? "Set up Action Items" : "Unlock Action Items";
@@ -2129,7 +2139,7 @@ export function mountReview(root) {
       ? setup
         ? "Enter the recovery phrase you saved when you created your account. This sets up Action Items in this browser."
         : "Enter your account recovery phrase to open saved reviews in this browser."
-      : ui.managed
+      : passwordUnlock ? "Enter your Semality account password to open saved reviews." : ui.managed
         ? "Enter the review passphrase you previously created for this key."
         : setup
           ? ui.sample
@@ -2161,12 +2171,29 @@ export function mountReview(root) {
       if (!ui.managed && !profile.required) return loadReview();
       keyring = await import("/review/keyring.js");
       if (ui.managed) device = await import("/review/device-key.js");
-      const remembered = ui.managed && profile.key ? await device.rememberedKey(profile) : null;
+      const portable = ui.managed && profile.key ? await import("/review/portable-vault.js") : null;
+      const remembered = portable ? (await portable.openLegacyRecipient(profile) ?? await device.rememberedKey(profile)) : null;
       if (attempt !== unlockAttempt) return;
       if (remembered) return openVault(profile, remembered);
+      if (ui.managed && !profile.key && profile.passwordUnlock) {
+        const vault = await (await import("/review/portable-vault.js")).unlockedVaultKey(account.username);
+        if (vault) {
+          try {
+            const enrolled = await device.enrollKey(profile,null,account.username,body => api("/v1/review/key", MANAGED,undefined,body));
+            if (attempt === unlockAttempt) return openVault(enrolled.profile,enrolled.key);
+            return;
+          } catch (error) {
+            if (error.status === 409 && attempt === unlockAttempt) {
+              const winner = await api("/api/account/recovery/review-key",token);
+              if (winner.key) return beginReview(token);
+            }
+            throw error;
+          }
+        }
+      }
       vaultProfile = profile;
-      showUnlock(ui.managed && (!profile.key || !!profile.recoveryWrap));
-      if (ui.managed && !profile.key) {
+      showUnlock(ui.managed && !profile.passwordUnlock && (!profile.key || !!profile.recoveryWrap));
+      if (ui.managed && !profile.key && !profile.passwordUnlock) {
         $("recover-submit").disabled = true;
         const status = await api("/api/account/recovery", token);
         if (attempt !== unlockAttempt) return;
@@ -2203,7 +2230,7 @@ export function mountReview(root) {
       $("vault-error").textContent = "Choose a passphrase different from your review credential.";
       return;
     }
-    if ((!profile.key || generated) && (generated || secret) !== $("passphrase-confirm").value) {
+    if (!profile.passwordUnlock && (!profile.key || generated) && (generated || secret) !== $("passphrase-confirm").value) {
       $("vault-error").textContent = "Enter the same passphrase in both fields.";
       return;
     }
@@ -2211,6 +2238,12 @@ export function mountReview(root) {
     $("other-unlock").disabled = true;
     $("vault-error").textContent = "";
     try {
+      if (ui.managed && profile.passwordUnlock) {
+        $("passphrase").value = "";
+        await (await import("/dashboard/account.js")).unlockWithPassword(secret);
+        if (attempt === unlockAttempt) await beginReview(token);
+        return;
+      }
       if (!profile.key) {
         const { publicKey, wrappedPrivateKey } = await keyring.createKey(secret);
         if (attempt !== unlockAttempt) return;
@@ -2230,7 +2263,7 @@ export function mountReview(root) {
       if (err.status === 401) return signedOut("Your review credential has expired or has been revoked.");
       if (err.status === 403) return lock("Access to Action Items is unavailable.");
       if (err.status === 409) return void await beginReview(token);
-      $("vault-error").textContent = profile.key
+      $("vault-error").textContent = profile.passwordUnlock ? "That account password could not unlock your reviews." : profile.key
         ? "Could not unlock Action Items. Check the passphrase and try again."
         : "Could not create the review key. Try again.";
     } finally {

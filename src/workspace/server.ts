@@ -101,6 +101,7 @@ export const uiPages = new Set([
 ]);
 export const staticFiles = new Map([
   ["app.js", "text/javascript"],
+  ["opaque-worker.js", "text/javascript"],
   ["account.js", "text/javascript"],
   ["dashboard.css", "text/css"],
 ]);
@@ -146,8 +147,10 @@ export async function serveDashboard(
   const url = new URL(file, dashboardUi);
   const bytes = file === "index.html"
     ? (await dashboardPage(await readFile(url, "utf8"))).replace("</head>", `${tag}\n  </head>`)
+    : file === "account.js" ? await frontendScript("dashboard/account")
+    : file === "opaque-worker.js" ? await frontendScript("dashboard/opaque-worker")
     : file === "app.js" ? await frontendScript("dashboard/app") : await readFile(url);
-  res.setHeader("content-security-policy", csp);
+  res.setHeader("content-security-policy", file === "opaque-worker.js" ? "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'" : csp);
   res
     .writeHead(200, { "content-type": mime + "; charset=utf-8" })
     .end(bytes);
