@@ -737,6 +737,7 @@ const purgeAccount = (tenant: string, account: string) =>
       WHERE tenant_id=${tenant} AND id=${account} RETURNING review_principal`;
     if (removed?.review_principal)
       yield* db`DELETE FROM review_keys WHERE tenant_id=${tenant} AND principal_id=${removed.review_principal}
+        AND NOT hybrid_required AND active_hybrid_id IS NULL
         AND NOT EXISTS (SELECT FROM accounts WHERE tenant_id=${tenant} AND review_principal=${removed.review_principal})
         AND NOT EXISTS (
           SELECT FROM report_tasks t JOIN user_workspaces u USING (tenant_id)

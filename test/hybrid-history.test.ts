@@ -164,5 +164,16 @@ test("hybrid activation and verified archive batches preserve messages, labels, 
     if (previousRollout===undefined) delete process.env.SEMALITY_HYBRID_ENROLLMENT;
     else process.env.SEMALITY_HYBRID_ENROLLMENT=previousRollout;
   }
+  // The remaining browser-local follow-ups still need this archived seed
+  // after every connected private mailbox is gone.
+  await db.query("DELETE FROM mailbox_connections WHERE account_id=$1",[mailbox]);
+  await db.query("DELETE FROM access_grants WHERE account_id=$1",[mailbox]);
+  await db.query("DELETE FROM collections WHERE account_id=$1",[mailbox]);
+  await db.query("DELETE FROM accounts WHERE id=$1",[mailbox]);
+  const removed = await asDashboard(Effect.gen(function*() {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql`DELETE FROM review_keys WHERE tenant_id=${o.tenant} AND principal_id=${principal} RETURNING key_id`;
+  }));
+  assert.equal(removed.length,0);
   seed.fill(0);
 });

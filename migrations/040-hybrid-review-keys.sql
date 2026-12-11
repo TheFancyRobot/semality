@@ -24,6 +24,13 @@ CREATE TRIGGER require_hybrid_at_enrollment AFTER INSERT ON account_vaults
 UPDATE review_keys k SET hybrid_required=true FROM user_workspaces u JOIN account_vaults v USING(user_id)
   WHERE (k.tenant_id,k.principal_id)=(u.tenant_id,u.review_principal_id);
 GRANT SELECT (active_hybrid_id,hybrid_required) ON review_keys TO gateway_writer;
+-- An account vault outlives a mailbox connection. Disconnection must not
+-- cascade away the hybrid seed for local bookmarks or a later reconnection.
+ALTER POLICY retire_unused_key ON review_keys USING (
+  NOT hybrid_required AND active_hybrid_id IS NULL AND NOT EXISTS (
+    SELECT FROM accounts a WHERE (a.tenant_id,a.review_principal)=(review_keys.tenant_id,review_keys.principal_id)
+  )
+);
 CREATE TABLE review_hybrid_keys (
   tenant_id uuid NOT NULL,
   principal_id uuid NOT NULL,
