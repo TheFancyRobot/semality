@@ -809,6 +809,12 @@ test(
     await owner.getByRole("link", { name: "Organizations", exact: true }).click();
     await owner.getByRole("button", { name: "Open" }).click();
     await owner.getByRole("heading", { name: "Renewals" }).waitFor();
+    const desktopSize = owner.viewportSize()!;
+    await owner.setViewportSize({ width: 360, height: 800 });
+    assert.equal(await owner.locator("#org-select").inputValue(), orgRow[0]!.id);
+    assert.equal(await owner.locator("#org-select").isVisible(), true);
+    assert.equal(await owner.locator("#crumb").isVisible(), false);
+    await owner.setViewportSize(desktopSize);
     await owner.getByRole("button", { name: "Edit billing contact" }).click();
     await billingDialog.getByLabel("Billing email").fill("org@example.org");
     await billingDialog.getByLabel("Sign-in password").fill(NEW_PASSWORD);

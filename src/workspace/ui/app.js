@@ -454,6 +454,7 @@ function sidebar() {
   if (!multi) return;
   if (data.orgs === undefined) void load("orgs", accountOrganizations);
   const list = Array.isArray(data.orgs) ? data.orgs : [];
+  $("org-chooser").classList.toggle("org-selected", !!org && list.some(o => o.id === orgId));
   $("org-select").innerHTML =
     `<option value="">Personal</option>` +
     list

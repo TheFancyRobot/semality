@@ -136,4 +136,4 @@ original protection.
 
 The managed reader must await recipient setup and surface a retry if the encryption worker or enrollment request fails. A retry fetches the current profile and reuses the saved recipient. Existing key bindings and the database restriction on writes during hybrid activation still apply. Preview launchers must keep the dashboard and its worker on the same isolated database when Node repeats startup imports in a worker.
 
-On narrow screens the workspace menu contains the appearance control. The header keeps the navigation button, current location and any workspace selector. Ordinary personal views omit the redundant status label. Organization and sample views retain their explicit context.
+On narrow screens the workspace menu contains the appearance control. The header keeps the navigation button and current location. Ordinary personal views omit the redundant status label. In an organization, the workspace selector shows the current organization in place of a duplicate breadcrumb. Sample views retain their explicit label.
