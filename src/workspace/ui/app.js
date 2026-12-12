@@ -4,7 +4,7 @@ import { emailTypes, attentionLabels } from "../../review/email-types.js";
 import { priorities, actions } from "../../review/training-labels.js";
 import { mountReview } from "../../review/review.js";
 import { pasteRecoveryPhrase } from "../../review/phrase-input.js";
-import { rememberKey, rememberedKey, restoreKey } from "/review/device-key.js";
+import { beginKeySave, rememberedKey, restoreKey } from "/review/device-key.js";
 import { openTaskReport, originalURL, unlockKey } from "/review/keyring.js";
 import {
   accountInvite,
@@ -753,9 +753,13 @@ async function openReport(run) {
   const saved = await rememberedKey(profile);
   if (saved) return show(saved);
   if (supportsPasskeys() && profile.unlockPasskeys?.length) {
+    const save = await beginKeySave(() => state?.workspace === workspace && session?.user?.id === user);
     let key;
     try { key = await unlockWithPasskey(profile); } catch { /* Offer the backup below. */ }
-    if (key) return show(key);
+    if (key) {
+      await save(profile, key);
+      return show(key);
+    }
   }
   modalForm("Unlock saved report",
     `<label>${profile.recoveryWrap ? "Recovery phrase" : "Review passphrase"}<input name="secret" required type="password" autocomplete="off"></label>`,
@@ -870,8 +874,11 @@ async function setupPasskey(knownPhrase, existingId, prepared) {
   async function openReviewKey(phrase) {
     const device = await deviceKeyModule();
     if (!profile.key) {
-      await device.enrollKey(profile, phrase, username, body => accountCall("/v1/review/key", body));
-      profile = await accountReviewKey();
+      // Keep the committed recipient for retries. Linking decides whether to
+      // save it locally after the authenticator has reported its capabilities.
+      const enrolled = await device.enrollKey(profile, phrase, username,
+        body => accountCall("/v1/review/key", body), { remember: false });
+      profile = enrolled.profile;
     }
     try {
       return await device.recoverPrivateKey(profile, phrase, username);
@@ -879,16 +886,27 @@ async function setupPasskey(knownPhrase, existingId, prepared) {
       throw Error("That phrase could not open your review key. Check your backup phrase and try again.");
     }
   }
-  async function finishLink(id, key) {
+  async function finishLink(id, key, save) {
     const previous = dialogSubmit;
-    const { browserKey } = await enablePasskeyUnlock(id, profile, key);
+    const { browserKey, linked } = await enablePasskeyUnlock(id, profile, key);
     delete data.recovery;
-    if (!browserKey) return "Passkey ready for sign-in and review unlock.";
+    clearReview();
+    if (linked) {
+      try {
+        if (dialogSubmit === previous && $("modal").open) await save(profile, browserKey);
+      } catch (err) {
+        if (err.name !== "AbortError") throw err;
+        return "Passkey linked. Action Items is still locked.";
+      }
+      return "Passkey ready for sign-in and review unlock.";
+    }
+    if (await rememberedKey(profile))
+      return "Passkey saved for sign-in only. This browser already remembers your review key.";
     if (dialogSubmit !== previous || !$("modal").open) return;
     confirmAction("Remember reviews in this browser?",
       "Your passkey can sign you in here. This browser can remember the review key you just opened, so reviews open after either passkey or password sign-in. Lock Action Items or clear site data to forget the key.",
       "Remember this browser", async () => {
-        if (!await rememberKey(profile, browserKey))
+        if (!await save(profile, browserKey))
           throw Error("This browser could not save the review key. Open Action Items with your backup phrase for this visit.");
         clearReview();
         return "Reviews unlocked in this browser. Your passkey is set up for sign-in only.";
@@ -896,8 +914,9 @@ async function setupPasskey(knownPhrase, existingId, prepared) {
   }
   if (existingId) {
     modalForm("Enable review unlock", linkHelp + phraseInput, async fields => {
+      const save = await beginKeySave(() => $("modal").open && session?.user?.username === username);
       const key = await openReviewKey(fields.get("phrase"));
-      return finishLink(existingId, key);
+      return finishLink(existingId, key, save);
     }, "Enable review unlock");
     return;
   }
@@ -906,12 +925,33 @@ async function setupPasskey(knownPhrase, existingId, prepared) {
     : canLink ? "<p>Use your device screen lock to sign in and unlock Action Items.</p>"
     : "<p>This passkey will sign you in. Set up recovery for your review key in Security to enable review unlock.</p>";
   ask("Add a passkey", help, async fields => {
+    const editor = $("editor");
+    const save = await beginKeySave(() => $("modal").open && session?.user?.username === username);
     const key = canLink && !fields.has("signInOnly") ? await openReviewKey(knownPhrase || fields.get("phrase")) : null;
-    const id = await registerPasskey(prepared ?? await registrationOptions(fields.get("current")));
+    // Never replay signup options. A cancelled authenticator or an uncertain
+    // finish response also requires a fresh password-confirmed challenge.
+    const initial = prepared;
+    prepared = undefined;
+    let id;
+    try {
+      if (initial && Date.now() >= initial.expiresAt)
+        throw Error("Passkey setup expired. Confirm your password to try again.");
+      id = await registerPasskey(initial?.options ?? await registrationOptions(fields.get("current")));
+    } catch (err) {
+      if ($("modal").open && $("editor") === editor) {
+        if (initial) editor.querySelector(".form-grid").insertAdjacentHTML("beforeend", passwordField());
+        editor.elements.current.value = "";
+        editor.elements.current.focus();
+      }
+      // The ceremony can expire while the account session is still valid.
+      if (err.code === "invalid_passkey" || err.code === "invalid_credentials")
+        throw Error(errorText(err));
+      throw err;
+    }
     delete data.recovery;
     if (key) {
       try {
-        return await finishLink(id, key);
+        return await finishLink(id, key, save);
       } catch (err) {
         if (err.name === "NotSupportedError") return "Passkey saved for sign-in only. This passkey provider could not unlock reviews on this device.";
         return "Passkey saved for sign-in only. To finish linking Action Items, choose Enable review unlock in Security.";
@@ -929,7 +969,9 @@ async function securityStatus() {
   if (!recovery.hasReviewKey) return recovery;
   // The five-second status poll only needs the local key's address, not its encrypted contents.
   const previous = data.recovery;
-  let keyRef = previous && previous.wrapVersion === recovery.wrapVersion ? previous.keyRef : null;
+  let keyRef = previous?.keyRef;
+  if (keyRef?.key.keyId !== recovery.reviewKeyId || previous?.wrapVersion !== recovery.wrapVersion)
+    keyRef = null;
   if (!keyRef) {
     try {
       const { tenant, recipient, key } = await accountReviewKey();
@@ -2060,11 +2102,17 @@ async function restoreReviews() {
     throw Error("There is no recoverable saved-review key.");
   const username = session.user.username;
   if (supportsPasskeys() && profile.unlockPasskeys?.length) {
+    const save = await beginKeySave(() => session?.user?.username === username);
+    let key;
     try {
-      await unlockWithPasskey(profile);
+      key = await unlockWithPasskey(profile);
+    } catch { /* Offer the backup below. */ }
+    if (key) {
+      if (!await save(profile, key))
+        throw Error("This browser could not save the key. Open Action Items to use it for this visit.");
       clearReview();
       return tell("Saved reviews unlocked in this browser.");
-    } catch { /* Offer the backup below. */ }
+    }
   }
   modalForm(
     "Restore saved reviews",
@@ -3113,7 +3161,8 @@ async function signup(form) {
     phraseDigest: kit.phraseDigest,
     resetCodeDigest: kit.codeDigest,
   });
-  const prepared = supportsPasskeys()
+  const expiresAt = Date.now() + 5 * 60_000;
+  const options = supportsPasskeys()
     ? await registrationOptions(form.elements.password.value).catch(() => null) : null;
   pending.invite = pending.inviteInfo = undefined;
   clearFields(form, ["password", "confirm"]);
@@ -3129,7 +3178,7 @@ async function signup(form) {
     enrollmentFailed = true;
   }
   await showShell();
-  if (prepared) await setupPasskey(phrase, undefined, prepared);
+  if (options) await setupPasskey(phrase, undefined, { options, expiresAt });
   if (enrollmentFailed) tell("Use your recovery phrase when you first open Action Items.");
   await acceptOrgInvite();
 }

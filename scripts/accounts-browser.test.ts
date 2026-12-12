@@ -1016,7 +1016,7 @@ test("the indexed Tasks editor previews a weekly report and opens it after brows
   await page.getByText("The mailbox import starts after the requested lookback", { exact: true }).waitFor();
 });
 
-test("a verified passkey signs in and opens the original review key after local storage is cleared", async t => {
+async function passkeySignup(t: import("node:test").TestContext, hasPrf = true, interruptEnrollment = false) {
   const demo = await openAccountsDemo({hostname:"localhost", mail:{provider:"gmail", messages:[]}});
   t.after(demo.close);
   const browser = await chromium.launch();
@@ -1028,7 +1028,7 @@ test("a verified passkey signs in and opens the original review key after local 
   await cdp.send("WebAuthn.enable");
   const {authenticatorId} = await cdp.send("WebAuthn.addVirtualAuthenticator",{options:{
     protocol:"ctap2", ctap2Version:"ctap2_1", transport:"internal", hasResidentKey:true,
-    hasUserVerification:true, isUserVerified:true, automaticPresenceSimulation:true, hasPrf:true,
+    hasUserVerification:true, isUserVerified:true, automaticPresenceSimulation:true, hasPrf,
   }});
   const username = "passkey.owner";
   const invite = await demo.mintBootstrap(username);
@@ -1039,8 +1039,155 @@ test("a verified passkey signs in and opens the original review key after local 
   await signup.getByRole("button",{name:"Continue",exact:true}).click();
   const {phrase} = await captureKit(page);
   await signup.getByLabel(/saved both separately/i).check();
+  if (interruptEnrollment)
+    await page.route("**/v1/review/key", route => route.fulfill({ status: 503 }), { times: 1 });
   await signup.getByRole("button",{name:"Create account"}).click();
   const modal = page.getByRole("dialog");
+  await modal.getByRole("button", { name: "Create passkey" }).waitFor();
+  return { demo, context, page, cdp, authenticatorId, username, phrase, modal };
+}
+
+test("expired and consumed signup passkey options require a fresh password confirmation", async t => {
+  const { demo, page, modal } = await passkeySignup(t, false);
+  const create = modal.getByRole("button", { name: "Create passkey" });
+  const password = modal.getByLabel("Sign-in password");
+  const options: string[] = [];
+  page.on("response", async response => {
+    if (response.url().endsWith("/passkeys/options"))
+      options.push((await response.json()).challenge);
+  });
+  await page.clock.setFixedTime(new Date(Date.now() + 301_000));
+  await create.click();
+  await modal.getByText(/setup expired/).waitFor();
+  assert.equal(await password.inputValue(), "");
+  assert.equal(options.length, 0);
+  await password.fill(PASSWORD);
+  // Consume the next challenge before the authenticator finishes.
+  await page.route("**/api/account/passkeys/finish", async route => {
+    await demo.run(Effect.flatMap(SqlClient.SqlClient, db => db`DELETE FROM passkey_challenges`));
+    await route.continue();
+  }, { times: 1 });
+  await create.click();
+  await modal.getByText(/could not be verified/).waitFor();
+  await password.fill(PASSWORD);
+  await create.click();
+  await page.getByText(/already remembers your review key/).waitFor();
+  assert.equal(new Set(options).size, 3); // two registrations, one linking assertion
+  assert.equal(await modal.isVisible(), false);
+  const status = await (await page.request.get(demo.origin + "/api/account/recovery")).json();
+  assert.deepEqual(status.passkeys.map((k: {key_id:string|null}) => k.key_id), [null]);
+  await page.getByRole("link", { name: "Security", exact: true }).click();
+  await page.getByText("This browser remembers your review key", { exact: true }).waitFor();
+  // A replacement recipient can have the same wrap version. Simulate a poll
+  // after another tab has replaced it, leaving only the original key here.
+  const profile = await (await page.request.get(demo.origin + "/api/account/recovery/review-key")).json();
+  const replacement = "replacement-recipient";
+  await page.route("**/api/account/recovery", route =>
+    route.fulfill({ json: { ...status, reviewKeyId: replacement } }));
+  await page.route("**/api/account/recovery/review-key", route =>
+    route.fulfill({ json: { ...profile, key: { ...profile.key, keyId: replacement } } }));
+  await page.getByText("No review key saved in this browser", { exact: true }).waitFor();
+});
+
+test("passkey registration rolls back with its audit and retries reuse the committed review key", async t => {
+  const { demo, page, modal } = await passkeySignup(t, false, true);
+  const create = modal.getByRole("button", { name: "Create passkey" });
+  let writes = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && request.url().endsWith("/v1/review/key")) writes++;
+  });
+  // The private, disposable test database rejects only this audit event.
+  await demo.db.exec(`RESET ROLE;
+    ALTER TABLE identity_events ADD CONSTRAINT reject_registration CHECK (action <> 'passkey.register');
+    SET ROLE gateway_api;`);
+  const [failed] = await Promise.all([page.waitForResponse("**/api/account/passkeys/finish"), create.click()]);
+  assert.ok(failed.status() >= 500);
+  const status = async () => (await page.request.get(demo.origin + "/api/account/recovery")).json();
+  const before = await status();
+  assert.ok(before.reviewKeyId);
+  assert.deepEqual(before.passkeys, []);
+  await demo.db.exec("RESET ROLE; ALTER TABLE identity_events DROP CONSTRAINT reject_registration; SET ROLE gateway_api;");
+  await modal.getByLabel("Sign-in password").fill(PASSWORD);
+  await create.click();
+  await modal.getByRole("button", { name: "Remember this browser" }).waitFor();
+  await modal.getByRole("button", { name: "Cancel" }).click();
+  const after = await status();
+  assert.equal(after.reviewKeyId, before.reviewKeyId);
+  assert.equal(writes, 1);
+  assert.equal(after.passkeys.length, 1);
+  await page.goto(demo.origin + "/dashboard/security");
+  await page.getByText("No review key saved in this browser", { exact: true }).waitFor();
+});
+
+test("locking defeats delayed passkey links and unlocks, and a failed save never reports restoration", async t => {
+  const { demo, context, page, modal, phrase, username } = await passkeySignup(t);
+  // Simulate signup on a provider that signs in without sharing PRF output.
+  await page.evaluate(() => { PublicKeyCredential.prototype.getClientExtensionResults = () => ({}); });
+  await modal.getByRole("button", { name: "Create passkey" }).click();
+  await page.getByText(/already remembers your review key/).waitFor();
+  const owner = (await demo.run(identity.lookupAccount(username)))!;
+  await demo.seedMailbox(owner.id, "gmail", { sync: false });
+  const grant = await page.request.post(demo.origin + "/api/workspace/actions", {
+    headers: { origin: demo.origin, "x-semality-workspace": "1" },
+    data: { action: "review.grant", providers: ["gmail"] },
+  });
+  assert.equal(grant.status(), 200);
+  const other = await context.newPage();
+  await other.goto(demo.origin + "/dashboard/review");
+  const lock = (tab: Page) => tab.locator("#review-pane").getByRole("button", { name: "Lock Action Items" });
+  await lock(other).waitFor();
+  await page.goto(demo.origin + "/dashboard/security");
+  await page.getByRole("button", { name: "Link passkey to reviews" }).click();
+  await modal.getByLabel("Backup recovery phrase").fill(phrase);
+
+  // Hold the already-verified server response while the user clicks Lock.
+  async function delayFinish(start: Locator, whilePending: () => Promise<void>) {
+    const release = Promise.withResolvers<void>();
+    const path = "**/api/account/passkeys/finish";
+    await page.route(path, async route => {
+      const response = await route.fetch();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    try {
+      await Promise.all([page.waitForRequest(path), start.click()]);
+      await whilePending();
+    } finally { release.resolve(); }
+  }
+  await delayFinish(modal.getByRole("button", { name: "Enable review unlock" }), async () => {
+    await lock(other).click();
+    await other.locator("#review-pane #vault").waitFor();
+  });
+  await page.getByText("Passkey linked. Action Items is still locked.").waitFor();
+  await other.close();
+  await page.getByRole("link", { name: "Action Items", exact: true }).click();
+  const reader = page.locator("#review-pane");
+  const unlock = reader.getByRole("button", { name: "Unlock with a passkey" });
+  await unlock.waitFor();
+  await delayFinish(unlock, async () => {
+    await reader.getByRole("button", { name: "Use recovery phrase instead" }).click();
+    await reader.getByLabel("Recovery phrase", { exact: true }).fill(phrase);
+    await reader.getByRole("button", { name: "Open Action Items", exact: true }).click();
+    await lock(page).click();
+    await unlock.waitFor();
+  });
+  await reader.locator("#vault-passkey:enabled").waitFor();
+  await page.reload();
+  await unlock.waitFor();
+
+  await page.getByRole("link", { name: "Security", exact: true }).click();
+  await page.evaluate(() => { Object.defineProperty(window, "indexedDB", { value: undefined }); });
+  await page.getByRole("button", { name: "Restore saved reviews" }).click();
+  await page.getByText(/This browser could not save the key/).waitFor();
+  await page.getByRole("link", { name: "Action Items", exact: true }).click();
+  await unlock.click();
+  await lock(page).waitFor();
+  await page.reload();
+  await unlock.waitFor();
+});
+
+test("a verified passkey signs in and opens the original review key after local storage is cleared", async t => {
+  const { demo, context, page, cdp, authenticatorId, username, phrase, modal } = await passkeySignup(t);
   const bodies: Record<string, unknown>[] = [];
   page.on("request",req => {
     if (req.url().endsWith("/passkeys/finish")) bodies.push(req.postDataJSON());
@@ -1085,7 +1232,25 @@ test("a verified passkey signs in and opens the original review key after local 
   });
   assert.equal(replay.status(),401);
 
+  // A synced credential may sign in through a provider without PRF support.
+  await context.clearCookies();
+  await page.reload();
+  await page.evaluate(() => { PublicKeyCredential.prototype.getClientExtensionResults = () => ({}); });
+  await login.click();
+  await page.getByText("Signed in. Use your recovery phrase to open saved reviews on this device.").waitFor();
+
+  // A retired binding must neither advertise unlock nor prevent sign-in.
+  await demo.run(Effect.flatMap(SqlClient.SqlClient, db =>
+    db`UPDATE account_passkeys SET review_key_id='retired-key'`));
+  const stale = await (await page.request.get(demo.origin + "/api/account/recovery")).json();
+  assert.ok(stale.reviewKeyId);
+  assert.equal(stale.passkeys[0].key_id, null);
+  await context.clearCookies();
+  await page.reload();
+  await login.click();
+  await page.getByRole("link",{name:"Overview",exact:true}).waitFor();
   await page.goto(demo.origin + "/dashboard/security");
+  await page.getByText("Sign-in only", { exact:true }).waitFor();
   await page.getByRole("button",{name:"Remove",exact:true}).click();
   await modal.getByLabel("Sign-in password").fill(PASSWORD);
   await modal.getByRole("button",{name:"Remove passkey"}).click();

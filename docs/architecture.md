@@ -86,6 +86,10 @@ Track import lag by provider/scope, stalled jobs, index backlog, fallback rate, 
 
 ## Passkey sign-in and review unlock
 
+Registration commits the credential and its audit record together. The signup shortcut is valid for one attempt within the challenge lifetime. Expiry or a failed attempt requires fresh password confirmation. Retrying after review enrollment reuses the committed recipient. A credential linked to a retired recipient can still sign in. Only matches for the current key ID enable review unlock, and local status is cached by key ID and wrap version.
+
+Browser key writes must respect cancellation and locks across tabs. The browser captures a lock generation before an unlock or link starts and checks it in the same IndexedDB transaction as the write. Lock changes the generation and deletes the saved key together. Only a current reader may use a temporary key if persistence fails. Security reports restoration only after storage succeeds, refreshes the reader after linking, and skips the remember prompt for a key already on the device. Sign-in without PRF output offers recovery instead of another unsupported passkey attempt.
+
 The sign-in form places a filled passkey button first and an outlined password submit button directly below the password field. Browsers without passkey support show password sign-in as the filled primary action.
 
 Passkey enrollment defaults to linking the review key. An existing account opens its phrase-protected key once in the browser before registering the credential, or explicitly selects sign-in only. A successful link remembers the verified key in the current browser. On a locked device, Action Items presents the linked passkey first and reveals the backup phrase field on request. For a sign-in-only credential it points the owner to the linking step in Security.

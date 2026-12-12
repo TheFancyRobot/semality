@@ -104,7 +104,7 @@ export function createRecoveryRoutes(deps: {
       consumedMethod: method,
     });
   }
-  // Kit status exposes booleans and the version only, never digest values.
+  // Include the current public key ID because a new recipient can reuse a wrap version.
   async function recoveryState(req: Parameters<Handler>[0], res: Parameters<Handler>[1]) {
     const principal = await deps.authenticate(req, true);
     if (!principal) throw failure(401, "account_session_required");
@@ -116,6 +116,7 @@ export function createRecoveryRoutes(deps: {
       passwordCodeAvailable: status?.code === true,
       reviewKeyRecoverable: review.recoverable,
       kitVersion: status?.version ?? "1",
+      reviewKeyId: review.keyId,
       wrapVersion: review.wrapVersion,
       hasReviewKey: review.hasKey,
     });

@@ -43,8 +43,9 @@ export const userPasskeys = (user: string, rp: string) =>
   Effect.gen(function* () {
     const db = yield* SqlClient.SqlClient;
     return yield* db<{ id: string; created: string; key_id: string | null }>`
-    SELECT id,created_at::text AS created,review_key_id AS key_id FROM account_passkeys
-    WHERE user_id=${user} AND rp_id=${rp} ORDER BY created_at`;
+    SELECT p.id,p.created_at::text AS created,r.key_id FROM account_passkeys p
+    LEFT JOIN public.recovery_key_status(${user}::uuid) r ON r.key_id=p.review_key_id
+    WHERE p.user_id=${user} AND p.rp_id=${rp} ORDER BY p.created_at`;
   });
 
 const invalid = () => failure(401, "invalid_passkey");
@@ -173,15 +174,16 @@ export function passkeyRoutes(
       await run(
         Effect.gen(function* () {
           const db = yield* SqlClient.SqlClient;
-          const rows =
-            yield* db`INSERT INTO account_passkeys(id,rp_id,user_id,public_key,counter)
-          SELECT ${credential.id},${rp},a.id,${Buffer.from(credential.publicKey)},${credential.counter}
-          FROM user_sessions s JOIN user_accounts a ON a.id=s.user_id WHERE s.digest=${session}
-          AND a.id=${principal.id} AND a.disabled_at IS NULL AND s.expires_at>now()
-          AND s.last_seen_at>now()-interval '30 minutes' FOR UPDATE OF a,s
-          ON CONFLICT DO NOTHING RETURNING id`;
-          if (!rows.length) return yield* invalid();
-          yield* audit("passkey.register", { actor: principal.id });
+          return yield* db.withTransaction(Effect.gen(function* () {
+            const rows = yield* db`INSERT INTO account_passkeys(id,rp_id,user_id,public_key,counter)
+              SELECT ${credential.id},${rp},a.id,${Buffer.from(credential.publicKey)},${credential.counter}
+              FROM user_sessions s JOIN user_accounts a ON a.id=s.user_id WHERE s.digest=${session}
+              AND a.id=${principal.id} AND a.disabled_at IS NULL AND s.expires_at>now()
+              AND s.last_seen_at>now()-interval '30 minutes' FOR UPDATE OF a,s
+              ON CONFLICT DO NOTHING RETURNING id`;
+            if (!rows.length) return yield* invalid();
+            yield* audit("passkey.register", { actor: principal.id });
+          }));
         }),
       );
       return auth.json(res, 201, { id: credential.id });
@@ -238,7 +240,9 @@ export function passkeyRoutes(
               review_wrap: string | null;
             }>`UPDATE account_passkeys SET counter=${result.authenticationInfo.newCounter}
           WHERE id=${response.id} AND user_id=${stored.user_id} AND rp_id=${rp} AND counter=${stored.counter}
-          RETURNING review_wrap`;
+          RETURNING CASE WHEN review_key_id = (
+            SELECT key_id FROM public.recovery_key_status(${stored.user_id}::uuid)
+          ) THEN review_wrap END AS review_wrap`;
             if (!key) return yield* invalid();
             if (wrap !== undefined) {
               if (

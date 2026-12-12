@@ -2,7 +2,11 @@ import { createKey, importPrivate } from "./keyring.js";
 
 const slot = ({ tenant, recipient, key }) => [tenant, recipient, key.keyId];
 
-async function deviceKey(profile, operation) {
+// Key slots are arrays. This separate scalar invalidates in-flight saves, even
+// for a sign-in that has not yet identified the account.
+const lockGeneration = "lock-generation";
+
+async function withKeys(mode, operation) {
   const db = await new Promise((resolve, reject) => {
     const request = indexedDB.open("semality-review-device", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("keys");
@@ -11,11 +15,8 @@ async function deviceKey(profile, operation) {
   });
   try {
     return await new Promise((resolve, reject) => {
-      const tx = db.transaction("keys", operation ? "readwrite" : "readonly");
-      const store = tx.objectStore("keys");
-      const id = slot(profile);
-      const request = operation === "forget" ? store.delete(id)
-        : operation ? store.put(operation, id) : store.get(id);
+      const tx = db.transaction("keys", mode);
+      const request = operation(tx.objectStore("keys"));
       tx.oncomplete = () => resolve(request.result);
       tx.onabort = () => reject(tx.error);
     });
@@ -24,13 +25,49 @@ async function deviceKey(profile, operation) {
   }
 }
 
-export const rememberedKey = (profile) => deviceKey(profile).catch(() => null);
-export const forgetKey = (profile) => deviceKey(profile, "forget");
+export const rememberedKey = (profile) =>
+  withKeys("readonly", store => store.get(slot(profile))).catch(() => null);
+export const forgetKey = (profile) => withKeys("readwrite", store => {
+  store.put(crypto.randomUUID(), lockGeneration);
+  return store.delete(slot(profile));
+});
 
-// IndexedDB may be disabled. The open page can still use the in-memory key.
-export const rememberKey = (profile, key) => deviceKey(profile, key).then(() => true, () => false);
+// Capture this before asking for credentials. The generation check and put
+// share a transaction, so a concurrent forget either wins first or deletes
+// the just-written key. A storage failure still permits an in-memory reader.
+export async function beginKeySave(current = () => true) {
+  let generation;
+  try {
+    generation = await withKeys("readonly", store => store.get(lockGeneration));
+  } catch {
+    return async () => false;
+  }
+  return async (profile, key) => {
+    let cancelled = false;
+    try {
+      await withKeys("readwrite", store => {
+        const check = store.get(lockGeneration);
+        check.onsuccess = () => {
+          if (!current() || check.result !== generation) {
+            cancelled = true;
+            return;
+          }
+          // CryptoKey cloning can fail synchronously, before a request exists.
+          try { store.put(key, slot(profile)); }
+          catch { store.transaction.abort(); }
+        };
+        return check;
+      });
+    } catch {
+      return false;
+    }
+    if (cancelled) throw new DOMException("Review unlock cancelled.", "AbortError");
+    return true;
+  };
+}
 
-export async function enrollKey(profile, phrase, username, register) {
+export async function enrollKey(profile, phrase, username, register, { remember = true, current } = {}) {
+  const save = remember && await beginKeySave(current);
   const { phraseProof, wrapPrivateKey } = await import("./recovery.js");
   const { wrapKey, digest: phraseDigest } = await phraseProof(phrase, username);
   // The existing key contract requires a PBES2 wrap. Its random secret is
@@ -40,9 +77,9 @@ export async function enrollKey(profile, phrase, username, register) {
   const recoveryWrap = await wrapPrivateKey(jwk, wrapKey, { tenant, recipient, keyId, kitVersion });
   const written = await register({ publicKey, wrappedPrivateKey, recoveryWrap, kitVersion, phraseDigest });
   if (written.keyId !== keyId) throw new Error("Review key registration changed");
-  const enrolled = { ...profile, key: { keyId, publicKey } };
+  const enrolled = { ...profile, key: { keyId, publicKey }, recoveryWrap };
   const key = await importPrivate(jwk);
-  await rememberKey(enrolled, key);
+  if (save) await save(enrolled, key);
   return { profile: enrolled, key };
 }
 
@@ -58,7 +95,8 @@ export async function recoverPrivateKey(profile, phrase, username) {
   );
 }
 
-export async function restoreKey(profile, phrase, username) {
+export async function restoreKey(profile, phrase, username, current) {
+  const save = await beginKeySave(current);
   const deviceKey = await importPrivate(await recoverPrivateKey(profile, phrase, username));
-  return { key: deviceKey, remembered: await rememberKey(profile, deviceKey) };
+  return { key: deviceKey, remembered: await save(profile, deviceKey) };
 }

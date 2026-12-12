@@ -1,5 +1,5 @@
 import { accountCall } from "/dashboard/account.js";
-import { rememberKey } from "./device-key.js";
+import { beginKeySave } from "./device-key.js";
 import { importPrivate } from "./keyring.js";
 
 const endpoint = "/api/account/passkeys/";
@@ -74,7 +74,7 @@ export async function enablePasskeyUnlock(id, profile, jwk) {
     throw Error("Select the passkey you are setting up.");
   if (!credential.getClientExtensionResults().prf?.results?.first) {
     await accountCall(endpoint + "finish", { credential: publicProof(credential) });
-    return { browserKey: await importPrivate(jwk) };
+    return { browserKey: await importPrivate(jwk), linked: false };
   }
   const wrapped = await wrapPrivateKey(
     jwk,
@@ -86,19 +86,17 @@ export async function enablePasskeyUnlock(id, profile, jwk) {
     credential: publicProof(credential),
     reviewWrap: wrapped,
   });
-  await rememberKey(profile, key);
-  return { browserKey: null };
+  return { browserKey: key, linked: true };
 }
 export async function unlockWithPasskey(profile) {
   const credential = await assertion("unlock");
   const { reviewWrap } = await accountCall(endpoint + "finish", {
     credential: publicProof(credential),
   });
-  const key = await openWrap(profile, reviewWrap, credential);
-  await rememberKey(profile, key);
-  return key;
+  return openWrap(profile, reviewWrap, credential);
 }
 export async function signInWithPasskey() {
+  const save = await beginKeySave();
   const credential = await assertion("login");
   const { reviewWrap } = await accountCall(endpoint + "finish", {
     credential: publicProof(credential),
@@ -107,8 +105,11 @@ export async function signInWithPasskey() {
   try {
     const profile = await accountCall(profileURL);
     const key = await openWrap(profile, reviewWrap, credential);
-    if (await rememberKey(profile, key)) return;
-  } catch {
+    if (await save(profile, key)) return;
+  } catch (error) {
+    if (error.name === "NotSupportedError")
+      return "Signed in. Use your recovery phrase to open saved reviews on this device.";
+    if (error.name === "AbortError") return "Signed in. Action Items is locked.";
     /* Account sign-in succeeded even when local unlock is unavailable. */
   }
   return "Signed in. Open Action Items and choose Unlock with a passkey.";
