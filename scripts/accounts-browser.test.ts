@@ -924,7 +924,38 @@ test("an interrupted initial review enrollment resumes without asking for a back
     data: { action: "review.grant", providers: ["gmail"] },
   });
   assert.equal(grant.status(), 200);
-  await page.reload();
+  // An unavailable encryption worker can interrupt either the initial setup or
+  // a later open using a saved recipient. Both paths must leave a usable retry.
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.route(origin + "/api/account/recovery/hybrid/begin",
+    route => route.fulfill({ status: 503, json: { code: "workspace_unavailable" } }),
+    { times: 2 });
+  await page.setViewportSize({ width: 412, height: 850 });
+  await page.goto(origin + "/dashboard/review");
+  const review = page.locator("#review-pane");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await review.getByRole("heading", { name: "Action Items unavailable" }).waitFor({ timeout: 8000 });
+    assert.equal(await review.locator("#summary").getAttribute("data-loading"), null);
+    await review.getByRole("button", { name: "Try again" }).click();
+  }
+  await review.getByRole("heading", { name: "Conversations" }).waitFor();
+  // A worker can start successfully but never answer. After the deadline,
+  // retry must create a new worker and reopen the existing recipient.
+  await page.clock.install();
+  const worker = origin + "/review/hpke-worker.js";
+  await page.route(worker, route => route.fulfill({
+    contentType: "text/javascript", body: "self.onmessage = () => {};",
+  }), { times: 1 });
+  await Promise.all([page.waitForRequest(worker), page.reload()]);
+  await page.clock.fastForward(30_001);
+  await review.getByRole("heading", { name: "Action Items unavailable" }).waitFor({ timeout: 8000 });
+  await review.getByRole("button", { name: "Try again" }).click();
+  await review.getByRole("heading", { name: "Conversations" }).waitFor();
+  assert.deepEqual(errors, []);
+  assert.equal(await page.locator("#mode").isVisible(), false);
+  assert.equal(await page.locator(".top semality-appearance").isVisible(), false);
+  await page.goto(origin + "/review/");
 
   await page.getByRole("heading", { name: "Conversations" }).waitFor();
   await page.reload();

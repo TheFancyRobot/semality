@@ -952,12 +952,35 @@ dialog::backdrop {
     display: inline-flex !important;
     min-width: 42px;
   }
+  #menu {
+    flex: 0 0 44px;
+    height: 44px;
+    padding: 0;
+  }
+  #menu .icon {
+    width: 20px;
+    height: 20px;
+  }
+  .top semality-appearance[toggle] {
+    display: none;
+  }
+  .top-context {
+    flex-wrap: nowrap;
+  }
   .crumb {
-    gap: 6px;
-    font-size: 12px;
+    gap: 8px;
+    min-width: 0;
+  }
+  .top-context:has(.chooser:not([hidden])) .crumb > span,
+  .chooser:not([hidden]) + #mode:not(.fiction) {
+    display: none;
+  }
+  .top-context .chooser {
+    margin-left: auto;
   }
   #mode {
     font-size: 11px;
+    white-space: nowrap;
   }
   #rail {
     position: fixed;
@@ -978,9 +1001,6 @@ dialog::backdrop {
     top: 0;
     z-index: 1;
     background: var(--rail);
-  }
-  body.menu-open .top semality-appearance {
-    visibility: hidden;
   }
   body.menu-open #shade {
     display: block;
@@ -1062,7 +1082,7 @@ dialog::backdrop {
   .hero-art {
     display: none;
   }
-  .crumb > span {
+  .top-context:has(#mode:not([hidden])) .crumb > span {
     display: none;
   }
   .stats {

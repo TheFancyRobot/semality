@@ -10,7 +10,10 @@ function releaseWorker() {
   clearTimeout(idleTimer);
   activeWorker?.terminate();
   activeWorker = undefined;
-  for (const { reject } of pending.values()) reject(Error("Review encryption unavailable"));
+  for (const { timer, reject } of pending.values()) {
+    clearTimeout(timer);
+    reject(Error("Review encryption unavailable"));
+  }
   pending.clear();
 }
 
@@ -21,6 +24,7 @@ function invoke(op, key = empty, info = empty, payload = empty) {
     activeWorker.onmessage = ({ data }) => {
       const request = pending.get(data.id);
       if (!request) return;
+      clearTimeout(request.timer);
       pending.delete(data.id);
       if (data.error) request.reject(Error("Review encryption failed"));
       else request.resolve(data.result);
@@ -31,9 +35,16 @@ function invoke(op, key = empty, info = empty, payload = empty) {
   }
   return new Promise((resolve, reject) => {
     const id = ++serial;
-    pending.set(id, { resolve, reject });
+    // A stalled WASM download or a worker that closes before replying must
+    // release its callers so the owner can retry with a fresh worker.
+    const timer = setTimeout(releaseWorker, 30_000);
+    pending.set(id, { resolve, reject, timer });
     try { activeWorker.postMessage({ id, op, key, info, payload }); }
-    catch (e) { pending.delete(id); reject(e); }
+    catch (e) {
+      clearTimeout(timer);
+      pending.delete(id);
+      reject(e);
+    }
   });
 }
 

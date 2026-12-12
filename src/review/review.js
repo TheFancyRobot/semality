@@ -240,6 +240,7 @@ export function mountReview(root) {
     denied: 0,
     failed: 0,
     seen: 0,
+    checked: 0,
     problem: "",
     fullText: null,
     loading: null,
@@ -327,6 +328,10 @@ export function mountReview(root) {
     });
     if (!response.ok) throw new RequestError(response.status, (await response.json().catch(() => ({}))).code);
     return response.json();
+  }
+  // Bound individual startup requests, never the time to read a full mailbox.
+  function startupRequest(path, token, body) {
+    return api(path, token, AbortSignal.timeout(30_000), body);
   }
   async function sourceFor(ref, token, signal) {
     if (ref.encryptedReview) {
@@ -515,8 +520,10 @@ export function mountReview(root) {
     const loading = ui.busy || (!showingMail && $("login").hidden && $("vault").hidden);
     summary.toggleAttribute("data-loading", loading);
     if (loading) {
-      if (summary.textContent !== "Loading action items…")
-        summary.textContent = "Loading action items…";
+      const progress = ui.busy && ui.checked && ui.checked < ui.seen
+        ? "Checking messages · " + ui.checked + " of " + ui.seen
+        : "Loading action items…";
+      if (summary.textContent !== progress) summary.textContent = progress;
     } else if (!showingMail)
       summary.textContent = "Find requests and follow-ups from the last seven days of mail.";
     else if (ui.problem && !ui.items.size)
@@ -690,8 +697,6 @@ export function mountReview(root) {
         ?.focus({ preventScroll: true });
     const notice = $("progress");
     let message = ui.problem;
-    if (!message && ui.busy && ui.seen)
-      message = "Checking messages · " + ui.seen + " references found";
     if (!message && (ui.denied || ui.failed))
       message = "Some sources could not be reviewed.";
     const pending = [...ui.items.values()].filter(i => i.kind === "pending").length;
@@ -1216,6 +1221,7 @@ export function mountReview(root) {
     ui.complete = false;
     ui.coverage = [];
     ui.seen = 0;
+    ui.checked = 0;
     ui.failed = 0;
     ui.denied = 0;
     ui.fullText = null;
@@ -1276,6 +1282,14 @@ export function mountReview(root) {
       }
     };
     let lastPaint = -Infinity;
+    const paintProgress = (count) => {
+      if (!current()) return;
+      if (ui.busy) ui.checked += count;
+      if (performance.now() - lastPaint < 250) return;
+      paintQueue();
+      refreshReader();
+      lastPaint = performance.now();
+    };
     const readBatch = async (refs) => {
       await loadThreadReviews(refs,token,ctrl);
       if (!current()) return;
@@ -1286,14 +1300,13 @@ export function mountReview(root) {
           batch.map(({accountId,messageId}) => ({accountId,messageId})));
         const byKey = new Map(cards.map(card => [keyOf(card),card]));
         await Promise.all(batch.map(ref => read(ref, byKey)));
+        paintProgress(batch.length);
       }
       const privateRefs = refs.filter(r => r.encryptedReview);
-      for (let n = 0; n < privateRefs.length && current(); n += 4)
-        await Promise.all(privateRefs.slice(n,n+4).map(ref => read(ref)));
-      if (current() && performance.now() - lastPaint >= 200) {
-        paintQueue();
-        refreshReader();
-        lastPaint = performance.now();
+      for (let n = 0; n < privateRefs.length && current(); n += 4) {
+        const batch = privateRefs.slice(n, n + 4);
+        await Promise.all(batch.map(ref => read(ref)));
+        paintProgress(batch.length);
       }
     };
     // Recheck queued results while this view is open. Keep the user's selection
@@ -2154,7 +2167,7 @@ export function mountReview(root) {
     let hybrid;
     if (ui.managed && profile.portable) {
       const { managedHybrid } = await import("/review/hybrid.js");
-      hybrid = await managedHybrid(profile, key, (path, body) => api(path, MANAGED, undefined, body));
+      hybrid = await managedHybrid(profile, key, (path, body) => startupRequest(path, MANAGED, body));
     }
     if (attempt !== unlockAttempt) { hybrid?.clear(); return; }
     unlockedVault?.hybrid?.clear();
@@ -2177,7 +2190,7 @@ export function mountReview(root) {
     const attempt = ++unlockAttempt;
     ui.token = token;
     try {
-      const profile = await api(ui.managed ? "/api/account/recovery/review-key" : "/v1/review/key", token);
+      const profile = await startupRequest(ui.managed ? "/api/account/recovery/review-key" : "/v1/review/key", token);
       if (attempt !== unlockAttempt) return;
       if (!ui.managed && !profile.required) return loadReview();
       keyring = await import("/review/keyring.js");
@@ -2185,28 +2198,35 @@ export function mountReview(root) {
       const portable = ui.managed && profile.key ? await import("/review/portable-vault.js") : null;
       const remembered = portable ? (await portable.openLegacyRecipient(profile) ?? await device.rememberedKey(profile)) : null;
       if (attempt !== unlockAttempt) return;
-      if (remembered) return openVault(profile, remembered);
+      // Keep asynchronous recipient setup inside this try so a failed worker
+      // or enrollment request reaches the retry screen.
+      if (remembered) return await openVault(profile, remembered);
       if (ui.managed && !profile.key && profile.passwordUnlock) {
         const vault = await (await import("/review/portable-vault.js")).unlockedVaultKey(account.username);
+        if (attempt !== unlockAttempt) return;
         if (vault) {
+          let enrolled;
           try {
-            const enrolled = await device.enrollKey(profile,null,account.username,body => api("/v1/review/key", MANAGED,undefined,body));
-            if (attempt === unlockAttempt) return openVault(await api("/api/account/recovery/review-key",token),enrolled.key);
-            return;
+            enrolled = await device.enrollKey(profile, null, account.username, body =>
+              startupRequest("/v1/review/key", MANAGED, body));
           } catch (error) {
             if (error.status === 409 && attempt === unlockAttempt) {
-              const winner = await api("/api/account/recovery/review-key",token);
-              if (winner.key) return beginReview(token);
+              const winner = await startupRequest("/api/account/recovery/review-key", token);
+              if (attempt === unlockAttempt && winner.key) return beginReview(token);
             }
             throw error;
           }
+          if (attempt !== unlockAttempt) return;
+          const saved = await startupRequest("/api/account/recovery/review-key", token);
+          if (attempt !== unlockAttempt) return;
+          return await openVault(saved, enrolled.key);
         }
       }
       vaultProfile = profile;
       showUnlock(ui.managed && !profile.passwordUnlock && (!profile.key || !!profile.recoveryWrap));
       if (ui.managed && !profile.key && !profile.passwordUnlock) {
         $("recover-submit").disabled = true;
-        const status = await api("/api/account/recovery", token);
+        const status = await startupRequest("/api/account/recovery", token);
         if (attempt !== unlockAttempt) return;
         $("recover-submit").disabled = !status.phraseResetAvailable;
         if (!status.phraseResetAvailable)
@@ -2219,7 +2239,11 @@ export function mountReview(root) {
       lock("Could not open Action Items.", ui.managed ? "unavailable" : "credential");
     }
   }
-  $("retry-session").addEventListener("click", () => void boot());
+  $("retry-session").addEventListener("click", () => {
+    $("login").hidden = true;
+    paintHeader();
+    void boot();
+  });
   $("other-unlock").addEventListener("click", () => showUnlock($("recover-form").hidden));
   $("vault-cancel").addEventListener("click", () => lock());
   $("vault-rewrap").addEventListener("click", () => {
@@ -2325,7 +2349,7 @@ export function mountReview(root) {
   async function startReview() {
     const attempt = unlockAttempt;
     try {
-      const session = await api("/review/session", MANAGED);
+      const session = await startupRequest("/review/session", MANAGED);
       if (attempt !== unlockAttempt) return;
       summariesAvailable = session.workspace === true;
       workspace = summariesAvailable && !session.sample;

@@ -444,13 +444,9 @@ function sidebar() {
   const org = orgId && data.org && !data.org.failed ? data.org : null;
   const instance = !orgId && (isInferencePage(page) || page === "administration");
   $("crumb-scope").textContent = instance ? "Instance" : "Workspace";
-  $("mode").hidden = instance;
+  $("mode").hidden = instance || (!org && !sample);
   $("crumb").textContent = org ? org.name : title(page);
-  $("mode").textContent = org
-    ? "Organization"
-    : sample
-      ? "Fictional workspace"
-      : "Personal workspace";
+  $("mode").textContent = org ? "Organization" : sample ? "Fictional workspace" : "";
   $("mode").classList.toggle("fiction", sample);
   document.title = (org ? org.name : title(page)) + " · Semality";
   const multi = accounts && !!session?.multiTenant && !isInferencePage(page);
