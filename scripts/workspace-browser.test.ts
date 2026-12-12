@@ -187,6 +187,9 @@ test(
       .filter({
         has: page.getByRole("heading", { name: "Outlook.com", exact: true }),
       });
+    // The first background sync changes the folder version. Wait for it
+    // before simulating a failed manual sync and editing this mailbox.
+    await outlook.getByText("Synced", { exact: true }).waitFor({ timeout: 14000 });
     await page.route("**/api/workspace/actions", route => route.fulfill({
       status: 503, json: { code: "attention_model_unavailable" },
     }), { times: 1 });
