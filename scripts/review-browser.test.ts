@@ -43,18 +43,6 @@ test("the sample review opens the selected fictional original in another tab", {
   t.after(() => browser.close());
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await context.newPage();
-  // Simulate an interrupted earlier fill: one authorized private card will
-  // have no local copy when the next document opens.
-  let missedId: string | undefined;
-  await page.route("**/v1/messages/list", async route => {
-    const response = await route.fetch();
-    const listing = await response.json();
-    if (listing.messages?.[1] && route.request().postDataJSON().queueCache) {
-      missedId ??= listing.messages[1].messageId;
-      for (const ref of listing.messages) if (ref.messageId === missedId) delete ref.cacheKey;
-    }
-    await route.fulfill({response,json:listing});
-  });
   await page.goto(address);
   const toggle = page.getByRole("button", { name: "Dark mode" });
   await page.emulateMedia({ colorScheme: "light" });
@@ -63,7 +51,11 @@ test("the sample review opens the selected fictional original in another tab", {
   const passphrase = randomBytes(18).toString("hex");
   await page.getByLabel("Review passphrase", { exact: true }).fill(passphrase);
   await page.getByLabel("Confirm passphrase").fill(passphrase);
+  const firstListing = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/v1/messages/list" && response.request().postDataJSON()?.receivedRange);
   await page.getByRole("button", { name: "Create encryption key" }).click();
+  const missing = (await (await firstListing).json()).messages[1];
+  const missedId = missing.messageId;
   await page.getByRole("button", { name: "Uncertain 1", exact: true }).waitFor();
   await page.setViewportSize({ width: 320, height: 640 });
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
@@ -128,8 +120,26 @@ test("the sample review opens the selected fictional original in another tab", {
   await page.getByRole("button", { name: /^All mail/ }).click();
   await page.getByRole("button", { name: new RegExp("No action needed.*" + subject) }).click();
   assert.equal(await draft.inputValue(), "A draft for this browser tab.");
-  assert.ok(missedId);
-  await page.unroute("**/v1/messages/list");
+  // Evict one private cache entry to model a partially saved earlier visit.
+  // Verify the lookup uses a digest and that the stored legacy card is still encrypted.
+  await page.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
+  await page.evaluate(async key => {
+    const address = new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode("queue-slot/v1/" + key)));
+    await new Promise<void>((resolve,reject) => {
+      const open = indexedDB.open("semality-review-queue");
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result, tx = db.transaction("cards","readwrite"), cards = tx.objectStore("cards");
+        const read = cards.get(address);
+        read.onsuccess = () => {
+          if (typeof read.result?.envelope !== "string" || read.result.subject) { tx.abort(); return; }
+          cards.delete(address);
+        };
+        tx.onabort = () => {db.close(); reject(new Error("Expected an encrypted saved review"));};
+        tx.oncomplete = () => {db.close(); resolve();};
+      };
+    });
+  },missing.cacheKey);
   const release = Promise.withResolvers<void>(), held = Promise.withResolvers<void>();
   const listing = Promise.withResolvers<void>();
   await page.route("**/v1/messages/list", async route => {
