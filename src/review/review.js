@@ -2059,11 +2059,12 @@ export function mountReview(root) {
   window.addEventListener("pageshow", (event) => {
     if (event.persisted && active()) boot();
   }, { signal: lifetime.signal });
+  const hasRecoveryUnlock = () => !!vaultProfile.recoveryWrap || !!(vaultProfile.passwordUnlock && vaultProfile.portable);
   function showUnlock(usePhrase = false, showBackup = false) {
     const setup = !vaultProfile.key;
     const generated = setup && !ui.managed && !ui.sample;
     const passwordUnlock = ui.managed && vaultProfile.passwordUnlock;
-    const canSwitch = ui.managed && (!!vaultProfile.recoveryWrap || (passwordUnlock && !!vaultProfile.portable));
+    const canSwitch = ui.managed && hasRecoveryUnlock();
     $("login").hidden = true;
     $("vault").hidden = false;
     paintHeader();
@@ -2219,7 +2220,7 @@ export function mountReview(root) {
   });
   $("other-unlock").addEventListener("click", () => {
     unlockAttempt++;
-    showUnlock(!!vaultProfile.recoveryWrap && $("recover-form").hidden, true);
+    showUnlock(hasRecoveryUnlock() && $("recover-form").hidden, true);
   });
   $("vault-cancel").addEventListener("click", () => lock());
   $("vault-rewrap").addEventListener("click", () => {

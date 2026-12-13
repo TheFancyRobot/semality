@@ -1636,8 +1636,8 @@ test("a verified passkey signs in and opens the original review key after local 
   assert.equal(await page.getByRole("link", {name:"Open Action Items"}).count(), 0);
 });
 
-test("password-first accounts can reopen hybrid reviews with a linked passkey", async t => {
-  const { page, context, username, modal, demo } = await passkeySignup(t, true, false, true);
+test("password-first accounts can reopen hybrid reviews with a linked passkey or backup phrase", async t => {
+  const { page, context, username, phrase, modal, demo } = await passkeySignup(t, true, false, true);
   const {sealHybridRecord} = await import("../src/review-hpke.ts");
   await modal.getByRole("button", {name:"Create passkey"}).click();
   await page.getByText("Passkey ready for sign-in and review unlock.", {exact:true}).waitFor();
@@ -1699,5 +1699,19 @@ test("password-first accounts can reopen hybrid reviews with a linked passkey", 
   await context.clearCookies();
   await page.reload();
   await signIn(page, username, PASSWORD);
+  assert.equal(await check(), "Original hybrid message");
+  const owner = (await demo.run(identity.lookupAccount(username)))!;
+  await demo.seedMailbox(owner.id,"gmail",{sync:false});
+  const grant = await page.request.post(demo.origin + "/api/workspace/actions", {
+    headers:{origin:demo.origin,"x-semality-workspace":"1"},data:{action:"review.grant",providers:["gmail"]},
+  });
+  assert.equal(grant.status(),200);
+  await page.goto(demo.origin + "/dashboard/review");
+  const reader = page.locator("#review-pane");
+  await reader.getByRole("button",{name:"Lock Action Items"}).click();
+  await reader.getByRole("button",{name:"Use recovery phrase instead"}).click();
+  await reader.getByLabel("Recovery phrase",{exact:true}).fill(phrase);
+  await reader.getByRole("button",{name:"Open Action Items",exact:true}).click();
+  await reader.getByRole("heading",{name:"Conversations"}).waitFor();
   assert.equal(await check(), "Original hybrid message");
 });
