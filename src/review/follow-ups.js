@@ -80,16 +80,22 @@ export async function openFollowUps(token, profile, vault, seed = "") {
       const tx = db.transaction("items", "readwrite");
       const items = tx.objectStore("items"),
         slot = [scope, id];
+      let changed = false;
       if (expected !== undefined) {
         const current = items.get(slot);
-        current.onsuccess = () => { if (current.result === expected) items.put(box,slot); };
+        current.onsuccess = () => {
+          if (current.result === expected) items.put(box,slot);
+          else changed = current.result !== undefined && !current.result.startsWith("srev2.");
+        };
       } else if (initial) {
         const lookup = items.getKey(slot);
         lookup.onsuccess = () => {
           if (!lookup.result) items.put(box, slot);
         };
       } else items.put(box, slot);
-      tx.oncomplete = resolve;
+      tx.oncomplete = () => changed
+        ? reject(Error("A follow-up changed in another tab. Run the upgrade again."))
+        : resolve();
       tx.onabort = () => reject(tx.error);
     });
   }

@@ -141,4 +141,8 @@ SELECT to_regprocedure('public.require_hybrid_on_mapping()') IS NULL AS needs_hy
 \if :needs_hybrid_mapping
 \i /docker-entrypoint-initdb.d/041-hybrid-workspace-mapping.sql
 \endif
+SELECT to_regprocedure('public.serialize_hybrid_registration()') IS NULL AS needs_hybrid_fence \gset
+\if :needs_hybrid_fence
+\i /docker-entrypoint-initdb.d/042-hybrid-registration-fence.sql
+\endif
 SELECT pg_advisory_unlock(861275413);

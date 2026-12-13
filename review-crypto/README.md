@@ -4,7 +4,7 @@ The browser and background writer use the same Go 1.27.5 standard-library HPKE
 provider. Build the pinned module with `./review-crypto/build.sh` on a machine
 with that Go toolchain. The build copies the matching Go JavaScript runtime and
 license alongside the WASM module. The resulting module's SHA-256 is
-`40bfcddcebe4b24dec4845b3b4cd1e47d252c1bcd443e96ea49e35144407961d`.
+`b0dde1bd75581ca4546dc2ef78d88532dfedebe2f600fff59f8e013fd1be94a9`.
 
 The HPKE suite uses MLKEM768-X25519 (KEM 0x647a), HKDF-SHA256 and
 ChaCha20-Poly1305. Go implements the composite key exchange, key schedule and
@@ -23,5 +23,5 @@ targets, plus independent two-way interoperability with HPKE.js 1.10.1,
 Run `node --test test/hybrid-history.test.ts` for authorization, legacy archive
 migration and rollout fences. With Playwright Chromium, Firefox and WebKit
 installed, `npm run test:hybrid-review-browsers` exercises fresh-profile
-decryption, local follow-ups and rejected contexts. Release operators can find
+decryption of direct and archived messages, labels, threads and reports. It also verifies archive confirmations, damaged archive handling and local follow-ups. Release operators can find
 the reader-first rollout and rollback procedure in [the architecture guide](../docs/architecture.md#hybrid-deployment-and-rollback).

@@ -18,6 +18,12 @@ import { reportTemplate, reportDefinition, reportCalendar } from "../src/tasks/r
 import { Content } from "../src/services.ts";
 
 test("hybrid activation and verified archive batches preserve messages, labels, thread fingerprints and report snapshots", async t => {
+  const inheritedRollout = process.env.SEMALITY_HYBRID_ENROLLMENT;
+  process.env.SEMALITY_HYBRID_ENROLLMENT = "active";
+  t.after(() => {
+    if (inheritedRollout === undefined) delete process.env.SEMALITY_HYBRID_ENROLLMENT;
+    else process.env.SEMALITY_HYBRID_ENROLLMENT = inheritedRollout;
+  });
   const {db} = await openEmbeddedDemo();
   const o = {tenant:randomUUID(),key:randomBytes(32),token:""};
   const runtime = ManagedRuntime.make(Layer.merge(PgliteClient.layer({ liveClient: db }),Layer.succeed(Content,{key:o.key} as never)));
@@ -100,8 +106,8 @@ test("hybrid activation and verified archive batches preserve messages, labels, 
   const proof = randomBytes(32);
   const start = () => db.query("SELECT begin_hybrid_review($1,$2,$3::jsonb)",[session,proof,JSON.stringify(proposal)]);
   const finish = async (bytes:Buffer) => (await db.query<{ok:boolean}>("SELECT finish_hybrid_review($1,$2) AS ok",[session,bytes])).rows[0].ok;
-  await start(); assert.equal(await finish(randomBytes(32)),false); assert.equal(await finish(proof),false);
-  await start(); assert.equal(await finish(proof),true); assert.equal(await finish(proof),false);
+  await start(); assert.equal(await finish(randomBytes(32)),false);
+  assert.equal(await finish(proof),true); assert.equal(await finish(proof),false);
   assert.equal((await asDashboard(activeRecipient(o.tenant,principal,kid,jwk as never))).hybrid?.id,keyId);
   await assert.rejects(db.query("UPDATE thread_assessments SET result_box='unsafe fallback'"),/hybrid review writer required/);
   await assert.rejects(db.query("UPDATE report_runs SET envelope='unsafe fallback'"),/hybrid review writer required/);
@@ -122,6 +128,25 @@ test("hybrid activation and verified archive batches preserve messages, labels, 
   assert.equal((await run(null,["1".repeat(64)])).upgraded,0);
   const oldDigest = createHash("sha256").update(envelopes[0]).digest("hex");
   assert.equal((await run(null,[oldDigest])).upgraded,0,"access to an old ciphertext does not prove its proposed outer wrap opened");
+  const expiring = batch.prepared[0];
+  const expiringProof = await confirm(expiring,0);
+  const expired = await runtime.runPromise(Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql.withTransaction(Effect.gen(function* () {
+      // Expire the fixture after the transaction starts, before the dashboard consumes it.
+      yield* sql`SELECT now()`;
+      yield* Effect.sleep(20);
+      const [ticket] = yield* sql<{expiredAfterStart:boolean}>`UPDATE review_archive_staging
+        SET expires_at=clock_timestamp() WHERE session_digest=${session} AND kind='message' AND id=${expiring.object}
+        RETURNING expires_at>now() AS "expiredAfterStart"`;
+      assert.equal(ticket.expiredAfterStart,true);
+      yield* sql.unsafe("SET LOCAL ROLE gateway_dashboard");
+      return yield* protectReviewHistory(o,principal,session,null,[expiringProof]);
+    }));
+  }));
+  assert.equal(expired.upgraded,0);
+  assert.deepEqual(await rows(),original);
+  batch = await run(null);
   const firstProof = await confirm(batch.prepared[0],0);
   await db.query("UPDATE access_grants SET read_messages=false");
   assert.equal((await run(null,[firstProof])).upgraded,0);
@@ -182,5 +207,6 @@ test("hybrid activation and verified archive batches preserve messages, labels, 
     return yield* sql`DELETE FROM review_keys WHERE tenant_id=${o.tenant} AND principal_id=${principal} RETURNING key_id`;
   }));
   assert.equal(removed.length,0);
+  assert.equal((await asDashboard(activeRecipient(o.tenant,principal,kid,jwk as never))).hybrid?.id,keyId);
   seed.fill(0);
 });

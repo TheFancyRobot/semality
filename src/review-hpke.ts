@@ -5,6 +5,10 @@ import { reviewInfo } from "./review/hybrid.js";
 type Request = { timer: NodeJS.Timeout; resolve: (result: Uint8Array) => void; reject: (error: Error) => void };
 let current: Worker | undefined;
 let next = 0;
+// The WASM bridge handles one message at a time. A waiting request receives
+// its own execution deadline after the previous worker call has settled.
+let queue = Promise.resolve();
+export class ReviewTooLarge extends Error {}
 const requests = new Map<number, Request>();
 
 function service() {
@@ -50,15 +54,20 @@ export async function sealHybridRecord(keyId: string, key: Uint8Array, tenant: s
   principal: string, account: string, object: string, type: string, value: unknown, format: "srev2" | "srev2a" = "srev2") {
   const info = reviewInfo(keyId, tenant, principal, account, object, type);
   const payload = new TextEncoder().encode(JSON.stringify(value));
-  if (payload.length > (8 << 20) - 1136) throw Error("Review too large");
-  const worker = service();
-  const id = ++next;
-  const result = await new Promise<Uint8Array>((resolve, reject) => {
-    const timer = setTimeout(() => { if (current === worker) void worker.terminate(); }, 30_000);
+  if (payload.length > (8 << 20) - 1136) throw new ReviewTooLarge("Review too large");
+  const send = () => new Promise<Uint8Array>((resolve, reject) => {
+    const worker = service();
+    const id = ++next;
+    const timer = setTimeout(() => { if (current === worker) {
+      current = undefined;
+      requests.delete(id);
+      reject(Error("Review encryption unavailable"));
+      void worker.terminate();
+    } }, 30_000);
     requests.set(id, { resolve, reject, timer });
     worker.ref();
     try {
-      worker.postMessage({ id, key, info, payload }, [payload.buffer]);
+      worker.postMessage({ id, key:Uint8Array.from(key), info, payload }, [payload.buffer]);
     } catch (error) {
       clearTimeout(timer);
       requests.delete(id);
@@ -66,5 +75,8 @@ export async function sealHybridRecord(keyId: string, key: Uint8Array, tenant: s
       reject(error);
     }
   });
+  const submitted = queue.then(send);
+  queue = submitted.then(() => {}, () => {});
+  const result = await submitted;
   return format + "." + keyId + "." + Buffer.from(result).toString("base64url");
 }
