@@ -109,9 +109,9 @@ async function slot(op, lease, key, guard) {
         if (op === "generation") result = request.result;
         else if (op === "get") result = request.result?.lease === lease ? request.result.key : null;
         else if (op === "forget") {
-          store.put(crypto.randomUUID(), "generation");
+          store.put({ id: crypto.randomUUID(), at: performance.timeOrigin + performance.now() }, "generation");
           store.delete("current");
-        } else if (guard.current() && guard.generation === request.result) {
+        } else if (guard.current() && guard.id === (request.result?.id ?? request.result)) {
           store.put({ lease, key }, "current");
           result = true;
         }
@@ -123,16 +123,23 @@ async function slot(op, lease, key, guard) {
     db.close();
   }
 }
+// Queue the snapshot synchronously, before an IDB connection or password exchange can yield.
+function generationOperation(op) {
+  const access = () => slot(op);
+  return navigator.locks ? navigator.locks.request("semality-vault-generation", access) : access();
+}
 const unavailable = Symbol("IndexedDB unavailable");
 export async function beginVaultUnlock(current = () => true) {
   const started = epoch;
+  const began = performance.timeOrigin + performance.now();
+  const generation = await generationOperation("generation").catch(() => unavailable);
   const guard = {
-    generation: await slot("generation").catch(() => unavailable),
-    current: () => started === epoch && current(),
+    id: generation?.id ?? generation,
+    current: () => started === epoch && (navigator.locks || !(generation?.at >= began)) && current(),
   };
   return async (key, lease) => {
     if (guard.current()) {
-      if (guard.generation === unavailable) {
+      if (generation === unavailable) {
         memorySession = { key, lease };
         return;
       }
@@ -162,27 +169,20 @@ export async function unlockedVaultKey(username) {
     signal: AbortSignal.timeout(30_000),
     cache: "no-store",
   });
-  if (!response.ok) {
-    if (response.status === 401) {
-      await forgetPortableVault();
-    }
-    return null;
-  }
+  if (!response.ok) return null;
   const profile = await response.json();
-  if (!profile.vault?.password_wrap) {
-    await forgetPortableVault();
-    return null;
-  }
+  if (!profile.vault?.password_wrap) return null;
   if (username && profile.username !== username) return null;
   const { vault, lease } = profile;
-  const key = await slot("get", lease).catch(() => memorySession?.lease === lease ? memorySession.key : null);
+  const key = await slot("get", lease).catch(() => null) ?? (memorySession?.lease === lease ? memorySession.key : null);
   if (!key || started !== epoch) return null;
   return { key, lease, username: profile.username, vaultId: vault.vault_id, revision: vault.revision, profile };
 }
-export async function forgetPortableVault() {
+export async function forgetPortableVault({ explicit = false } = {}) {
   invalidate();
-  await slot("forget", "").catch(() => {});
-  channel?.postMessage("lock");
+  try { await generationOperation("forget"); }
+  catch (error) { if (explicit) throw error; }
+  finally { channel?.postMessage("lock"); }
 }
 export async function wrapLegacyRecipient(key, vaultId, profile, jwk) {
   const { readPrivateBytes, privateBytes } = await import("./keyring.js");

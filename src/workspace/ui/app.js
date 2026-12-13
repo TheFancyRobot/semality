@@ -755,7 +755,9 @@ async function openReport(run) {
       hybrid?.clear();
     }
   };
-  const saved = ((await (await import("/review/portable-vault.js")).openLegacyRecipient(profile)) ?? (profile.passwordUnlock ? null : await rememberedKey(profile)));
+  const saved = profile.passwordUnlock
+    ? await (await import("/review/portable-vault.js")).openLegacyRecipient(profile)
+    : await rememberedKey(profile);
   if (saved) return show(saved);
   if (profile.passwordUnlock) {
     modalForm("Unlock saved report",
@@ -1881,7 +1883,6 @@ async function rotatePhrase() {
   const phrase = module.newRecoveryPhrase(),
     next = await module.phraseProof(phrase, username);
   const key = r.hasReviewKey ? await accountReviewKey() : null;
-  const portable = r.opaqueEnrolled && key ? await import("/review/portable-vault.js") : null;
   const passwordUnlock = !!key?.passwordUnlock;
   if (r.hasReviewKey && !key?.key) throw Error("The saved key changed. Reload Security and try again.");
   releaseKit();
@@ -1905,7 +1906,7 @@ async function rotatePhrase() {
         try {
           if (passwordUnlock) {
             await unlockWithPassword(f.get("current"));
-            jwk = await portable.openLegacyJwk(key);
+            jwk = await (await import("/review/portable-vault.js")).openLegacyJwk(key);
             if (!jwk) throw Error("The saved key changed. Reload Security and try again.");
           }
           else if (key.recoveryWrap) {
@@ -2212,7 +2213,9 @@ async function perform(name, id) {
           '<label>Original review passphrase, if your reviews predate the backup phrase<input type="password" name="legacy" autocomplete="off"></label>',
           async f => {
             if (f.get("next") !== f.get("confirm")) throw Error("The new passwords do not match.");
-            await adoptVault(f.get("current"),f.get("next"),f.get("phrase"),f.get("legacy")); data.recovery=undefined; return "One-password sign-in enabled."; },
+            const opened = await adoptVault(f.get("current"),f.get("next"),f.get("phrase"),f.get("legacy"));
+            data.recovery=undefined;
+            return opened ? "One-password sign-in enabled." : "One-password sign-in enabled. Open Action Items to unlock your reviews."; },
           "Enable one-password sign-in");
         break;
       case "retire-review-passphrase":
