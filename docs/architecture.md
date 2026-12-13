@@ -14,6 +14,10 @@ PostgreSQL compares numeric vectors and matches lexemes inside the trusted datab
 
 The REST/MCP search service depends on authorization, local records and indexes, audit, local query redaction and configured query embedding. Search can report an import gap. Synchronization runs independently under the account's consent. Cache misses, stale coverage, model outages and empty results leave provider access with the sync worker.
 
+## Action Items queue rendering
+
+As review pages arrive, the browser should keep one mounted row per visible account and conversation. A later page can add a row, change its position, or update individual fields such as the message count or representative title. The row button and its SVG should retain their identity across those changes. Loading progress and filter counts should update independently. Locking the review, hiding the tab, or starting a fresh access check should discard the rendered mail.
+
 ## Applications on the gateway
 
 The gateway owns provider consent, synchronization, privacy processing, search, generic categories, scoped reads and disclosure audits. A consuming application owns triage, summarization, action extraction, drafting and the review interface. The first-party Action Items queue now consumes the listing and redacted source-read operations. Its first implementation uses extractive rules and editable draft templates in the browser. On-demand questions, model-assisted summaries and the inbox integration remain planned.

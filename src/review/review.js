@@ -1,3 +1,5 @@
+import { el, icon, button, empty, setText, setAttribute } from "./dom.js";
+import { createQueueList } from "./queue-list.js";
 import { activeRequest, conversationReviewState, conversationKey, messageSections } from "./conversation.js";
 import { emailTypes, attentionLabels } from "./email-types.js";
 import { priorities, actions } from "./training-labels.js";
@@ -248,30 +250,6 @@ export function mountReview(root) {
   let toastTimer;
   let pendingImportTimer;
   let threadController;
-  function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-  }
-  function icon(name, small = false) {
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("class", "icon" + (small ? " small" : ""));
-    svg.setAttribute("aria-hidden", "true");
-    const use = document.createElementNS(ns, "use");
-    use.setAttribute("href", "/review/assets/icons.svg#" + name);
-    svg.append(use);
-    return svg;
-  }
-  function button(label, symbol, cls, onClick) {
-    const node = el("button", cls);
-    node.type = "button";
-    if (symbol) node.append(icon(symbol));
-    node.append(label);
-    node.addEventListener("click", onClick);
-    return node;
-  }
   function clearToast() {
     clearTimeout(toastTimer);
     $("toast").hidden = true;
@@ -466,21 +444,15 @@ export function mountReview(root) {
         );
       });
   }
-  function empty(title, message, symbol = "inbox") {
-    const wrap = el("div", "empty"),
-      badge = el("span", "type-icon");
-    badge.append(icon(symbol));
-    wrap.append(badge, el("h3", "", title), el("p", "", message));
-    return wrap;
-  }
   function updateScope() {
     const select = $("scope");
-    select.replaceChildren(new Option("All mailboxes", ""));
-    for (const a of ui.accounts)
-      select.add(new Option(accountName(a.accountId), a.accountId));
+    const choices = [["", "All mailboxes"], ...ui.accounts.map(a => [a.accountId, accountName(a.accountId)])];
     if (ui.scope && !ui.accounts.some((a) => a.accountId === ui.scope))
-      select.add(new Option("Unavailable mailbox", ui.scope));
-    select.value = ui.scope;
+      choices.push([ui.scope, "Unavailable mailbox"]);
+    if (choices.length !== select.length || choices.some(([value, text], i) =>
+      select.options[i].value !== value || select.options[i].text !== text))
+      select.replaceChildren(...choices.map(([value, text]) => new Option(text, value)));
+    if (select.value !== ui.scope) select.value = ui.scope;
   }
   function coverageComplete() {
     return (
@@ -505,59 +477,39 @@ export function mountReview(root) {
     ].filter(Boolean).join(" ");
   }
   function paintHeader() {
-    $("today").textContent = date(ui.sampleAsOf ?? new Date(), {
+    setText($("today"), date(ui.sampleAsOf ?? new Date(), {
       weekday: "long",
       month: "long",
       day: "numeric",
-    });
+    }));
     const summary = $("summary");
     const showingMail = !$("workbench").hidden;
     const loading = ui.busy || (!showingMail && $("login").hidden && $("vault").hidden);
     summary.toggleAttribute("data-loading", loading);
-    if (loading) {
-      if (summary.textContent !== "Loading action items…")
-        summary.textContent = "Loading action items…";
-    } else if (!showingMail)
-      summary.textContent = "Find requests and follow-ups from the last seven days of mail.";
+    if (loading)
+      setText(summary, "Loading action items…");
+    else if (!showingMail)
+      setText(summary, "Find requests and follow-ups from the last seven days of mail.");
     else if (ui.problem && !ui.items.size)
-      summary.textContent = "Your review is incomplete.";
+      setText(summary, "Your review is incomplete.");
     else if (!ui.seen && !ui.items.size && !coverageComplete())
-      summary.textContent =
-        "Waiting for enough mailbox coverage to assess this window.";
+      setText(summary, "Waiting for enough mailbox coverage to assess this window.");
     else {
       const requests = queue.total;
       const uncertain = [...queue.routes.values()].filter(view => view === "uncertain").length;
-      summary.replaceChildren(
-        el(
-          "strong",
-          "",
-          requests + " open " + (requests === 1 ? "request" : "requests"),
-        ),
-      );
-      summary.append(
-        document.createTextNode(
-          uncertain
-            ? " and " + uncertain + " to review in your selected mail."
-            : " in your selected mail.",
-        ),
-      );
+      if (!summary.firstElementChild)
+        summary.replaceChildren(el("strong"), document.createTextNode(""));
+      setText(summary.firstElementChild, requests + " open " + (requests === 1 ? "request" : "requests"));
+      setText(summary.lastChild, uncertain
+        ? " and " + uncertain + " to review in your selected mail." : " in your selected mail.");
     }
     if (!showingMail) return;
-    if (ui.range)
-      $("window-label").textContent =
-        day(ui.range.start) + " – " + day(ui.range.end);
+    if (ui.range) setText($("window-label"), day(ui.range.start) + " – " + day(ui.range.end));
     const closed = coverageComplete();
-    const signal = el("i", "signal" + (closed ? "" : " partial"));
-    $("coverage-status").replaceChildren(
-      signal,
-      document.createTextNode(
-        ui.busy
-          ? "Checking coverage"
-          : closed
-            ? "Window covered"
-            : "Partial coverage",
-      ),
-    );
+    const status = $("coverage-status");
+    if (!status.firstElementChild) status.append(el("i", "signal"), document.createTextNode(""));
+    status.firstElementChild.classList.toggle("partial", !closed);
+    setText(status.lastChild, ui.busy ? "Checking coverage" : closed ? "Window covered" : "Partial coverage");
   }
   $("marketing-filter").addEventListener("click", () => {
     ui.marketingOnly = !ui.marketingOnly;
@@ -574,13 +526,20 @@ export function mountReview(root) {
     paintQueue();
     chooseDefault();
   }
+  const queueList = createQueueList($("rows"), day, key => {
+    const item = ui.items.get(key);
+    if (item) openItem(item);
+  }, nextKey => {
+    ui.rowLimit += 100;
+    paintQueue();
+    $("rows").querySelector('[data-key="' + CSS.escape(nextKey) + '"]')?.focus();
+  });
   function paintQueue() {
     queue = conversationReviewState(ui.items.values(),ui.notes);
     paintHeader();
     const filter = $("marketing-filter");
-    filter.hidden = ui.view !== "all";
-    filter.setAttribute("aria-pressed", String(ui.marketingOnly));
-    const focusedRow = root.activeElement?.closest(".row")?.dataset.key;
+    filter.toggleAttribute("hidden", ui.view !== "all");
+    setAttribute(filter, "aria-pressed", String(ui.marketingOnly));
     const byThread = new Map();
     for (const item of sorted()) {
       const thread = conversationKey(item.ref);
@@ -603,61 +562,25 @@ export function mountReview(root) {
         b.append(el("span", "tab-count"));
         controls.append(b);
       }
-      b.setAttribute("aria-pressed", String(ui.view === v.id));
-      if (ui.busy) b.lastChild.textContent = "";
-      else if (v.id === "attention") b.lastChild.textContent = queue.total;
-      else if (v.id === "all") b.lastChild.textContent = ui.items.size;
-      else if (v.id === "reviewed") b.lastChild.textContent = [...ui.items.values()].filter(i => inView(i,v.id)).length;
-      else b.lastChild.textContent = [...queue.routes.values()].filter(view => view === v.id).length;
-    }
-    const list = $("rows"),
-      fragment = document.createDocumentFragment();
-    list.setAttribute("aria-busy", String(ui.busy));
-    let previous = "";
-    for (const {item, requests} of rows.slice(0,ui.rowLimit)) {
-      const name = group(item);
-      if (name !== previous) {
-        fragment.append(el("h3", "group-title", name));
-        previous = name;
+      setAttribute(b, "aria-pressed", String(ui.view === v.id));
+      let count = "";
+      if (!ui.busy) {
+        if (v.id === "attention") count = queue.total;
+        else if (v.id === "all") count = ui.items.size;
+        else if (v.id === "reviewed") count = [...ui.items.values()].filter(i => inView(i,v.id)).length;
+        else count = [...queue.routes.values()].filter(view => view === v.id).length;
       }
-      const b = el("button", "row");
-      b.type = "button";
-      b.dataset.kind = item.kind;
-      b.dataset.key = item.key;
-      b.dataset.thread = conversationKey(item.ref);
-      b.setAttribute("aria-current", String(b.dataset.thread === selectedThread()));
-      const count = counts.get(b.dataset.thread);
-
-      const badge = el("span", "type-icon");
-      badge.append(icon(kinds[item.kind].icon));
-      const content = el("span", "row-content"),
-        top = el("span", "row-top");
-      const when = el("time", "", day(item.ref.receivedAt));
-      when.dateTime = item.ref.receivedAt;
-      top.append(el("span", "row-type", item.marketing && item.kind !== "information" ? "Marketing · " + item.label : item.label), when);
-      const hasAsk = (activeRequest(item.kind) || item.kind === "optional_reply") && item.headline;
-      if (hasAsk) {
-        content.append(el("span", "row-ask", item.headline));
-        if (item.applicability) content.append(el("span", "row-condition", item.applicability));
-        content.append(el("span", "row-excerpt", item.subject));
-        if (item.deadline) top.append(el("span", "row-timing", item.deadline));
-        content.append(top);
-      } else {
-        content.append(top, el("span", "row-subject", item.subject), el("span", "row-excerpt", item.passage));
-      }
-      if (count > 1) content.append(el("span", "row-members", count + " messages" +
-        (requests > 0 && ui.view === "attention" ? " · " + requests + (requests === 1 ? " open request" : " open requests") : "")));
-      b.append(badge, content);
-      b.addEventListener("click", () => openItem(item));
-      fragment.append(b);
+      setText(b.lastChild, String(count));
     }
-    if (rows.length > ui.rowLimit)
-      fragment.append(button("Show more messages", null, "button outline", () => {
-        const next = rows[ui.rowLimit].item.key;
-        ui.rowLimit += 100;
-        paintQueue();
-        list.querySelector('[data-key="' + CSS.escape(next) + '"]')?.focus();
-      }));
+    setAttribute($("rows"), "aria-busy", String(ui.busy));
+    const visible = rows.slice(0, ui.rowLimit).map(({item, requests}) => {
+      const thread = conversationKey(item.ref);
+      const count = counts.get(thread);
+      const open = ui.view === "attention" && requests > 0
+        ? " · " + requests + (requests === 1 ? " open request" : " open requests") : "";
+      return {item, thread, group:group(item), members:count > 1 ? count + " messages" + open : ""};
+    });
+    let emptyState;
     if (!rows.length && !ui.busy) {
       let title, description;
       if (ui.view === "reviewed") {
@@ -681,42 +604,48 @@ export function mountReview(root) {
         description =
           "The available messages in this window have been assessed. You can also check All mail.";
       }
-      fragment.append(empty(title, description));
+      emptyState = [title, description];
     }
-    list.replaceChildren(fragment);
-    if (focusedRow)
-      list
-        .querySelector('[data-key="' + CSS.escape(focusedRow) + '"]')
-        ?.focus({ preventScroll: true });
+    queueList.render(visible, rows[ui.rowLimit]?.item.key, emptyState, selectedThread());
+    paintProgress();
+  }
+  function paintProgress() {
     const notice = $("progress");
     let message = ui.problem;
     if (!message && ui.busy && ui.seen)
       message = "Checking messages · " + ui.seen + " references found";
     if (!message && (ui.denied || ui.failed))
       message = "Some sources could not be reviewed.";
-    const pending = [...ui.items.values()].filter(i => i.kind === "pending").length;
-    if (!message && pending)
-      message = pending + (pending === 1 ? " message is" : " messages are") + " awaiting background classification.";
+    if (!message) {
+      const pending = [...ui.items.values()].filter(i => i.kind === "pending").length;
+      if (pending) message = pending + (pending === 1 ? " message is" : " messages are") + " awaiting background classification.";
+    }
     if (!message) message = reviewLimitNotice();
     if (!message && [...ui.items.values()].some((i) => i.assessmentPending))
       message = "Messages awaiting model assessment appear in Uncertain.";
-    notice.hidden = !message;
-    if (message) {
-      notice.replaceChildren(document.createTextNode(message + " "));
-      if (ui.problem || ui.failed)
-        notice.append(button("Retry", null, "", () => loadReview()));
+    notice.toggleAttribute("hidden", !message);
+    if (!message) {
+      if (notice.firstChild) notice.replaceChildren();
+      return;
     }
+    if (!notice.firstChild) notice.append(document.createTextNode(""));
+    setText(notice.firstChild, message + " ");
+    const retry = notice.querySelector("button");
+    if ((ui.problem || ui.failed) && !retry)
+      notice.append(button("Retry", null, "", () => loadReview()));
+    else if (!ui.problem && !ui.failed) retry?.remove();
   }
   function selectedThread() {
     const item = currentItem();
     return item && conversationKey(item.ref);
   }
   function chooseDefault() {
-    const first = sorted()[0];
+    const items = sorted();
+    const first = items[0];
     if (
       ui.selected &&
       currentItem() &&
-      (inView(currentItem()) || (ui.pinned && sorted().some(i => conversationKey(i.ref) === selectedThread()))) &&
+      (inView(currentItem()) || (ui.pinned && items.some(i => conversationKey(i.ref) === selectedThread()))) &&
       (ui.pinned || ui.selected === first?.key)
     )
       return;
@@ -724,25 +653,25 @@ export function mountReview(root) {
     ui.fullText = null;
     if (!first) $("workbench").classList.remove("reading");
     if (first) openItem(first, false);
-    else paintReader();
-    for (const b of $("rows").querySelectorAll(".row"))
-      b.setAttribute("aria-current", String(b.dataset.thread === selectedThread()));
+    else {
+      queueList.select(null);
+      paintReader();
+    }
   }
   function paintReader() {
     const pane = $("reader"),
       item = currentItem();
-    pane.replaceChildren();
     if (!item) {
-      if (ui.busy) return;
-      pane.append(
-        empty(
-          "Message detail",
-          "Select a message to check its source and prepare a reply.",
-          "book-open",
-        ),
-      );
+      if (ui.busy) {
+        if (pane.firstChild) pane.replaceChildren();
+      } else if (!pane.querySelector(".reader-placeholder")) {
+        const placeholder = empty("Message detail", "Select a message to check its source and prepare a reply.", "book-open");
+        placeholder.classList.add("reader-placeholder");
+        pane.replaceChildren(placeholder);
+      }
       return;
     }
+    pane.replaceChildren();
     const note = ui.notes.get(item.key);
     const back = button(
       "Back to messages",
@@ -1000,8 +929,7 @@ export function mountReview(root) {
       ui.pinned = true;
       $("workbench").classList.add("reading");
     }
-    for (const b of $("rows").querySelectorAll(".row"))
-      b.setAttribute("aria-current", String(b.dataset.thread === selectedThread()));
+    queueList.select(selectedThread());
     $("reader").replaceChildren(
       empty(
         "Opening message",
@@ -1244,6 +1172,7 @@ export function mountReview(root) {
           conversationKey(i.ref) === conversationKey(ui.items.get(selected).ref))))
       ) {
         ui.selected = selected;
+        queueList.select(selectedThread());
         paintReader();
       }
       if (selected && !ui.selected && ui.busy) return;
@@ -1277,6 +1206,7 @@ export function mountReview(root) {
     };
     let lastPaint = -Infinity;
     const readBatch = async (refs) => {
+      if (!refs.length) return;
       await loadThreadReviews(refs,token,ctrl);
       if (!current()) return;
       const indexed = refs.filter(r => !r.encryptedReview);
@@ -1469,7 +1399,6 @@ export function mountReview(root) {
         }
         paintQueue();
         refreshReader();
-        if (!ui.selected) paintReader();
         if (!ui.problem) schedulePending();
       }
     }
@@ -1696,7 +1625,7 @@ export function mountReview(root) {
     $("workbench").hidden = true;
     $("reader").replaceChildren();
     $("rows").removeAttribute("aria-busy");
-    $("rows").replaceChildren();
+    queueList.clear();
     $("views").replaceChildren();
     $("details").close();
     $("dialog-content").replaceChildren();
@@ -2065,7 +1994,7 @@ export function mountReview(root) {
       clearToast();
       ui.items.clear();
       ui.fullText = null;
-      $("rows").replaceChildren();
+      queueList.clear();
       $("reader").replaceChildren();
       $("views").replaceChildren();
       $("summary").textContent = "";
