@@ -143,3 +143,11 @@ The managed reader must await recipient setup and surface a retry if the encrypt
 While review cards load, the summary should show the checked and total message counts. Updating that count must preserve the mounted conversation rows, keyboard focus and SVG icons.
 
 On narrow screens the workspace menu contains the appearance control. The header keeps the navigation button and current location. Ordinary personal views omit the redundant status label. In an organization, the workspace selector shows the current organization in place of a duplicate breadcrumb. Sample views retain their explicit label.
+
+A workspace mapping, vault enrollment and recipient registration each enforce the hybrid requirement regardless of creation order. Thread archive preparation and confirmation hold the active collection grant and mailbox connection while verifying the source fingerprint. An enrolled reader opens the portable vault before displaying hybrid content.
+
+Password unlock captures the browser lock generation before starting the account exchange. Lock advances that generation in the transaction that clears the saved session key. Saved reports and recovery-phrase rotation use the account password to open an enrolled vault, including when the owner skipped the optional backup.
+
+Password reset revalidates its selected recovery factor inside the locked transaction. OPAQUE credential rejections enter the failed-login audit. Vault transfer requires a real recipient change. Account creation and sign-out complete independently of local key storage, and only the active reader may resume enrollment or update its unlock screen.
+
+Portable vault profile reads and password worker calls have a 30-second deadline. A failed or unresponsive worker is terminated so a fresh password attempt can succeed.

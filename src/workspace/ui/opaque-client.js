@@ -21,16 +21,23 @@ export function newPassword(value, username) {
 function workerCall(operation, input) {
   return new Promise((resolve, reject) => {
     const worker = new Worker("/dashboard/opaque-worker.js", { type: "module" });
-    worker.onerror = () => {
+    const finish = () => {
+      clearTimeout(timer);
       worker.terminate();
+    };
+    const unavailable = () => {
+      finish();
       reject(invalid("opaque_unavailable"));
     };
+    const timer = setTimeout(unavailable, 30_000);
+    worker.onerror = worker.onmessageerror = unavailable;
     worker.onmessage = ({ data }) => {
-      worker.terminate();
+      finish();
       if (data) resolve(data);
       else reject(invalid(operation === "finishLogin" ? "invalid_credentials" : "opaque_unavailable"));
     };
-    worker.postMessage({ operation, input });
+    try { worker.postMessage({ operation, input }); }
+    catch { unavailable(); }
   });
 }
 export async function prove(call, username, password, purpose, extra = {}) {

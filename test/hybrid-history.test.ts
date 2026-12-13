@@ -32,7 +32,6 @@ test("hybrid activation and verified archive batches preserve messages, labels, 
   await db.query("INSERT INTO principals VALUES ($1,$2,'owner'),($1,$3,'review')",[o.tenant,owner,principal]);
   await db.query("INSERT INTO workspaces(tenant_id,owner_id) VALUES ($1,$2)",[o.tenant,owner]);
   await db.query("INSERT INTO user_accounts(id,username,password_hash,global_role) VALUES ($1,'archive.user','fixture','user')",[user]);
-  await db.query("INSERT INTO user_workspaces VALUES ($1,$2,$3)",[user,o.tenant,principal]);
   await db.query("INSERT INTO user_sessions(digest,user_id,expires_at) VALUES ($1,$2,now()+interval '1 hour')",[session,user]);
   await db.query("INSERT INTO accounts(tenant_id,id,provider,review_principal) VALUES ($1,$2,'gmail',$3)",[o.tenant,mailbox,principal]);
   await db.query("INSERT INTO collections VALUES ($1,$2,$3)",[o.tenant,mailbox,collection]);
@@ -83,6 +82,7 @@ test("hybrid activation and verified archive batches preserve messages, labels, 
   t.after(()=>{ if (previousFlag===undefined) delete process.env.SELF_HOSTED_GMAIL_TASKS; else process.env.SELF_HOSTED_GMAIL_TASKS=previousFlag; });
   const original = await rows();
   await db.query("INSERT INTO account_vaults(user_id,vault_id,password_wrap,recovery_wrap,recipient_id,recipient_wrap) VALUES ($1,$2,'pw','recovery',$3,'rsa')",[user,vault,kid]);
+  await db.query("INSERT INTO user_workspaces VALUES ($1,$2,$3)",[user,o.tenant,principal]);
   await assert.rejects(db.query("UPDATE private_review_items SET envelope='unsafe fallback'"),/hybrid review enrollment pending/);
   await assert.rejects(asDashboard(activeRecipient(o.tenant,principal,kid,jwk as never)));
 
@@ -142,7 +142,11 @@ test("hybrid activation and verified archive batches preserve messages, labels, 
   assert.equal((await run(cursor,[firstProof])).upgraded,0);
   const threads = await run(batch.next);
   assert.equal(threads.prepared.length,1);
-  assert.equal((await run(batch.next,[await confirm(threads.prepared[0],2)])).upgraded,1);
+  const threadProof = await confirm(threads.prepared[0],2);
+  await db.query("UPDATE access_grants SET read_messages=false WHERE principal_id=$1",[principal]);
+  assert.equal((await run(batch.next,[threadProof])).upgraded,0);
+  await db.query("UPDATE access_grants SET read_messages=true WHERE principal_id=$1",[principal]);
+  assert.equal((await run(batch.next,[threadProof])).upgraded,1);
   const [currentThread] = await asDashboard(readThreadReviews(o.tenant,mailbox,[message]));
   assert.equal(currentThread.version,thread.version);
   assert.deepEqual(currentThread.result,{envelope:threads.prepared[0].envelope});
