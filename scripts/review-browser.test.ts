@@ -510,13 +510,27 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   assert.ok(
     await page.getByRole("button", { name: "Attention 1" }).isVisible(),
   );
-  await page.getByRole("button", {name:"Mark done",exact:true}).click();
-  await page.getByRole("button", {name:"Reviewed 1"}).waitFor();
   const secondTab = await context.newPage();
   await secondTab.clock.setFixedTime(reviewTime);
   await secondTab.goto(base + "/review/");
   await secondTab.getByLabel("Review credential").fill(token);
   await secondTab.getByRole("button",{name:"Open Action Items",exact:true}).click();
+  await secondTab.getByRole("button",{name:"Mark done",exact:true}).waitFor();
+  await page.bringToFront();
+  await page.getByRole("button", {name:"All mail 34"}).click();
+  await page.locator("#rows .row").filter({hasText:"2 messages"}).click();
+  const timeline = page.locator("#reader .conversation-panel");
+  await timeline.getByRole("button",{name:/Choose the cover/}).click();
+  const pinnedDraft = page.getByLabel("Reply draft");
+  await pinnedDraft.fill("Cross-tab draft.");
+  const pinnedEditor = await pinnedDraft.elementHandle();
+  await secondTab.getByRole("button",{name:"Mark done",exact:true}).click();
+  await secondTab.getByText("Marked done.",{exact:true}).waitFor();
+  await page.locator("#refresh").click();
+  await page.locator("#reader .reader-top").getByText("Completed",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"Reopen",exact:true}).waitFor();
+  assert.equal(await pinnedDraft.inputValue(),"Cross-tab draft.");
+  assert.ok(await pinnedEditor!.evaluate(node => node.isConnected));
   await secondTab.getByRole("button",{name:"Reviewed 1"}).click();
   await secondTab.getByRole("button",{name:"Reopen",exact:true}).click();
   await secondTab.getByText("Item reopened.",{exact:true}).waitFor();
@@ -526,10 +540,13 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   await page.locator("#refresh").click();
   await page.getByRole("button",{name:"Attention 1",exact:true}).waitFor();
   await selected();
+  await page.getByRole("button",{name:"Mark done",exact:true}).waitFor();
+  assert.ok(await pinnedEditor!.evaluate(node => node.isConnected));
+  await pinnedEditor!.dispose();
+  await page.getByRole("button",{name:"Attention 1",exact:true}).click();
   await page.clock.setFixedTime(reviewTime);
   await page.locator("#refresh").click();
   await ready();
-  const timeline = page.locator("#reader .conversation-panel");
   await timeline.getByRole("button", {name:/Archived print reference/}).click();
   await page.getByRole("heading", {name:"Archived print reference",exact:true}).waitFor();
   await db.transaction(async tx => {

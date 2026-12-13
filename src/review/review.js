@@ -676,6 +676,45 @@ export function mountReview(root) {
       paintReader();
     }
   }
+  function paintDisposition(item, top, actions) {
+    const disposition = ui.notes.get(item.key)?.status || "";
+    if (actions.dataset.status === disposition) return;
+    actions.dataset.status = disposition;
+    top.querySelector(".metadata-note, #toggle-attention")?.remove();
+    actions.replaceChildren();
+    const status =
+      disposition === "done"
+        ? "Completed"
+        : disposition === "dismissed"
+          ? "Dismissed"
+          : "";
+    if (status) {
+      top.append(el("span", "metadata-note", status));
+    } else {
+      const toggle = button(
+        activeRequest(item.kind) ? "Remove from Attention" : "Add to Attention",
+        "list-filter",
+        "link-button",
+        () => toggleAttention(item),
+      );
+      toggle.id = "toggle-attention";
+      top.append(toggle);
+    }
+    if (disposition)
+      actions.append(
+        button("Reopen", "undo-2", "button outline", () => decide(item, "")),
+      );
+    else {
+      actions.append(
+        button("Mark done", "check", "button outline", () =>
+          decide(item, "done"),
+        ),
+        button("Dismiss", "archive", "button subtle", () =>
+          decide(item, "dismissed"),
+        ),
+      );
+    }
+  }
   function paintReader() {
     const pane = $("reader"),
       item = currentItem();
@@ -707,25 +746,7 @@ export function mountReview(root) {
       icon(kinds[item.kind].icon),
       document.createTextNode(item.marketing && item.kind !== "information" ? "Marketing · " + item.label : item.label),
     );
-    const status =
-      note.status === "done"
-        ? "Completed"
-        : note.status === "dismissed"
-          ? "Dismissed"
-          : "";
     top.append(tag);
-    if (status) {
-      top.append(el("span", "metadata-note", status));
-    } else {
-      const toggle = button(
-        activeRequest(item.kind) ? "Remove from Attention" : "Add to Attention",
-        "list-filter",
-        "link-button",
-        () => toggleAttention(item),
-      );
-      toggle.id = "toggle-attention";
-      top.append(toggle);
-    }
     const meta = el("div", "reader-meta"),
       received = el("time", "", moment(item.ref.receivedAt));
     received.dateTime = item.ref.receivedAt;
@@ -841,20 +862,7 @@ export function mountReview(root) {
     foot.append(retention, copy);
     draftBox.append(draftHead, editor, foot);
     const actions = el("div", "reader-actions");
-    if (note.status)
-      actions.append(
-        button("Reopen", "undo-2", "button outline", () => decide(item, "")),
-      );
-    else {
-      actions.append(
-        button("Mark done", "check", "button outline", () =>
-          decide(item, "done"),
-        ),
-        button("Dismiss", "archive", "button subtle", () =>
-          decide(item, "dismissed"),
-        ),
-      );
-    }
+    paintDisposition(item, top, actions);
     const hasAsk = (activeRequest(item.kind) || item.kind === "optional_reply") && item.headline;
     const source = el("section", "source-message");
     source.setAttribute("aria-label", "Source message");
@@ -1228,9 +1236,14 @@ export function mountReview(root) {
       )) {
         clearMessageContext();
         void openItem(next,false);
-      } else if (next && readerItem?.key === next.key && next.ref.readState !== readerItem.ref.readState) {
-        const label = $("reader").querySelector(".read-state");
-        if (label) setText(label, readLabels[next.ref.readState]);
+      } else if (next && readerItem?.key === next.key) {
+        const pane = $("reader");
+        if (next.ref.readState !== readerItem.ref.readState) {
+          const label = pane.querySelector(".read-state");
+          if (label) setText(label, readLabels[next.ref.readState]);
+        }
+        const actions = pane.querySelector(".reader-actions");
+        if (actions) paintDisposition(next, pane.querySelector(".reader-top"), actions);
       }
       readerItem = next;
     };
