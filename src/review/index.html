@@ -130,6 +130,7 @@
       <section id="vault" class="login" hidden aria-labelledby="vault-title">
         <h2 id="vault-title">Unlock Action Items</h2>
         <p id="vault-help"></p>
+        <a class="button" id="link-review-passkey" href="/dashboard/security" hidden>Enable review unlock in Security</a>
         <form id="vault-form">
           <label id="passphrase-label" for="passphrase">Review passphrase</label>
           <input
@@ -161,16 +162,18 @@
             Cancel
           </button>
         </form>
+        <button type="button" class="button" id="vault-passkey" hidden>Unlock with a passkey</button>
         <form id="recover-form" hidden>
           <label for="recovery-phrase">Recovery phrase</label>
-          <textarea
+          <input type="password" data-recovery-phrase
             id="recovery-phrase"
             autocomplete="off"
             autocapitalize="none"
             spellcheck="false"
-            rows="3"
+            data-bwignore="true"
+            data-1p-ignore="true"
             required
-          ></textarea>
+          />
           <button type="submit" id="recover-submit" class="button primary">
             Open Action Items
           </button>

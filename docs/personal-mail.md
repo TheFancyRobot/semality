@@ -62,6 +62,19 @@ In account mode, `POST /v1/search` on the dashboard origin uses your sign-in ses
 
 The dashboard runs in account mode (`DASHBOARD_MODE=accounts`, the default) and serves only its configured origin (`DASHBOARD_ORIGIN`, default `http://127.0.0.1:3473`). Over HTTPS behind a trusted loopback proxy, set `DASHBOARD_TRUST_PROXY=true`. The dashboard accepts `http` origins only on its loopback socket. Sessions expire after eight hours or thirty idle minutes. Signing out revokes the current session. Changing or resetting a password, or disabling an account, revokes all of that account's sessions.
 
+### Sign in and unlock reviews with a passkey
+
+Sign in with your account password. It also opens your portable review vault on a new device. To add a passkey, open **Security → Add a passkey** and confirm your password. During signup, you can also choose **Set up a passkey after signup**. Follow the device prompts and check the credential’s status in Security.
+
+Choose **Sign in with a passkey** to use a registered credential. A credential labeled **Sign-in and review unlock** can also open your saved reviews on a new device when its provider supports PRF there. Use **Unlock with a passkey** in Action Items after locking the reader. A credential labeled **Sign-in only** authenticates your account. Use your account password to open the portable vault.
+
+On an older account with a phrase-protected review key, enter your recovery phrase once to link that key. If your provider only supports sign-in, **Remember this browser** can store the older review key on a personal device. **Lock Action Items** clears it. To link a credential later, choose **Enable review unlock** or **Link passkey to reviews** in Security. **Remove** revokes the credential and deletes its encrypted review-key copy.
+
+Keep your recovery phrase offline. It can restore review access if you lose your password. A reset code restores account sign-in and requires the separate recovery phrase to reconnect a portable vault.
+
+For a tailnet deployment, dedicate a MagicDNS hostname to Semality. Run the mailbox migration, set `DASHBOARD_ORIGIN` to the full HTTPS origin, and point Tailscale Serve at the loopback account dashboard. For a default local instance the command on that dedicated node is `tailscale serve --bg http://127.0.0.1:3473`. Open the same hostname on your phone with Tailscale connected. The hostname scopes the passkey and changing it requires enrollment again. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
+
+
 First-run ordering:
 
 1. Migrate the database (`npm run mailbox:migrate`). This provisions the dedicated `gateway_dashboard` login in `.secrets/mailbox/dashboard.env`. The dashboard requires that role and the migrated schema. Workers continue using the separate database credential in `worker.env`.

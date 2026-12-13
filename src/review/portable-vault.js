@@ -154,6 +154,40 @@ export async function beginVaultUnlock(current = () => true) {
     throw new DOMException("Review unlock cancelled.", "AbortError");
   };
 }
+export async function preparePasskeyVault(profile, wrappingKey, method, recipient) {
+  const {username, vault} = profile;
+  const box = method === "password" ? vault.password_wrap : vault.recovery_wrap;
+  if (!vault.password_wrap || !box || vault.recipient_id !== recipient.key?.keyId)
+    throw Error("Review vault changed");
+  const raw = await decrypt(wrappingKey, box, aad(username, vault.vault_id, method));
+  try {
+    const key = await importVault(raw);
+    const jwk = await readLegacyJwk(recipient, key, vault);
+    return {
+      jwk,
+      async wrap(prf, id) {
+        const sealed = await changeWrap(wrappingKey, box, method, prf, "passkey/" + id, username, vault.vault_id);
+        return "vault1." + vault.vault_id + "." + sealed;
+      },
+    };
+  } finally { raw.fill(0); }
+}
+
+export async function openPasskeyVault(box, prf, id, state, recipient, save) {
+  const [version, vaultId, sealed] = box.split(".");
+  const {vault, username, lease} = state;
+  if (version !== "vault1" || !vault?.password_wrap || vault.vault_id !== vaultId ||
+      vault.recipient_id !== recipient.key?.keyId) throw Error("Review vault changed");
+  const raw = await decrypt(prf, sealed, aad(username, vaultId, "passkey/" + id));
+  try {
+    const key = await importVault(raw);
+    const jwk = await readLegacyJwk(recipient, key, vault);
+    const legacyKey = await (await import("./keyring.js")).importPrivate(jwk);
+    await save(key, lease);
+    return legacyKey;
+  } finally { raw.fill(0); }
+}
+
 export async function openPortableVault(username, exportKey, profile, pending = beginVaultUnlock()) {
   const row = profile.vault;
   if (!row || !row.password_wrap || profile.username !== username) return null;
@@ -225,11 +259,14 @@ export async function openLegacyJwk(profile) {
   const current = await unlockedVaultKey();
   const row = current?.profile.vault;
   if (!row || row.recipient_id !== profile.key.keyId) return null;
+  return readLegacyJwk(profile, current.key, row);
+}
+async function readLegacyJwk(profile, key, row) {
   const { readPrivateBytes } = await import("./keyring.js");
   const raw = await decrypt(
-    current.key,
+    key,
     row.recipient_wrap,
-    aad("recipient", current.vaultId, profile.tenant, profile.recipient, row.recipient_id),
+    aad("recipient", row.vault_id, profile.tenant, profile.recipient, row.recipient_id),
   );
   try {
     return await readPrivateBytes(raw, profile.key.publicKey, row.recipient_id);

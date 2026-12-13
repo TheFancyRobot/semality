@@ -23,6 +23,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run test:review-ui
       - run: npm run test:dashboard-ui
+      - run: npm run test:accounts-browser
       - name: Verify native PostgreSQL ingestion, worker recovery and REST retrieval
         shell: bash
         run: |

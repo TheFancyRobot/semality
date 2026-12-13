@@ -143,6 +143,21 @@ export async function unlockWithPassword(password) {
   const profile = await rawCall(target, { currentPassword: proof });
   return (await portable()).openPortableVault(username, exportKey, profile, pending);
 }
+export async function prepareVaultPasskey(recipient, username, {password, phrase}) {
+  const api = await portable();
+  let profile = await vaultProfile();
+  if (profile.username !== username || !profile.vault?.password_wrap)
+    throw Error("Unlock the current account vault before linking this passkey.");
+  if (phrase) {
+    const {wrapKey} = await (await recovery()).phraseProof(phrase, username);
+    return api.preparePasskeyVault(profile, wrapKey, "recovery", recipient);
+  }
+  const target = "/api/account/vault/unlock";
+  const {proof, exportKey} = await prove(rawCall, username, password, "step", {target});
+  profile = await rawCall(target, {currentPassword:proof});
+  const key = await api.exportWrappingKey(exportKey, username, profile.vault.vault_id);
+  return api.preparePasskeyVault(profile, key, "password", recipient);
+}
 // A later lock or failed profile read cannot roll back an account mutation that already committed.
 async function openCommittedVault(username, exportKey, pending) {
   try {

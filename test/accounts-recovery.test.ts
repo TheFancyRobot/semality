@@ -53,6 +53,8 @@ test("a phrase reset changes only the password and consumes only that factor", a
     await demo.call("GET", "/api/account/recovery", undefined, user.cookie)
   ).json();
   assert.deepEqual(status, {
+    passkeys: [],
+    reviewKeyId: null,
     phraseResetAvailable: true,
     passwordCodeAvailable: true,
     reviewKeyRecoverable: false,
@@ -322,6 +324,8 @@ test("managed review key registration binds both wraps to the kit version", asyn
     await demo.call("GET", "/api/account/recovery", undefined, user.cookie)
   ).json();
   assert.deepEqual(status, {
+    passkeys: [],
+    reviewKeyId: null,
     phraseResetAvailable: true,
     passwordCodeAvailable: true,
     reviewKeyRecoverable: false,

@@ -410,6 +410,9 @@ h3 {
 .btn.primary:hover {
   background: var(--action-hover);
 }
+.btn.secondary {
+  border-color: var(--control-border);
+}
 .hero .btn {
   background: var(--hero-tint);
   border-color: transparent;
