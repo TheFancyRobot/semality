@@ -22,9 +22,11 @@ self.onmessage = async ({ data }) => {
     if (!await ready) return;
     const result = globalThis.semalityHPKE(op, key, info, payload);
     if (!result) throw Error();
-    self.postMessage({ id, result });
-    if (result instanceof Uint8Array) result.fill(0);
-    else result.seed.fill(0);
+    if (result instanceof Uint8Array) self.postMessage({ id, result }, { transfer: [result.buffer] });
+    else {
+      self.postMessage({ id, result });
+      result.seed.fill(0);
+    }
   } catch {
     self.postMessage({ id, error: true });
   } finally {

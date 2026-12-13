@@ -45,7 +45,12 @@ func invoke(_ js.Value, args []js.Value) any {
 	key := bytesFromJS(args[1], 1216)
 	defer clear(key)
 	info := bytesFromJS(args[2], 2048)
-	data := bytesFromJS(args[3], 8<<20)
+	limit := 8 << 20
+	if op == "seal" {
+		// The suite prepends a 1120-byte encapsulation and a 16-byte AEAD tag.
+		limit -= 1136
+	}
+	data := bytesFromJS(args[3], limit)
 	defer clear(data)
 	if key == nil || info == nil || data == nil {
 		return nil

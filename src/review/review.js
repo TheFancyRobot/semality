@@ -2058,7 +2058,7 @@ export function mountReview(root) {
     const setup = !vaultProfile.key;
     const generated = setup && !ui.managed && !ui.sample;
     const passwordUnlock = ui.managed && vaultProfile.passwordUnlock;
-    const canSwitch = ui.managed && !passwordUnlock && !!vaultProfile.recoveryWrap;
+    const canSwitch = ui.managed && (!!vaultProfile.recoveryWrap || (passwordUnlock && !!vaultProfile.portable));
     $("login").hidden = true;
     $("vault").hidden = false;
     paintHeader();
@@ -2258,14 +2258,22 @@ export function mountReview(root) {
     $("vault-error").textContent = "";
     try {
       if (profile.key) {
-        const { key } = await device.restoreKey(profile, phrase, username);
+        let key;
+        if (profile.portable) {
+          const portable = await import("/review/portable-vault.js");
+          await portable.openVaultWithRecovery(profile, phrase, () => attempt === unlockAttempt);
+          key = await portable.openLegacyRecipient(profile);
+        }
+        if (!key && attempt === unlockAttempt) ({key} = await device.restoreKey(profile, phrase, username));
         if (attempt === unlockAttempt) await openVault(profile, key);
       } else {
         const enrolled = await device.enrollKey(profile, phrase, username, (body) => {
           if (attempt !== unlockAttempt) throw new Error("Review was closed");
           return api("/v1/review/key", MANAGED, undefined, body);
         });
-        if (attempt === unlockAttempt) await openVault(await api("/api/account/recovery/review-key",MANAGED), enrolled.key);
+        if (attempt !== unlockAttempt) return;
+        const saved = await api("/api/account/recovery/review-key",MANAGED);
+        if (attempt === unlockAttempt) await openVault(saved, enrolled.key);
       }
     } catch (err) {
       if (attempt !== unlockAttempt) return;
