@@ -312,6 +312,7 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   } finally {
     laterCards.resolve();
   }
+  await copies.locator("#summary:not([data-loading])").filter({hasText: /1 open request/}).waitFor();
   const limits = copies.locator("#progress");
   await limits.filter({hasText: "1 older review has limited detail"}).waitFor();
   assert.match(await limits.innerText(), /HTML processing limit for 1 message/);
