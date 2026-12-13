@@ -64,8 +64,8 @@ test(
     } finally {
       listing.resolve();
     }
-    await loading.waitFor({ state: "hidden" });
-    assert.equal(await review.locator("#rows").getAttribute("aria-busy"), "false");
+    await review.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
+    assert.equal(await loading.isVisible(), false);
     const row = review.locator("#rows").getByRole("button", {
       name: /Field guide cover approval/,
     });

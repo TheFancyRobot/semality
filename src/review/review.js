@@ -60,6 +60,7 @@ export function mountReview(root) {
   function currentItem(key = ui.selected) {
     return ui.items.get(key) ?? conversation?.extra.get(key);
   }
+  const readLabels = {read:"Read", unread:"Unread", unknown:"Read state unknown"};
   function quoteDisclosure() {
     const details = el("details", "quoted-history");
     details.append(el("summary", "", "Quoted text from earlier email"));
@@ -731,9 +732,7 @@ export function mountReview(root) {
     meta.append(
       el("span", "", accountName(item.ref.accountId)),
       received,
-      el("span", "read-state",
-        { read: "Read", unread: "Unread", unknown: "Read state unknown" }[item.ref.readState],
-      ),
+      el("span", "read-state", readLabels[item.ref.readState]),
     );
     const messageActions = el("div", "message-actions");
     if (item.original) {
@@ -924,9 +923,11 @@ export function mountReview(root) {
         return signedOut("Your review credential has expired or was revoked.");
       if ([403, 404].includes(err.status)) {
         ui.items.delete(item.key);
+        clearMessageContext();
         ui.notes.delete(item.key);
         ui.fullText = null;
         ui.selected = null;
+        paintReader();
         toast("The source is unavailable. Refreshing the queue.");
         await loadReview();
       } else {
@@ -947,13 +948,13 @@ export function mountReview(root) {
       $("workbench").classList.add("reading");
     }
     queueList.select(selectedThread());
-    $("reader").replaceChildren(
-      empty(
-        "Opening message",
-        "Checking current access to the source.",
-        "book-open",
-      ),
+    const opening = empty(
+      "Opening message",
+      "Checking current access to the source.",
+      "book-open",
     );
+    opening.classList.add("opening-message");
+    $("reader").replaceChildren(opening);
     await verified(item, () => {
       paintReader();
       if (reveal && (root === document ? matchMedia("(max-width:700px)").matches : root.host.clientWidth <= 700))
@@ -1065,9 +1066,9 @@ export function mountReview(root) {
   }
   // Hydrate saved assessments before displaying each page. Only the background
   // worker calls the models. A late reply can invalidate a result between polls.
-  async function loadThreadReviews(refs, token, ctrl, recheck = false) {
+  async function loadThreadReviews(refs, token, ctrl, recheck = false, signal = ctrl.signal) {
     if (!workspace) return;
-    const current = () => ctrl === ui.loading && !ctrl.signal.aborted && ui.token === token;
+    const current = () => ctrl === ui.loading && !signal.aborted && ui.token === token;
     const accounts = new Map();
     const changed = new Set();
     for (const ref of refs) {
@@ -1082,7 +1083,7 @@ export function mountReview(root) {
       for (let start=0; start<ids.length; start+=100) {
         const threadIds = ids.slice(start,start+100);
         const response = await fetch("/api/workspace/actions",{method:"POST",credentials:"same-origin",cache:"no-store",
-          redirect:"error",signal:ctrl.signal,headers:{"content-type":"application/json","x-semality-workspace":"1"},
+          redirect:"error",signal,headers:{"content-type":"application/json","x-semality-workspace":"1"},
           body:JSON.stringify({action:"thread.reviews",accountId,threadIds})});
         if (!response.ok) throw new RequestError(response.status);
         const rows = await response.json();
@@ -1107,11 +1108,11 @@ export function mountReview(root) {
               !ui.items.has(accountId+"/"+id) && !refs.some(r => r.accountId===accountId && r.messageId===id)));
             const older = [];
             if (missing.size) {
-              const page = await api("/v1/messages/list",token,ctrl.signal,{thread:{accountId,threadId:id},limit:100});
+              const page = await api("/v1/messages/list",token,signal,{thread:{accountId,threadId:id},limit:100});
               for (const messageId of missing) {
                 const sibling = page.messages.find(r => r.messageId===messageId);
                 if (!sibling) throw new RequestError(409);
-                older.push([sibling,await sourceFor(sibling,token,ctrl.signal)]);
+                older.push([sibling,await sourceFor(sibling,token,signal)]);
               }
             }
             if (!current()) return;
@@ -1185,6 +1186,21 @@ export function mountReview(root) {
     paintQueue();
     if (!keepRows) paintReader();
     let readerItem = currentItem();
+    if (keepRows && readerItem) {
+      const oldPanel = conversation?.panel;
+      const extra = !ui.items.has(readerItem.key);
+      const opening = $("reader").querySelector(".opening-message");
+      clearConversation();
+      if (extra || opening) {
+        if (extra) {
+          conversationPanel(readerItem);
+          conversation.extra.set(readerItem.key, readerItem);
+        }
+        void openItem(readerItem, false);
+      } else if (oldPanel?.isConnected) {
+        oldPanel.replaceWith(conversationPanel(readerItem));
+      }
+    }
     const found = new Set();
     const readable = new Set();
     const refreshReader = () => {
@@ -1212,10 +1228,22 @@ export function mountReview(root) {
       )) {
         clearMessageContext();
         void openItem(next,false);
+      } else if (next && readerItem?.key === next.key && next.ref.readState !== readerItem.ref.readState) {
+        const label = $("reader").querySelector(".read-state");
+        if (label) setText(label, readLabels[next.ref.readState]);
       }
       readerItem = next;
     };
     let store;
+    async function rememberRequest(item) {
+      if (!store || !activeRequest(item.kind) || storedFollowUps.has(item.key)) return;
+      try {
+        await store.save(item.ref, "", true);
+        if (current() && !storedFollowUps.has(item.key)) storedFollowUps.set(item.key, {ref:item.ref,status:""});
+      } catch {
+        if (current()) ui.problem = "This browser could not save follow-ups.";
+      }
+    }
     const read = async (ref, cards) => {
       try {
         const source = cards ? cards.get(keyOf(ref)) : await sourceFor(ref, token, ctrl.signal, true);
@@ -1226,13 +1254,7 @@ export function mountReview(root) {
           await saveCard(ref, null, card).catch(() => {});
           if (!current()) return;
         }
-        const item = accept(ref, source);
-        if (activeRequest(item.kind) && !storedFollowUps.has(item.key) && store) {
-          try {
-            await store.save(ref, "", true);
-            if (current() && !storedFollowUps.has(item.key)) storedFollowUps.set(item.key, {ref,status:""});
-          } catch { if (current()) ui.problem = "This browser could not save follow-ups."; }
-        }
+        await rememberRequest(accept(ref, source));
       } catch (err) {
         if (!current() || err.name === "AbortError") return;
         if (err.status === 401) throw err;
@@ -1275,27 +1297,35 @@ export function mountReview(root) {
         paintProgress(batch.length);
       }
     };
-    let stopWarmRestore = false;
+    const warmController = new AbortController();
+    const warmSignal = AbortSignal.any([ctrl.signal, warmController.signal]);
     async function restorePage(refs, warm = false) {
       const cached = await Promise.all(refs.map(ref => {
         const item = ui.items.get(keyOf(ref));
         if (ref.cacheKey && item?.ref.cacheKey === ref.cacheKey) return {item};
         return cachedCard(ref, unlockedVault, keyring?.openReview).then(source => ({source}), () => ({}));
       }));
-      if (!current() || (warm && stopWarmRestore)) return [];
-      if (cached.some(hit => hit.item || hit.source)) await loadThreadReviews(refs,token,ctrl);
-      if (!current() || (warm && stopWarmRestore)) return [];
+      if (!current() || (warm && warmSignal.aborted)) return [];
+      if (cached.some(hit => hit.item || hit.source))
+        await loadThreadReviews(refs,token,ctrl,false,warm ? warmSignal : ctrl.signal);
+      if (!current() || (warm && warmSignal.aborted)) return [];
       const missing = [];
+      const bookmarks = [];
       let restored = 0, removed = false;
       refs.forEach((ref,i) => {
         const {item,source} = cached[i], key = keyOf(ref);
+        if (warm && found.has(key)) return;
         if (ref.cacheKey) readable.add(key);
         if (item) {
           const note = ui.notes.get(key);
-          if (note) note.status = storedFollowUps.get(key)?.status || "";
           const live = ui.items.get(key);
           if (live) {
             const effective = live.base && !ref.hasThreadSiblings ? applyThreadRequests(live.base) : live;
+            if (note) {
+              note.status = storedFollowUps.get(key)?.status || "";
+              note.carry = activeRequest(effective.kind) && !note.status;
+              note.ref = ref;
+            }
             if (effective !== live || live.ref.readState !== ref.readState || live.ref.hasThreadSiblings !== ref.hasThreadSiblings)
               ui.items.set(key,{...effective,ref});
           }
@@ -1305,10 +1335,13 @@ export function mountReview(root) {
           missing.push(ref);
           return;
         }
+        const restoredItem = ui.items.get(key);
+        if (restoredItem) bookmarks.push(rememberRequest(restoredItem));
         restored++;
       });
       if (removed) { paintQueue(); refreshReader(); }
       if (restored) paintProgress(warm ? 0 : restored);
+      await Promise.all(bookmarks);
       return missing;
     }
     // Recheck queued results while this view is open. Keep the user's selection
@@ -1379,12 +1412,13 @@ export function mountReview(root) {
         ui.problem = "Local follow-up storage is unavailable in this browser.";
       }
     };
-    const list = body => api("/v1/messages/list", token, ctrl.signal, body);
-    const listBookmarks = refs => list({
+    const list = (body, signal = ctrl.signal) => api("/v1/messages/list", token, signal, body);
+    const listBookmarks = (refs, signal) => list({
       accountIds:[refs[0].accountId], messageIds:refs.map(ref => ref.messageId), limit:100, queueCache:true,
-    });
+    }, signal);
+    const bookmarksReady = readFollowUps();
     async function restorePreviousQueue() {
-      await readFollowUps();
+      await bookmarksReady;
       if (!current() || ui.items.size) return;
       // Restore known requests independently of chronological pagination. A new
       // message or a slow first page must not hold up yesterday's open queue.
@@ -1395,38 +1429,27 @@ export function mountReview(root) {
         .slice(0,ui.rowLimit);
       for (const refs of Map.groupBy(saved,ref => ref.accountId).values()) {
         for (let offset=0; offset<refs.length; offset+=100) {
-          if (!current() || stopWarmRestore) return;
+          if (warmSignal.aborted || !current()) return;
           let page;
-          try { page = await listBookmarks(refs.slice(offset,offset+100)); }
+          try { page = await listBookmarks(refs.slice(offset,offset+100), warmSignal); }
           catch (err) {
             if (err.status === 401) throw err;
             break; // The main listing still checks availability and coverage.
           }
-          if (!current()) return;
+          if (warmSignal.aborted || !current()) return;
           await restorePage(page.messages,true);
         }
       }
-      if (current() && !stopWarmRestore && ui.items.size) { paintQueue(); refreshReader(); }
+      if (current() && !warmSignal.aborted && ui.items.size) { paintQueue(); refreshReader(); }
     }
+    const opening = restorePreviousQueue().catch(err => {
+      if (current() && err.status === 401) signedOut("Your review credential is invalid or has been revoked.");
+    });
     try {
       const args = { receivedRange: ui.range, limit: 100, queueCache:true };
-      const opening = restorePreviousQueue().catch(err => {
-        if (err.status === 401) throw err;
-      });
-      async function firstPage(body) {
-        try {
-          const [page] = await Promise.all([list(body),opening]);
-          return page;
-        } catch (err) {
-          // A transient listing failure can still leave independently authorized
-          // bookmarks available. An access denial must stop the warm restore.
-          if (![401,403,404].includes(err.status)) await opening;
-          throw err;
-        }
-      }
       let page;
       if (ui.scope) {
-        const catalog = await firstPage({ ...args, limit: 1 });
+        const catalog = await list({ ...args, limit: 1 });
         if (!current()) return;
         ui.accounts = catalog.coverage;
         updateScope();
@@ -1442,7 +1465,8 @@ export function mountReview(root) {
       const pages = [];
       const cursors = new Set();
       do {
-        page = page ? await list({ ...args,cursor:page.nextCursor }) : await firstPage(args);
+        page = await list(page ? { ...args,cursor:page.nextCursor } : args);
+        await bookmarksReady;
         if (!current()) return;
         if (!ui.scope) {
           ui.accounts = page.coverage;
@@ -1463,9 +1487,17 @@ export function mountReview(root) {
           throw new RequestError(409);
         cursors.add(page.nextCursor);
       } while (page.nextCursor);
+      warmController.abort();
+      await opening;
+      if (!current()) return;
       const carry = [];
       for (const [key, saved] of storedFollowUps) {
-        if (!saved.status && !ui.notes.has(key)) ui.notes.set(key, {ref:saved.ref, carry:true});
+        if (found.has(key)) continue;
+        const note = ui.notes.get(key);
+        if (note) {
+          note.status = saved.status;
+          note.carry = !saved.status && (ui.items.has(key) ? activeRequest(ui.items.get(key).kind) : true);
+        } else if (!saved.status) ui.notes.set(key, {ref:saved.ref, carry:true});
       }
       for (const [key, note] of ui.notes) {
         if (!ui.accounts.some((a) => a.accountId === note.ref.accountId)) {
@@ -1488,6 +1520,10 @@ export function mountReview(root) {
       }
       if (removed) { paintQueue(); refreshReader(); }
       removed = false;
+      for (const refs of pages) {
+        if (!current()) return;
+        await readBatch(refs);
+      }
       // Bookmarks can outlive the seven-day window. Verify them in batches
       // under the same current read grant before restoring their saved cards.
       for (const refs of Map.groupBy(carry, ref => ref.accountId).values()) {
@@ -1495,7 +1531,7 @@ export function mountReview(root) {
           const bookmarks = refs.slice(offset,offset+100);
           const result = await listBookmarks(bookmarks);
           if (!current()) return;
-          pages.push(await restorePage(result.messages));
+          await readBatch(await restorePage(result.messages));
           if (!current()) return;
           const allowed = new Set(result.messages.map(keyOf));
           for (const ref of bookmarks) {
@@ -1510,12 +1546,9 @@ export function mountReview(root) {
       }
       if (!current()) return;
       if (removed) { paintQueue(); refreshReader(); }
-      for (const refs of pages) {
-        if (!current()) return;
-        await readBatch(refs);
-      }
     } catch (err) {
-      stopWarmRestore = true;
+      if ([401,403,404,409].includes(err.status)) warmController.abort();
+      else await opening;
       if (!current() || err.name === "AbortError") return;
       if (err.status === 401) {
         signedOut("Your review credential is invalid or has been revoked.");
@@ -1529,9 +1562,11 @@ export function mountReview(root) {
         for (const key of ui.items.keys()) if (!readable.has(key)) ui.items.delete(key);
       }
       if (err.status === 404 || err.status === 403) {
+        clearMessageContext();
         ui.items.clear();
         ui.selected = null;
         ui.fullText = null;
+        paintReader();
       }
       ui.problem =
         err.status === 409
@@ -1928,13 +1963,14 @@ export function mountReview(root) {
       more.hidden = true;
       try {
         const page = await api("/v1/messages/list", token, controller.signal, {
-          thread: {accountId:item.ref.accountId, threadId:item.ref.threadId}, limit:8, ...(cursor && {cursor}),
+          thread: {accountId:item.ref.accountId, threadId:item.ref.threadId}, limit:8, queueCache:true, ...(cursor && {cursor}),
         });
         if (!current()) return;
         for (const ref of page.messages) {
           const id = keyOf(ref);
           if (members.has(id)) continue;
-          let subject = ui.items.get(id)?.subject;
+          const known = ui.items.get(id);
+          let subject = ref.cacheKey && known?.ref.cacheKey === ref.cacheKey ? known.subject : null;
           if (!subject) {
             try { subject = (await sourceFor(ref,token,controller.signal)).subject || "(No subject)"; }
             catch (error) {
@@ -1982,6 +2018,12 @@ export function mountReview(root) {
           entries.replaceChildren();
           members.clear();
           extra.clear();
+          if (ui.selected && !currentItem()) {
+            ui.selected = null;
+            ui.fullText = null;
+            paintReader();
+            chooseDefault();
+          }
           cursor = null;
         }
         status.textContent = "Conversation history could not be loaded.";
