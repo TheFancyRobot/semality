@@ -46,6 +46,8 @@ The owner dashboard regressions cover session and grant revocation, gateway role
 
 ## Local backup and crash recovery
 
+The 13 December 2026 drill restored the current schema with the API, writer and dashboard roles present. All three were unable to log in. The dashboard inherited the writer role. The fixture deletion replay and crash-restart checks passed.
+
 On 30 November 2026, `npm run test:mailbox-recovery` passed with PostgreSQL 16 and pgvector. The drill backed up two synthetic mailboxes before a Gmail message deletion and an Outlook.com disconnect. It verified and decrypted the archive in memory, then restored it into a separate database with networking disabled and both application roles set to `NOLOGIN`. A wrong backup key and a modified archive both failed authentication. The restored message decrypted with its original content key and retained its keyword index and embedding.
 
 The drill replayed the two confirmed changes from records supplied by the fixture. It checked what the owner could read under the restricted API role after each change. It then killed PostgreSQL with one transaction committed and another still open. After restart, only the committed transaction survived. The removed mail, its derived records, and the disconnected account's credentials and grants stayed absent.
