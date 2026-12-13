@@ -619,6 +619,7 @@ export const applyPasswordReset = (
   method: "phrase" | "code",
   next: string,
   expectVersion: number,
+  verifiedDigest: Buffer,
 ) =>
   Effect.gen(function* () {
     const db = yield* SqlClient.SqlClient;
@@ -632,7 +633,8 @@ export const applyPasswordReset = (
           phrase: boolean;
           code: boolean;
         }>`SELECT version::text,(phrase_digest IS NOT NULL) AS phrase,(reset_code_digest IS NOT NULL) AS code
-        FROM user_recovery WHERE user_id=${userId} FOR UPDATE`;
+        FROM user_recovery WHERE user_id=${userId}
+          AND ${method === "phrase" ? db`phrase_digest` : db`reset_code_digest`}=${verifiedDigest} FOR UPDATE`;
         if (!kit || Number(kit.version) !== expectVersion)
           return yield* failure(401, "invalid_recovery");
         // Consuming the last remaining factor would leave the account with no

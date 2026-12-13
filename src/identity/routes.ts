@@ -2,7 +2,7 @@ import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { failure } from "../errors.ts";
+import { failure, GatewayError } from "../errors.ts";
 import { readBody } from "../http.ts";
 import { reviewPrincipal } from "../review-grant.ts";
 import { identifier, label } from "../workspace/store.ts";
@@ -309,6 +309,7 @@ export function createIdentityRoutes(
     const proposed = initial ? vaultInput(body.vault) : null;
     const digest = parseSessionCookie(req, config)!;
     const frame = body.recipientWrap;
+    if (!initial && frame === undefined) throw failure(400, "invalid_vault");
     if (frame !== undefined && (typeof frame !== "string" || !/^[A-Za-z0-9_-]{500,16000}$/.test(frame)))
       throw failure(400, "invalid_vault");
     const fresh = await run(
@@ -362,7 +363,10 @@ export function createIdentityRoutes(
     const proved = body.loginProof !== undefined;
     const password = proved ? "" : identity.normalizePassword(body.password);
     const matches = proved
-      ? (await exchange.finish(username, body.loginProof, "login", "")) === stored
+      ? (await exchange.finish(username, body.loginProof, "login", "").catch(error => {
+          if (error instanceof GatewayError && error.code === "invalid_credentials") return null;
+          throw error;
+        })) === stored
       : (await verifyPassword(password, isOpaqueCredential(stored) ? config.dummyHash : stored).catch(
           () => false,
         )) && !isOpaqueCredential(stored);

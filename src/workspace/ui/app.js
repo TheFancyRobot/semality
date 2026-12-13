@@ -899,7 +899,7 @@ function security() {
     : r.reviewKeyRecoverable
       ? ["Recoverable", ""]
       : ["Locked", "warn"];
-  const keyCopy = r.opaqueEnrolled && !r.needsRecipientTransfer ? "Your account password opens reviews on your devices. Keep a recovery phrase as a backup if you lose your password." : !r.hasReviewKey
+  const keyCopy = r.needsVaultRecovery ? "Use your backup recovery phrase to restore password access to saved reviews." : r.opaqueEnrolled && !r.needsRecipientTransfer ? "Your account password opens reviews on your devices. Keep a recovery phrase as a backup if you lose your password." : !r.hasReviewKey
     ? "Open Action Items with your recovery phrase to set up your saved-review key."
     : r.reviewKeyRecoverable
       ? "Use your recovery phrase to unlock saved reviews in a new browser. This browser can remember your key."
