@@ -1,7 +1,7 @@
 import { accountVault, isOpaqueCredential, type opaqueExchange, vaultFrame } from "./opaque.ts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import { beginHybrid, finishHybrid, hybridProfile } from "./hybrid-review.ts";
+import { hybridEnrollmentEnabled, beginHybrid, finishHybrid, hybridProfile } from "./hybrid-review.ts";
 import { failure } from "../errors.ts";
 import { readBody } from "../http.ts";
 import { verifiedKeyId, verifiedRecoveryWrap } from "../review-keys.ts";
@@ -168,7 +168,7 @@ export function createRecoveryRoutes(deps: {
       kitVersion: status?.version ?? "1",
       wrapVersion: review.wrapVersion,
       hasReviewKey: review.hasKey,
-      ...(vault?.password_wrap && vault.recipient_id && { hybridAvailable: true }),
+      ...(vault?.password_wrap && vault.recipient_id && hybridEnrollmentEnabled() && { hybridAvailable: true }),
     });
   }
   // The account's own ciphertext for recovery: independent of a temporary review
