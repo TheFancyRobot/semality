@@ -143,6 +143,12 @@ export async function unlockWithPassword(password) {
   const profile = await rawCall(target, { currentPassword: proof });
   return (await portable()).openPortableVault(username, exportKey, profile, pending);
 }
+// A later lock or failed profile read cannot roll back an account mutation that already committed.
+async function openCommittedVault(username, exportKey, pending) {
+  try {
+    return !!await (await portable()).openPortableVault(username, exportKey, await vaultProfile(), pending);
+  } catch { return false; }
+}
 export async function accountSignup({ username, password, ...payload }, phrase) {
   const pending = beginVaultUnlock();
   const reg = await register(rawCall, username, password, "/api/account/signup");
@@ -155,11 +161,7 @@ export async function accountSignup({ username, password, ...payload }, phrase) 
     registrationProof: reg.proof,
     vault,
   });
-  try {
-    await api.openPortableVault(username, reg.exportKey, await vaultProfile(), pending);
-  } catch {
-    // The account and session already exist. Action Items can retry the local unlock.
-  }
+  await openCommittedVault(username, reg.exportKey, pending);
   return signed;
 }
 export async function accountPasswordReset({ username, method, proof, newPassword: input }, phrase) {
@@ -270,7 +272,7 @@ export async function adoptVault(currentPassword, nextPassword, phrase, oldPassp
     phraseDigest: digest,
     registrationProof: registration.proof,
   });
-  await api.openPortableVault(username, registration.exportKey, await vaultProfile(), pending);
+  return openCommittedVault(username, registration.exportKey, pending);
 }
 export async function transferHistoricRecipient(currentPassword, phrase, oldPassphrase) {
   const pending = beginVaultUnlock();
@@ -316,7 +318,7 @@ export async function restoreVault(currentPassword, phrase) {
     vaultId: row.vault_id,
     revision: row.revision,
   });
-  await api.openPortableVault(username, current.exportKey, await vaultProfile(), pending);
+  return openCommittedVault(username, current.exportKey, pending);
 }
 export async function recoveryVaultFields(currentPassword, nextRecoveryKey) {
   const profile = await vaultProfile();
