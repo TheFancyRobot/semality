@@ -1015,6 +1015,47 @@ test("the indexed Tasks editor previews a weekly report and opens it after brows
   await page.getByRole("heading", { name: "Weekly report", exact: true }).waitFor();
   await page.getByText("Cedar Water · $48.27", { exact: true }).waitFor();
   await page.getByText("The mailbox import starts after the requested lookback", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  const other = await browser.newPage();
+  await other.goto(demo.origin + "/dashboard/security");
+  const forget = () => other.evaluate(async () =>
+    (await import(String("/review/portable-vault.js"))).forgetPortableVault());
+  await forget();
+  const path = "**/api/account/vault/unlock";
+  const release = Promise.withResolvers<void>();
+  await page.route(path, async route => {
+    const response = await route.fetch();
+    await release.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const pending = page.evaluate(async password => {
+    const sdk = await import(String("/dashboard/account.js"));
+    try { await sdk.unlockWithPassword(password); return "opened"; }
+    catch (error) { return (error as Error).name; }
+  }, PASSWORD);
+  try {
+    await page.waitForRequest(path);
+    await forget();
+  } finally { release.resolve(); }
+  assert.equal(await pending, "AbortError");
+  await page.reload();
+  assert.equal(await page.evaluate(async () =>
+    !!await (await import(String("/review/portable-vault.js"))).unlockedVaultKey()), false);
+  await page.getByRole("button", { name: "Open report", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Account password").fill(PASSWORD);
+  await dialog.getByRole("button", { name: "Unlock", exact: true }).click();
+  await page.getByText("Cedar Water · $48.27", { exact: true }).waitFor();
+  await forget();
+  await other.reload();
+  await other.getByRole("button", { name: "Rotate recovery phrase", exact: true }).click();
+  const rotation = other.getByRole("dialog");
+  assert.equal(await rotation.getByLabel("Current recovery phrase").count(), 0);
+  assert.equal(await rotation.getByLabel("Existing review passphrase").count(), 0);
+  await rotation.getByLabel("Sign-in password").fill(PASSWORD);
+  await rotation.getByLabel("I saved this new phrase separately.").check();
+  await rotation.getByRole("button", { name: "Replace phrase" }).click();
+  await other.getByText("Recovery phrase replaced. Keep the new phrase offline.").waitFor();
 });
 
 test(
