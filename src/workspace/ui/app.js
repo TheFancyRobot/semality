@@ -16,6 +16,7 @@ import {
   accountCall,
   accountBilling,
   accountLogin,
+  unlockWithPassword,
   accountLogout,
   accountOrganizations,
   accountPasswordChange,
@@ -746,7 +747,7 @@ function paintOpenedReport(run, report) {
 async function openReport(run) {
   const workspace = state.workspace;
   const user = session.user.id;
-  const profile = await accountReviewKey();
+  let profile = await accountReviewKey();
   if (!profile.key) throw Error("Set up your review key before opening a saved report.");
   const show = async (key) => {
     const sealed = await act("report.open", { id: run.id, taskId: run.task_id });
@@ -762,16 +763,41 @@ async function openReport(run) {
       hybrid?.clear();
     }
   };
-  const saved = ((await (await import("/review/portable-vault.js")).openLegacyRecipient(profile)) ?? await rememberedKey(profile));
+  const saved = ((await (await import("/review/portable-vault.js")).openLegacyRecipient(profile)) ?? (profile.passwordUnlock ? null : await rememberedKey(profile)));
   if (saved) return show(saved);
-  if (supportsPasskeys() && profile.unlockPasskeys?.length) {
-    const save = await beginKeySave(() => state?.workspace === workspace && session?.user?.id === user);
-    let key;
-    try { key = await unlockWithPasskey(profile); } catch { /* Offer the backup below. */ }
-    if (key) {
-      if (!profile.portable) await save(profile, key);
-      return show(key);
-    }
+  const canUsePasskey = supportsPasskeys() && profile.unlockPasskeys?.length;
+  const openWithPasskey = async () => {
+    const current = () => state?.workspace === workspace && session?.user?.id === user;
+    const save = await beginKeySave(current);
+    const key = await unlockWithPasskey(profile, current);
+    if (!current()) return;
+    if (!profile.portable) await save(profile, key);
+    await show(key);
+  };
+  if (profile.passwordUnlock) {
+    modalForm("Unlock saved report",
+      '<label>Account password<input name="password" required type="password" autocomplete="current-password"></label>' +
+      (canUsePasskey ? '<button class="btn" type="button" id="report-passkey">Unlock with a passkey</button>' : ''),
+      async (form) => {
+        await unlockWithPassword(form.get("password"));
+        profile = await accountReviewKey();
+        const key = await (await import("/review/portable-vault.js")).openLegacyRecipient(profile);
+        if (!key) throw Error("The review key changed. Reopen this report.");
+        await show(key);
+        return "";
+      }, "Unlock");
+    $("report-passkey")?.addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try { await openWithPasskey(); }
+      catch { $("dialog-error").textContent = "Could not unlock with this passkey. Try again or enter your password."; }
+      finally { button.disabled = false; }
+    });
+    return;
+  }
+  if (canUsePasskey) {
+    try { await openWithPasskey(); return; }
+    catch { /* The legacy recipient can also open with its backup. */ }
   }
   modalForm("Unlock saved report",
     `<label>${profile.recoveryWrap ? "Recovery phrase" : "Review passphrase"}<input name="secret" required type="password" autocomplete="off"></label>`,
@@ -1034,7 +1060,7 @@ function security() {
     : r.reviewKeyRecoverable
       ? ["Recoverable", ""]
       : ["Locked", "warn"];
-  const keyCopy = r.opaqueEnrolled && !r.needsRecipientTransfer ? "Your account password opens reviews on your devices. Keep a recovery phrase as a backup if you lose your password." : !r.hasReviewKey
+  const keyCopy = r.needsVaultRecovery ? "Use your backup recovery phrase to restore password access to saved reviews." : r.opaqueEnrolled && !r.needsRecipientTransfer ? "Your account password opens reviews on your devices. Keep a recovery phrase as a backup if you lose your password." : !r.hasReviewKey
     ? "Open Action Items with your recovery phrase to set up your saved-review key."
     : r.reviewKeyRecoverable
       ? "Use your recovery phrase to unlock saved reviews in a new browser. This browser can remember your key."
@@ -2038,7 +2064,7 @@ async function rotatePhrase() {
     next = await module.phraseProof(phrase, username);
   const key = r.hasReviewKey ? await accountReviewKey() : null;
   const portable = r.opaqueEnrolled && key ? await import("/review/portable-vault.js") : null;
-  const vaultJwk = portable && await portable.openLegacyJwk(key);
+  const passwordUnlock = !!key?.passwordUnlock;
   if (r.hasReviewKey && !key?.key) throw Error("The saved key changed. Reload Security and try again.");
   releaseKit();
   kit = { phrase, phraseDigest: next.digest, wrapKey: next.wrapKey };
@@ -2046,7 +2072,7 @@ async function rotatePhrase() {
     "Rotate recovery phrase",
     `<p class="dialog-help">${r.phraseResetAvailable ? "The current phrase stops working for password reset and for reopening your saved reviews." : "The current phrase was already used to reset your password. It still reopens your saved reviews until you replace it."} Save the new phrase before continuing.</p>` +
       kitHtml(username) +
-      (vaultJwk ? "" : key?.recoveryWrap
+      (passwordUnlock ? "" : key?.recoveryWrap
         ? `<label>Current recovery phrase${phraseField("oldPhrase")}</label>`
         : key ? `<label>Existing review passphrase<input type="password" name="oldPassphrase" autocomplete="off" required></label>` : "") +
       savedCheck("I saved this new phrase separately."),
@@ -2059,7 +2085,11 @@ async function rotatePhrase() {
       if (key) {
         let jwk;
         try {
-          if (vaultJwk) jwk = vaultJwk;
+          if (passwordUnlock) {
+            await unlockWithPassword(f.get("current"));
+            jwk = await portable.openLegacyJwk(key);
+            if (!jwk) throw Error("The saved key changed. Reload Security and try again.");
+          }
           else if (key.recoveryWrap) {
             const old = await module.phraseProof(f.get("oldPhrase"), username);
             jwk = await module.unwrapPrivateKey(key.recoveryWrap, old.wrapKey, {
@@ -2069,7 +2099,8 @@ async function rotatePhrase() {
             const keyring = await keyringModule();
             ({ jwk } = await keyring.unlockKey(key, f.get("oldPassphrase")));
           }
-        } catch {
+        } catch (error) {
+          if (passwordUnlock) throw error;
           throw Error(key.recoveryWrap
             ? "The current recovery phrase could not open the saved key."
             : "The existing review passphrase could not open the saved key.");

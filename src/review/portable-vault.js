@@ -8,10 +8,16 @@ const b64 = (bytes) =>
 const unb64 = (text) =>
   Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
 const aad = (...parts) => utf8.encode(JSON.stringify(["semality/portable-vault/v1", ...parts]));
-let active = null;
+// Keep a memory-only session when the browser disables IndexedDB.
+let memorySession = null;
+let epoch = 0;
+function invalidate() {
+  epoch++;
+  memorySession = null;
+}
 const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("semality-vault-lock") : null;
 channel?.addEventListener("message", event => {
-  if (event.data === "lock") active = null;
+  if (event.data === "lock") invalidate();
 });
 async function encrypt(key, bytes, context) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -94,19 +100,19 @@ async function slot(op, lease, key, guard) {
   });
   try {
     return await new Promise((resolve, reject) => {
-      const reading = op === "get" || op === "generation";
-      const tx = db.transaction("session", reading ? "readonly" : "readwrite");
+      const read = op === "get" || op === "generation";
+      const tx = db.transaction("session", read ? "readonly" : "readwrite");
       const store = tx.objectStore("session");
-      const request = store.get(op === "generation" || guard ? "generation" : "current");
-      let result = null;
+      const request = store.get(op === "get" ? "current" : "generation");
+      let result;
       request.onsuccess = () => {
         if (op === "generation") result = request.result;
         else if (op === "get") result = request.result?.lease === lease ? request.result.key : null;
         else if (op === "forget") {
           store.put(crypto.randomUUID(), "generation");
           store.delete("current");
-        } else if (!guard || (guard.current() && request.result === guard.generation)) {
-          store.put({lease, key}, "current");
+        } else if (guard.current() && guard.generation === request.result) {
+          store.put({ lease, key }, "current");
           result = true;
         }
       };
@@ -117,16 +123,24 @@ async function slot(op, lease, key, guard) {
     db.close();
   }
 }
-// Capture the lock before opening the authenticator. A lock in any tab and
-// the conditional key write are serialized in the same IndexedDB store.
-export async function beginPasskeyVaultUnlock(current = () => true) {
-  const generation = await slot("generation");
+const unavailable = Symbol("IndexedDB unavailable");
+export async function beginVaultUnlock(current = () => true) {
+  const started = epoch;
+  const guard = {
+    generation: await slot("generation").catch(() => unavailable),
+    current: () => started === epoch && current(),
+  };
   return async (key, lease) => {
-    if (!await slot("put", lease, key, {generation, current}))
-      throw new DOMException("Review unlock cancelled.", "AbortError");
+    if (guard.current()) {
+      if (guard.generation === unavailable) {
+        memorySession = { key, lease };
+        return;
+      }
+      if (await slot("put", lease, key, guard) && guard.current()) return;
+    }
+    throw new DOMException("Review unlock cancelled.", "AbortError");
   };
 }
-
 export async function preparePasskeyVault(profile, wrappingKey, method, recipient) {
   const {username, vault} = profile;
   const box = method === "password" ? vault.password_wrap : vault.recovery_wrap;
@@ -161,30 +175,30 @@ export async function openPasskeyVault(box, prf, id, state, recipient, save) {
   } finally { raw.fill(0); }
 }
 
-export async function openPortableVault(username, exportKey, profile) {
+export async function openPortableVault(username, exportKey, profile, pending = beginVaultUnlock()) {
   const row = profile.vault;
   if (!row || !row.password_wrap || profile.username !== username) return null;
   const kek = await exportWrappingKey(exportKey, username, row.vault_id);
   const raw = await decrypt(kek, row.password_wrap, aad(username, row.vault_id, "password"));
   try {
     const key = await importVault(raw);
-    active = { key, username, lease: profile.lease, vaultId: row.vault_id, revision: row.revision };
-    await slot("put", profile.lease, key).catch(() => {});
-    return active;
+    await (await pending)(key, profile.lease);
+    return { key, username, lease: profile.lease, vaultId: row.vault_id, revision: row.revision };
   } finally {
     raw.fill(0);
   }
 }
 export async function unlockedVaultKey(username) {
+  const started = epoch;
   const response = await fetch("/api/account/vault", {
     credentials: "same-origin",
     redirect: "error",
+    signal: AbortSignal.timeout(30_000),
     cache: "no-store",
   });
   if (!response.ok) {
     if (response.status === 401) {
-      active = null;
-      await slot("forget", "").catch(() => {});
+      await forgetPortableVault();
     }
     return null;
   }
@@ -195,13 +209,12 @@ export async function unlockedVaultKey(username) {
   }
   if (username && profile.username !== username) return null;
   const { vault, lease } = profile;
-  const key = active?.lease === lease ? active.key : await slot("get", lease).catch(() => null);
-  if (!key) return null;
-  active = { key, lease, username: profile.username, vaultId: vault.vault_id, revision: vault.revision };
-  return { ...active, profile };
+  const key = await slot("get", lease).catch(() => memorySession?.lease === lease ? memorySession.key : null);
+  if (!key || started !== epoch) return null;
+  return { key, lease, username: profile.username, vaultId: vault.vault_id, revision: vault.revision, profile };
 }
 export async function forgetPortableVault() {
-  active = null;
+  invalidate();
   await slot("forget", "").catch(() => {});
   channel?.postMessage("lock");
 }

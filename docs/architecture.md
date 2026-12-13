@@ -167,3 +167,11 @@ The account dashboard prefers discoverable WebAuthn credentials with user verifi
 A browser with WebAuthn PRF support can use a credential-specific secret to encrypt a copy of the portable vault secret or a pre-migration review private key. This requires opening the original review key locally and confirming that the new encrypted copy opens. Only ciphertext and public credential metadata reach Semality. Recovery-phrase encryption remains independent. A new browser with access to the same PRF-capable credential can use that passkey to sign in and open the same saved reviews. A credential without PRF supports sign-in. The account password opens a portable vault, while a pre-migration account can use its recovery phrase.
 
 For the phone preview, one private Tailscale Serve hostname terminates trusted HTTPS and forwards requests to a loopback account dashboard. That hostname is the relying party ID and must stay stable for enrolled credentials.
+
+A workspace mapping, vault enrollment and recipient registration each enforce the hybrid requirement regardless of creation order. Thread archive preparation and confirmation hold the active collection grant and mailbox connection while verifying the source fingerprint. An enrolled reader opens the portable vault before displaying hybrid content.
+
+Password unlock captures the browser lock generation before starting the account exchange. Lock advances that generation in the transaction that clears the saved session key. Saved reports and recovery-phrase rotation use the account password to open an enrolled vault, including when the owner skipped the optional backup.
+
+Password reset revalidates its selected recovery factor inside the locked transaction. OPAQUE credential rejections enter the failed-login audit. Vault transfer requires a real recipient change. Account creation and sign-out complete independently of local key storage, and only the active reader may resume enrollment or update its unlock screen.
+
+Portable vault profile reads and password worker calls have a 30-second deadline. A failed or unresponsive worker is terminated so a fresh password attempt can succeed.

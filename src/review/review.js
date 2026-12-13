@@ -1999,7 +1999,9 @@ export function mountReview(root) {
     if (event.data?.type === "lock-reviews" && ui.managed) {
       await (await import("/review/portable-vault.js")).forgetPortableVault();
       lock();
-      void boot();
+      const attempt = unlockAttempt;
+      await booting;
+      if (attempt === unlockAttempt) void boot();
       return;
     }
     if (event.data?.type === "sign-out" && ui.managed) {
@@ -2061,7 +2063,7 @@ export function mountReview(root) {
     const setup = !vaultProfile.key;
     const generated = setup && !ui.managed && !ui.sample;
     const passwordUnlock = ui.managed && vaultProfile.passwordUnlock;
-    const canSwitch = ui.managed && !!vaultProfile.recoveryWrap;
+    const canSwitch = ui.managed && !passwordUnlock && !!vaultProfile.recoveryWrap;
     $("login").hidden = true;
     $("vault").hidden = false;
     paintHeader();
@@ -2114,6 +2116,11 @@ export function mountReview(root) {
       hybrid = await managedHybrid(profile, key, (path, body) => startupRequest(path, MANAGED, body));
     }
     if (attempt !== unlockAttempt) { hybrid?.clear(); return; }
+    if (profile.hybrid && !hybrid) {
+      vaultProfile = profile;
+      showUnlock();
+      return;
+    }
     unlockedVault?.hybrid?.clear();
     vaultProfile = profile;
     unlockedVault = {
@@ -2143,7 +2150,7 @@ export function mountReview(root) {
         passkeys = await import("/review/passkeys.js");
       }
       const portable = ui.managed && profile.key ? await import("/review/portable-vault.js") : null;
-      const remembered = portable ? (await portable.openLegacyRecipient(profile) ?? await device.rememberedKey(profile)) : null;
+      const remembered = portable ? (await portable.openLegacyRecipient(profile) ?? (profile.passwordUnlock ? null : await device.rememberedKey(profile))) : null;
       if (attempt !== unlockAttempt) return;
       // Keep asynchronous recipient setup inside this try so a failed worker
       // or enrollment request reaches the retry screen.
@@ -2154,8 +2161,10 @@ export function mountReview(root) {
         if (vault) {
           let enrolled;
           try {
-            enrolled = await device.enrollKey(profile, null, account.username, body =>
-              startupRequest("/v1/review/key", MANAGED, body));
+            enrolled = await device.enrollKey(profile, null, account.username, body => {
+              if (attempt !== unlockAttempt) throw new DOMException("Review setup cancelled.", "AbortError");
+              return startupRequest("/v1/review/key", MANAGED, body);
+            });
           } catch (error) {
             if (error.status === 409 && attempt === unlockAttempt) {
               const winner = await startupRequest("/api/account/recovery/review-key", token);

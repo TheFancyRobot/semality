@@ -94,7 +94,7 @@ export async function enablePasskeyUnlock(id, profile, jwk, portable) {
   return { browserKey: key, linked: true };
 }
 export async function unlockWithPasskey(profile, current) {
-  const saveVault = profile.portable && await (await import("./portable-vault.js")).beginPasskeyVaultUnlock(current);
+  const saveVault = profile.portable && await (await import("./portable-vault.js")).beginVaultUnlock(current);
   const credential = await assertion("unlock");
   const { reviewWrap } = await accountCall(endpoint + "finish", {
     credential: publicProof(credential),
@@ -103,20 +103,22 @@ export async function unlockWithPasskey(profile, current) {
 }
 export async function signInWithPasskey() {
   const save = await beginKeySave();
-  const saveVault = await (await import("./portable-vault.js")).beginPasskeyVaultUnlock().catch(() => null);
+  const saveVault = await (await import("./portable-vault.js")).beginVaultUnlock().catch(() => null);
   const credential = await assertion("login");
   const { reviewWrap } = await accountCall(endpoint + "finish", {
     credential: publicProof(credential),
   });
   if (!reviewWrap) return;
+  let profile;
   try {
-    const profile = await accountCall(profileURL);
+    profile = await accountCall(profileURL);
     const key = await openWrap(profile, reviewWrap, credential, saveVault);
     if (profile.portable) return;
     if (await save(profile, key)) return;
   } catch (error) {
     if (error.name === "NotSupportedError")
-      return "Signed in. Use your recovery phrase to open saved reviews on this device.";
+      return profile?.passwordUnlock ? "Signed in. Use your account password to open saved reviews on this device."
+        : "Signed in. Use your recovery phrase to open saved reviews on this device.";
     if (error.name === "AbortError") return "Signed in. Action Items is locked.";
     /* Account sign-in succeeded even when local unlock is unavailable. */
   }

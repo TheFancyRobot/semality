@@ -1,3 +1,4 @@
+import { beginVaultUnlock } from "/review/portable-vault.js";
 // Account, recovery, sharing, organization and instance-administration views.
 // Nothing here holds a secret longer than the request that needs it: the
 // recovery phrase, review passphrase and reset code exist only in form fields
@@ -121,6 +122,7 @@ export async function accountInvite(token) {
   return call("/api/account/invite", { token });
 }
 export async function accountLogin(username, password, legacy = false) {
+  const pending = beginVaultUnlock();
   if (legacy) {
     const signed = await rawCall("/api/account/login", { username, password });
     await (await portable()).forgetPortableVault();
@@ -129,16 +131,17 @@ export async function accountLogin(username, password, legacy = false) {
   const { proof, exportKey } = await prove(rawCall, username, password, "login");
   const signed = await rawCall("/api/account/login", { username, loginProof: proof });
   const profile = await vaultProfile();
-  if (profile.vault?.password_wrap) await (await portable()).openPortableVault(username, exportKey, profile);
+  if (profile.vault?.password_wrap) await (await portable()).openPortableVault(username, exportKey, profile, pending);
   else await (await portable()).forgetPortableVault();
   return signed;
 }
 export async function unlockWithPassword(password) {
+  const pending = beginVaultUnlock();
   const { username } = await vaultProfile();
   const target = "/api/account/vault/unlock";
   const { proof, exportKey } = await prove(rawCall, username, password, "step", { target });
   const profile = await rawCall(target, { currentPassword: proof });
-  return (await portable()).openPortableVault(username, exportKey, profile);
+  return (await portable()).openPortableVault(username, exportKey, profile, pending);
 }
 export async function prepareVaultPasskey(recipient, username, {password, phrase}) {
   const api = await portable();
@@ -156,6 +159,7 @@ export async function prepareVaultPasskey(recipient, username, {password, phrase
   return api.preparePasskeyVault(profile, key, "password", recipient);
 }
 export async function accountSignup({ username, password, ...payload }, phrase) {
+  const pending = beginVaultUnlock();
   const reg = await register(rawCall, username, password, "/api/account/signup");
   const wrap = await (await recovery()).phraseProof(phrase, username);
   const api = await portable();
@@ -166,7 +170,11 @@ export async function accountSignup({ username, password, ...payload }, phrase) 
     registrationProof: reg.proof,
     vault,
   });
-  await api.openPortableVault(username, reg.exportKey, await vaultProfile());
+  try {
+    await api.openPortableVault(username, reg.exportKey, await vaultProfile(), pending);
+  } catch {
+    // The account and session already exist. Action Items can retry the local unlock.
+  }
   return signed;
 }
 export async function accountPasswordReset({ username, method, proof, newPassword: input }, phrase) {
@@ -209,8 +217,11 @@ export async function accountPasswordReset({ username, method, proof, newPasswor
   });
 }
 export async function accountLogout() {
-  await (await portable()).forgetPortableVault();
-  return rawCall("/api/account/logout", {});
+  const [signedOut] = await Promise.all([
+    rawCall("/api/account/logout", {}),
+    portable().then(api => api.forgetPortableVault()).catch(() => {}),
+  ]);
+  return signedOut;
 }
 export async function accountPasswordChange(currentPassword, newInput) {
   const profile = await vaultProfile(),
@@ -249,6 +260,7 @@ export async function accountPasswordChange(currentPassword, newInput) {
   return changed;
 }
 export async function adoptVault(currentPassword, nextPassword, phrase, oldPassphrase) {
+  const pending = beginVaultUnlock();
   const { username, enrolled } = await vaultProfile();
   if (enrolled) throw Error("This account already uses one-password sign-in.");
   const api = await portable(),
@@ -273,15 +285,16 @@ export async function adoptVault(currentPassword, nextPassword, phrase, oldPassp
     phraseDigest: digest,
     registrationProof: registration.proof,
   });
-  await api.openPortableVault(username, registration.exportKey, await vaultProfile());
+  await api.openPortableVault(username, registration.exportKey, await vaultProfile(), pending);
 }
 export async function transferHistoricRecipient(currentPassword, phrase, oldPassphrase) {
+  const pending = beginVaultUnlock();
   const profile = await accountReviewKey();
   const { username } = await vaultProfile();
   const target = "/api/account/vault/transfer";
   const { proof, exportKey } = await prove(rawCall, username, currentPassword, "step", { target });
   const api = await portable();
-  const current = await api.openPortableVault(username, exportKey, await vaultProfile());
+  const current = await api.openPortableVault(username, exportKey, await vaultProfile(), pending);
   if (!current || !profile.key) throw Error("Review setup changed. Reload Security.");
   const jwk = await validatedLegacyKey(profile, phrase, username, oldPassphrase);
   const recipientWrap = await api.wrapLegacyRecipient(current.key, current.vaultId, profile, jwk);
@@ -293,6 +306,7 @@ export async function transferHistoricRecipient(currentPassword, phrase, oldPass
   });
 }
 export async function restoreVault(currentPassword, phrase) {
+  const pending = beginVaultUnlock();
   const profile = await vaultProfile(),
     row = profile.vault,
     username = profile.username;
@@ -317,7 +331,7 @@ export async function restoreVault(currentPassword, phrase) {
     vaultId: row.vault_id,
     revision: row.revision,
   });
-  await api.openPortableVault(username, current.exportKey, await vaultProfile());
+  await api.openPortableVault(username, current.exportKey, await vaultProfile(), pending);
 }
 export async function recoveryVaultFields(currentPassword, nextRecoveryKey) {
   const profile = await vaultProfile();
