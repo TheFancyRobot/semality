@@ -151,3 +151,4 @@ Password unlock captures the browser lock generation before starting the account
 Password reset revalidates its selected recovery factor inside the locked transaction. OPAQUE credential rejections enter the failed-login audit. Vault transfer requires a real recipient change. Account creation and sign-out complete independently of local key storage, and only the active reader may resume enrollment or update its unlock screen.
 
 Portable vault profile reads and password worker calls have a 30-second deadline. A failed or unresponsive worker is terminated so a fresh password attempt can succeed.
+Review encryption workers retire on initialization failure, unexpected runtime exit or timeout. Clearing a recipient cancels its pending opens. When an older browser key opens only some local follow-ups, listing preserves the readable records. Thread assessment checks the active recipient before invoking inference.

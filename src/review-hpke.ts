@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { reviewInfo } from "./review/hybrid.js";
 
-type Request = { resolve: (result: Uint8Array) => void; reject: (error: Error) => void };
+type Request = { timer: NodeJS.Timeout; resolve: (result: Uint8Array) => void; reject: (error: Error) => void };
 let current: Worker | undefined;
 let next = 0;
 const requests = new Map<number, Request>();
@@ -14,14 +14,23 @@ function service() {
   const failed = () => {
     if (current !== worker) return;
     current = undefined;
-    for (const request of requests.values()) request.reject(Error("Review encryption unavailable"));
+    for (const request of requests.values()) {
+      clearTimeout(request.timer);
+      request.reject(Error("Review encryption unavailable"));
+    }
     requests.clear();
   };
+  const retire = () => {
+    failed();
+    void worker.terminate();
+  };
+  worker.on("messageerror", retire);
   worker.on("error", failed);
   worker.on("exit", failed);
   worker.on("message", ({ id, result }: { id: number; result?: Uint8Array }) => {
     const request = requests.get(id);
     if (!request) return;
+    clearTimeout(request.timer);
     requests.delete(id);
     if (result) request.resolve(result);
     else request.reject(Error("Review encryption failed"));
@@ -45,11 +54,13 @@ export async function sealHybridRecord(keyId: string, key: Uint8Array, tenant: s
   const worker = service();
   const id = ++next;
   const result = await new Promise<Uint8Array>((resolve, reject) => {
-    requests.set(id, { resolve, reject });
+    const timer = setTimeout(() => { if (current === worker) void worker.terminate(); }, 30_000);
+    requests.set(id, { resolve, reject, timer });
     worker.ref();
     try {
       worker.postMessage({ id, key, info, payload }, [payload.buffer]);
     } catch (error) {
+      clearTimeout(timer);
       requests.delete(id);
       if (!requests.size) worker.unref();
       reject(error);

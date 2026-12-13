@@ -1,6 +1,10 @@
 // This same-origin worker is the only browser asset that instantiates Go WASM.
 import "./vendor/hpke/wasm_exec.js";
 
+function retire() {
+  self.postMessage({ unavailable: true });
+  self.close();
+}
 const ready = (async () => {
   const runtime = new globalThis.Go();
   const { instance } = await WebAssembly.instantiateStreaming(
@@ -8,13 +12,14 @@ const ready = (async () => {
     runtime.importObject,
   );
   const running = runtime.run(instance);
-  running.catch(() => self.close());
+  void running.then(retire, retire);
   if (typeof globalThis.semalityHPKE !== "function") throw Error("Review encryption unavailable");
-})();
+  return true;
+})().catch(() => { retire(); return false; });
 self.onmessage = async ({ data }) => {
   const { id, op, key, info, payload } = data;
   try {
-    await ready;
+    if (!await ready) return;
     const result = globalThis.semalityHPKE(op, key, info, payload);
     if (!result) throw Error();
     self.postMessage({ id, result });

@@ -63,6 +63,10 @@ for (const browserType of [chromium, firefox, webkit]) {
       const upgraded = await newStore.records(true);
       const reloaded = await newStore.records();
       const oldRead = await Promise.allSettled([oldStore.records()]);
+      const legacyBookmark = { ...bookmark, messageId: "legacy-only" };
+      await oldStore.save(legacyBookmark,"later");
+      const mixed = await oldStore.records();
+      if (mixed.length !== 1 || mixed[0].ref.messageId !== "legacy-only") throw Error("Legacy follow-up unavailable");
       const localMigration = JSON.stringify(original)===JSON.stringify(upgraded) && JSON.stringify(reloaded)===JSON.stringify(original) && oldRead[0].status==="rejected";
       const ref = { accountId:"mailbox", messageId:"object", threadId:"object" };
       const mail = await openReview(vault, ref, envelopes[0], envelopes[1]);
@@ -81,7 +85,10 @@ for (const browserType of [chromium, firefox, webkit]) {
       document.body.appendChild(list);
       await new Promise(requestAnimationFrame);
       const milliseconds = Math.ceil(performance.now()-start);
+      const pendingOpen = openReview(vault,ref,envelopes[0],envelopes[1]);
       hybrid.clear();
+      const [cancelled] = await Promise.allSettled([pendingOpen]);
+      if (cancelled.status !== "rejected") throw Error("A locked recipient released a review");
       return { localMigration, rows:list.childElementCount,milliseconds,values:[mail.index,mail.humanLabels.index,thread.index,report.index], failures: failures.map(r => r.status) };
     }, { card, secret, envelopes });
     assert.ok(result.localMigration,"browser-local follow-ups survive verified conversion");
