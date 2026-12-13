@@ -1118,7 +1118,9 @@ test(
   "a legacy owner transfers the original recipient and restores the same review after a code-only reset",
   { timeout: 90000 },
   async (t) => {
-    const demo = await openAccountsDemo();
+    const demo = await openAccountsDemo({mail: {provider: "gmail", messages: [
+      {id: "before-enrollment", subject: "Saved before enrollment", body: BODY, hours: 3},
+    ]}});
     t.after(demo.close);
     const browser = await chromium.launch();
     t.after(() => browser.close());
@@ -1155,31 +1157,35 @@ test(
       { username, token: invitation.token, password: PASSWORD },
     );
     const old = fixture.recipient;
-    const recipient = await Effect.runPromise(
-      importRecipient(old.recipient, old.key.keyId, old.key.publicKey),
-    );
-    const envelope = await Effect.runPromise(
-      sealReview(old.tenant, "fixture-account", "fixture-message", recipient, "semality-review-v1", {
-        subject: "Saved before enrollment",
-      }),
-    );
+    const owner = (await demo.run(identity.lookupAccount(username)))!;
+    await demo.seedMailbox(owner.id, "gmail", {sync: false});
+    const grant = await desktop.request.post(demo.origin + "/api/workspace/actions", {
+      headers: {origin: demo.origin, "x-semality-workspace": "1"},
+      data: {action: "review.grant", providers: ["gmail"]},
+    });
+    assert.equal(grant.status(), 200);
+    await demo.syncMailboxFor(owner.id, "gmail");
+    const [stored] = await demo.run(Effect.flatMap(SqlClient.SqlClient, db =>
+      db<{account_id:string; id:string; envelope:string}>`SELECT account_id,id,envelope FROM private_review_items
+        WHERE tenant_id=${old.tenant} AND principal_id=${old.recipient}`));
+    assert.ok(stored);
+    const ref = {accountId: stored.account_id, messageId: stored.id};
     const checkOriginal = async (page: Page) => {
+      const response = await page.request.get(demo.origin + "/v1/review/items/" + ref.accountId + "/" + ref.messageId);
+      assert.equal(response.status(), 200);
+      const { envelope } = await response.json();
+      assert.equal(envelope, stored.envelope);
       const content = await page.evaluate(
-        async ({ envelope, keyId }) => {
+        async ({ envelope, keyId, ref }) => {
           const account = await import(String("/dashboard/account.js"));
           const portable = await import(String("/review/portable-vault.js"));
           const keyring = await import(String("/review/keyring.js"));
           const profile = await account.accountReviewKey();
           const key = await portable.openLegacyRecipient(profile);
           if (!key || profile.key.keyId !== keyId) return null;
-          const result = await keyring.openReview(
-            { ...profile, key, keyId },
-            { accountId: "fixture-account", messageId: "fixture-message" },
-            envelope,
-          );
-          return result.subject;
+          return (await keyring.openReview({ ...profile, key, keyId }, ref, envelope)).subject;
         },
-        { envelope, keyId: old.key.keyId },
+        { envelope, keyId: old.key.keyId, ref },
       );
       assert.equal(content, "Saved before enrollment");
     };
