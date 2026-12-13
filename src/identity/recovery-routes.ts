@@ -122,7 +122,7 @@ export function createRecoveryRoutes(deps: {
           Effect.gen(function* () {
             const [current] = yield* db`SELECT id FROM user_accounts WHERE id=${account.id}
           AND password_hash=${account.password_hash} AND disabled_at IS NULL FOR UPDATE`;
-            if (!current || !(yield* identity.applyPasswordReset(account.id, method, hashed, version)))
+            if (!current || !(yield* identity.applyPasswordReset(account.id, method, hashed, version, stored!)))
               return false;
             if (enrolled) {
               const updated =

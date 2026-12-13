@@ -155,7 +155,11 @@ export async function accountSignup({ username, password, ...payload }, phrase) 
     registrationProof: reg.proof,
     vault,
   });
-  await api.openPortableVault(username, reg.exportKey, await vaultProfile(), pending);
+  try {
+    await api.openPortableVault(username, reg.exportKey, await vaultProfile(), pending);
+  } catch {
+    // The account and session already exist. Action Items can retry the local unlock.
+  }
   return signed;
 }
 export async function accountPasswordReset({ username, method, proof, newPassword: input }, phrase) {
@@ -198,8 +202,11 @@ export async function accountPasswordReset({ username, method, proof, newPasswor
   });
 }
 export async function accountLogout() {
-  await (await portable()).forgetPortableVault();
-  return rawCall("/api/account/logout", {});
+  const [signedOut] = await Promise.all([
+    rawCall("/api/account/logout", {}),
+    portable().then(api => api.forgetPortableVault()).catch(() => {}),
+  ]);
+  return signedOut;
 }
 export async function accountPasswordChange(currentPassword, newInput) {
   const profile = await vaultProfile(),
