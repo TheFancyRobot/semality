@@ -2,6 +2,7 @@ import { accountVault, isOpaqueCredential, type opaqueExchange, vaultFrame } fro
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { beginHybrid, finishHybrid, hybridProfile } from "./hybrid-review.ts";
+import { userPasskeys } from "./passkeys.ts";
 import { failure } from "../errors.ts";
 import { readBody } from "../http.ts";
 import { verifiedKeyId, verifiedRecoveryWrap } from "../review-keys.ts";
@@ -149,7 +150,7 @@ export function createRecoveryRoutes(deps: {
       consumedMethod: method,
     });
   }
-  // Kit status exposes booleans and the version only, never digest values.
+  // Include the current public key ID because a new recipient can reuse a wrap version.
   async function recoveryState(req: Parameters<Handler>[0], res: Parameters<Handler>[1]) {
     const principal = await deps.authenticate(req, true);
     if (!principal) throw failure(401, "account_session_required");
@@ -162,10 +163,12 @@ export function createRecoveryRoutes(deps: {
         needsRecipientTransfer: !!vault.password_wrap && review.hasKey && !vault.recipient_id,
         needsVaultRecovery: vault.password_wrap === null,
       } : {}),
+      passkeys: await run(userPasskeys(principal.id, config.origin.hostname)),
       phraseResetAvailable: status?.phrase === true,
       passwordCodeAvailable: status?.code === true,
       reviewKeyRecoverable: review.recoverable,
       kitVersion: status?.version ?? "1",
+      reviewKeyId: review.keyId,
       wrapVersion: review.wrapVersion,
       hasReviewKey: review.hasKey,
       ...(vault?.password_wrap && vault.recipient_id && { hybridAvailable: true }),
@@ -182,6 +185,7 @@ export function createRecoveryRoutes(deps: {
     const vault = await run(accountVault(principal.id));
     return json(res, 200, {
       ...(vault ? {passwordUnlock: !!vault.password_wrap && (!profile.key || vault.recipient_id === profile.key.keyId)} : {}),
+      unlockPasskeys: (await run(userPasskeys(principal.id, config.origin.hostname))).filter(k => k.key_id && k.key_id === profile.keyId).map(k => k.id),
       tenant: profile.tenant,
       recipient: profile.recipient,
       key: profile.key,

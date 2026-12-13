@@ -3,6 +3,7 @@ import { createQueueList } from "./queue-list.js";
 import { activeRequest, conversationReviewState, conversationKey, messageSections } from "./conversation.js";
 import { emailTypes, attentionLabels } from "./email-types.js";
 import { priorities, actions } from "./training-labels.js";
+import { pasteRecoveryPhrase } from "./phrase-input.js";
 import {
   kinds,
   modelReviewVersion,
@@ -13,10 +14,12 @@ import {
 
 export function mountReview(root) {
   const lifetime = new AbortController();
+  root.addEventListener("paste", pasteRecoveryPhrase, { signal: lifetime.signal });
   const embedded = root !== document || document.body.classList.contains("embedded-review");
   const active = () => root === document || !root.host.closest("[hidden]");
   const signalFor = (signal) => signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
 
+  let passkeys;
   let vaultProfile = null;
   let unlockedVault = null;
   let keyring;
@@ -1963,6 +1966,7 @@ export function mountReview(root) {
   $("embedded-lock").addEventListener("click", lockAndReopen);
   async function lockAndReopen() {
     if (ui.managed && vaultProfile?.key) {
+      unlockAttempt++;
       try {
         await device.forgetKey(vaultProfile);
         await (await import("/review/portable-vault.js")).forgetPortableVault();
@@ -1986,9 +1990,7 @@ export function mountReview(root) {
     }
     beginReview(token);
   });
-  // Managed sessions: a sign-out in any tab of the same profile clears this view,
-  // and the only cross-frame message accepted is the sign-out signal itself. No
-  // secret or content ever travels between frames or tabs.
+  // Only content-free sign-out and lock signals travel between tabs.
   const signOutChannel =
     typeof BroadcastChannel === "function"
       ? new BroadcastChannel("semality-account")
@@ -2002,6 +2004,9 @@ export function mountReview(root) {
     }
     if (event.data?.type === "sign-out" && ui.managed) {
       lock("Your session ended. Sign in again to open Action Items.");
+    } else if (event.data?.type === "lock-reviews" && ui.managed && vaultProfile) {
+      lock();
+      void boot();
     }
   });
   addEventListener("focus", () => {
@@ -2052,7 +2057,7 @@ export function mountReview(root) {
   window.addEventListener("pageshow", (event) => {
     if (event.persisted && active()) boot();
   }, { signal: lifetime.signal });
-  function showUnlock(usePhrase = false) {
+  function showUnlock(usePhrase = false, showBackup = false) {
     const setup = !vaultProfile.key;
     const generated = setup && !ui.managed && !ui.sample;
     const passwordUnlock = ui.managed && vaultProfile.passwordUnlock;
@@ -2060,11 +2065,17 @@ export function mountReview(root) {
     $("login").hidden = true;
     $("vault").hidden = false;
     paintHeader();
-    $("vault-form").hidden = usePhrase;
-    $("recover-form").hidden = !usePhrase;
+    const canUsePasskeys = ui.managed && passkeys?.supportsPasskeys();
+    const passkeyReady = canUsePasskeys && vaultProfile.unlockPasskeys?.length > 0;
+    const passkeyFirst = !passwordUnlock && passkeyReady && !showBackup;
+    const offerLink = canSwitch && canUsePasskeys && !passkeyReady;
+    $("vault-passkey").hidden = !passkeyReady;
+    $("link-review-passkey").hidden = !offerLink;
+    $("vault-form").hidden = passkeyFirst || usePhrase;
+    $("recover-form").hidden = passkeyFirst || !usePhrase;
     $("vault-cancel").hidden = ui.managed;
-    $("other-unlock").hidden = !canSwitch;
-    $("other-unlock").textContent = usePhrase ? (passwordUnlock ? "Use your account password" : "Use a previously created review passphrase") : "Use recovery phrase instead";
+    $("other-unlock").hidden = !canSwitch && !passkeyFirst;
+    $("other-unlock").textContent = usePhrase && !passkeyFirst ? (passwordUnlock ? "Use your account password" : "Use a previously created review passphrase") : "Use recovery phrase instead";
     $("vault-error").textContent = "";
     $("passphrase").value = $("passphrase-confirm").value = $("recovery-phrase").value = "";
     $("generated-passphrase-row").hidden = !generated;
@@ -2090,7 +2101,10 @@ export function mountReview(root) {
             ? "Choose a throwaway passphrase of at least 15 characters to see the fictional sample reviews."
             : "Save and confirm the generated unlock secret. It protects your saved reviews."
           : "Your passphrase unlocks saved reviews in this browser.";
-    $(usePhrase ? "recovery-phrase" : generated ? "generated-passphrase" : "passphrase").focus();
+    if (passkeyFirst) $("vault-help").textContent = "Use your device screen lock to open your saved reviews.";
+    if (offerLink && usePhrase) $("vault-help").textContent = "To open reviews with a passkey, link it to your review key once in Security. You can also open reviews here with your backup phrase.";
+    const field = usePhrase ? "recovery-phrase" : generated ? "generated-passphrase" : "passphrase";
+    $(passkeyFirst ? "vault-passkey" : offerLink && usePhrase ? "link-review-passkey" : field).focus();
   }
   async function openVault(profile, key) {
     const attempt = unlockAttempt;
@@ -2124,7 +2138,10 @@ export function mountReview(root) {
       if (attempt !== unlockAttempt) return;
       if (!ui.managed && !profile.required) return loadReview();
       keyring = await import("/review/keyring.js");
-      if (ui.managed) device = await import("/review/device-key.js");
+      if (ui.managed) {
+        device = await import("/review/device-key.js");
+        passkeys = await import("/review/passkeys.js");
+      }
       const portable = ui.managed && profile.key ? await import("/review/portable-vault.js") : null;
       const remembered = portable ? (await portable.openLegacyRecipient(profile) ?? await device.rememberedKey(profile)) : null;
       if (attempt !== unlockAttempt) return;
@@ -2169,12 +2186,31 @@ export function mountReview(root) {
       lock("Could not open Action Items.", ui.managed ? "unavailable" : "credential");
     }
   }
+  $("vault-passkey").addEventListener("click", async () => {
+    if (!vaultProfile || $("vault-submit").disabled || $("recover-submit").disabled) return;
+    const attempt = ++unlockAttempt, profile = vaultProfile;
+    const current = () => attempt === unlockAttempt;
+    $("vault-passkey").disabled = true;
+    try {
+      const save = await device.beginKeySave(current);
+      if (!current()) return;
+      const key = await passkeys.unlockWithPasskey(profile, current);
+      if (!current()) return;
+      if (!profile.portable) await save(profile, key);
+      if (current()) await openVault(profile, key);
+    } catch {
+      if (attempt === unlockAttempt) $("vault-error").textContent = "Could not unlock with this passkey. Try again or use your recovery phrase.";
+    } finally { $("vault-passkey").disabled = false; }
+  });
   $("retry-session").addEventListener("click", () => {
     $("login").hidden = true;
     paintHeader();
     void boot();
   });
-  $("other-unlock").addEventListener("click", () => showUnlock($("recover-form").hidden));
+  $("other-unlock").addEventListener("click", () => {
+    unlockAttempt++;
+    showUnlock(!!vaultProfile.recoveryWrap && $("recover-form").hidden, true);
+  });
   $("vault-cancel").addEventListener("click", () => lock());
   $("vault-rewrap").addEventListener("click", () => {
     $("generated-passphrase").value = crypto.randomUUID();
@@ -2186,7 +2222,7 @@ export function mountReview(root) {
   });
   $("vault-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const attempt = unlockAttempt, token = ui.token;
+    const token = ui.token;
     let profile = vaultProfile;
     if (!profile || $("vault-submit").disabled) return;
     const generated = $("generated-passphrase").value;
@@ -2199,6 +2235,7 @@ export function mountReview(root) {
       $("vault-error").textContent = "Enter the same passphrase in both fields.";
       return;
     }
+    const attempt = ++unlockAttempt;
     $("vault-submit").disabled = true;
     $("other-unlock").disabled = true;
     $("vault-error").textContent = "";
@@ -2209,6 +2246,7 @@ export function mountReview(root) {
         if (attempt === unlockAttempt) await beginReview(token);
         return;
       }
+      const save = ui.managed && await device.beginKeySave(() => attempt === unlockAttempt);
       if (!profile.key) {
         const { publicKey, wrappedPrivateKey } = await keyring.createKey(secret);
         if (attempt !== unlockAttempt) return;
@@ -2221,7 +2259,7 @@ export function mountReview(root) {
         profile = await api("/v1/review/key", token, undefined, replacement);
       }
       if (attempt !== unlockAttempt) return;
-      if (ui.managed) await device.rememberKey(profile, key);
+      if (save) await save(profile, key);
       if (attempt === unlockAttempt) await openVault(profile, key);
     } catch (err) {
       if (attempt !== unlockAttempt) return;
@@ -2240,8 +2278,10 @@ export function mountReview(root) {
   });
   $("recover-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const attempt = unlockAttempt, profile = vaultProfile;
+    const profile = vaultProfile;
     if (!ui.managed || !account || !profile || $("recover-submit").disabled) return;
+    const attempt = ++unlockAttempt;
+    const current = () => attempt === unlockAttempt;
     const phrase = $("recovery-phrase").value;
     const username = account.username;
     $("recovery-phrase").value = "";
@@ -2249,13 +2289,13 @@ export function mountReview(root) {
     $("vault-error").textContent = "";
     try {
       if (profile.key) {
-        const { key } = await device.restoreKey(profile, phrase, username);
+        const { key } = await device.restoreKey(profile, phrase, username, current);
         if (attempt === unlockAttempt) await openVault(profile, key);
       } else {
         const enrolled = await device.enrollKey(profile, phrase, username, (body) => {
           if (attempt !== unlockAttempt) throw new Error("Review was closed");
           return api("/v1/review/key", MANAGED, undefined, body);
-        });
+        }, { current });
         if (attempt === unlockAttempt) await openVault(await api("/api/account/recovery/review-key",MANAGED), enrolled.key);
       }
     } catch (err) {

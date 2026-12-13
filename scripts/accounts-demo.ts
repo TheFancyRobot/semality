@@ -45,6 +45,7 @@ export type SyntheticMail = {
 };
 export async function openAccountsDemo(
   options: {
+    hostname?: "localhost" | "127.0.0.1";
     publicSignup?: boolean;
     multiTenant?: boolean;
     env?: Record<string, string>;
@@ -55,9 +56,10 @@ export async function openAccountsDemo(
 ) {
   const storageKey = randomBytes(32);
   const port = await freePort();
+  const origin = "http://" + (options.hostname ?? "127.0.0.1") + ":" + port;
   const env: Record<string, string> = {
     DASHBOARD_MODE: "accounts",
-    DASHBOARD_ORIGIN: "http://127.0.0.1:" + port,
+    DASHBOARD_ORIGIN: origin,
     DASHBOARD_PORT: String(port),
     DASHBOARD_PUBLIC_SIGNUP: String(options.publicSignup ?? false),
     DASHBOARD_MULTI_TENANT: String(options.multiTenant ?? false),
@@ -152,7 +154,6 @@ export async function openAccountsDemo(
     storageKey,
   });
   await listen(app.server, port);
-  const origin = "http://127.0.0.1:" + port;
   const call = (
     method: "GET" | "POST",
     path: string,

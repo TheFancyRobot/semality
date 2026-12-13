@@ -147,3 +147,23 @@ On narrow screens the workspace menu contains the appearance control. The header
 ### Password-first sign-in with optional passkeys
 
 The account password remains the primary sign-in and portable vault unlock method. An enrolled passkey can authenticate the account. If its authenticator supports PRF, the owner can also link it to the portable vault after confirming the current password in the browser. The browser binds the encrypted vault key to its owner, vault and credential and verifies the wrap before saving it. Opening that same vault gives access to its active hybrid and historical recipients. Legacy credentials retain their existing recipient wrap. Lock, sign-out and session replacement must fence in-flight passkey unlocks.
+
+## Passkey sign-in and review unlock
+
+Registration commits the credential and its audit record together. The signup shortcut is valid for one attempt within the challenge lifetime. Expiry or a failed attempt requires fresh password confirmation. Retrying after review enrollment reuses the committed recipient. A credential linked to a retired recipient can still sign in. Only matches for the current key ID enable review unlock, and local status is cached by key ID and wrap version.
+
+Browser key writes must respect cancellation and locks across tabs. The browser captures a lock generation before an unlock or link starts and checks it in the same IndexedDB transaction as the write. Lock changes the generation and deletes the saved key together. Only a current reader may use a temporary key if persistence fails. Security reports restoration only after storage succeeds, refreshes the reader after linking, and skips the remember prompt for a key already on the device. Sign-in without PRF output offers recovery instead of another unsupported passkey attempt.
+
+The account password is the primary action. Compatible browsers offer a secondary passkey button below it.
+
+Passkey enrollment defaults to linking the review key. Owners confirm their password to link a portable vault or supply their recovery phrase to link a pre-migration recipient. They may also choose sign-in only. On a locked device, Action Items offers an enrolled passkey alongside the account password. For a sign-in-only credential it points the owner to the linking step in Security.
+
+For pre-migration recipients, if a verified passkey assertion supplies no PRF output, setup offers to remember the already-opened review key in this browser. This is an explicit device-local choice. It uses the same non-extractable key storage as phrase recovery. The credential remains sign-in only, and Lock Action Items clears the remembered key. Recovery phrase entry is masked.
+
+Security shows whether this browser has the current account’s review key alongside each passkey’s capabilities. The browser checks the same local key that Action Items uses. This status stays on the device.
+
+The account dashboard prefers discoverable WebAuthn credentials with user verification on its configured HTTPS hostname. Enrollment requires an active account session and password confirmation. Each ceremony uses a short-lived, browser-bound, single-use challenge and validates the configured origin and relying party. Successful assertions enter the existing account session lifecycle. Password sign-in and the offline recovery kit continue to work.
+
+A browser with WebAuthn PRF support can use a credential-specific secret to encrypt a copy of the portable vault secret or a pre-migration review private key. This requires opening the original review key locally and confirming that the new encrypted copy opens. Only ciphertext and public credential metadata reach Semality. Recovery-phrase encryption remains independent. A new browser with access to the same PRF-capable credential can use that passkey to sign in and open the same saved reviews. A credential without PRF supports sign-in. The account password opens a portable vault, while a pre-migration account can use its recovery phrase.
+
+For the phone preview, one private Tailscale Serve hostname terminates trusted HTTPS and forwards requests to a loopback account dashboard. That hostname is the relying party ID and must stay stable for enrolled credentials.

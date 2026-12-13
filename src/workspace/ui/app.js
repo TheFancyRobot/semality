@@ -1,9 +1,11 @@
+import { supportsPasskeys, signInWithPasskey, registrationOptions, registerPasskey, enablePasskeyUnlock, unlockWithPasskey } from "/review/passkeys.js";
 import { catalogExplanation, changedModelSelections, hydrateModelSelections } from "./model-catalog.js";
 import { emailTypes, attentionLabels } from "../../review/email-types.js";
 import { priorities, actions } from "../../review/training-labels.js";
 import { newPassword } from "./opaque-client.js";
 import { mountReview } from "../../review/review.js";
-import { rememberedKey, restoreKey } from "/review/device-key.js";
+import { pasteRecoveryPhrase } from "../../review/phrase-input.js";
+import { beginKeySave, rememberedKey, restoreKey } from "/review/device-key.js";
 import { openTaskReport, originalURL, unlockKey } from "/review/keyring.js";
 import {
   accountInvite,
@@ -21,6 +23,7 @@ import {
   accountRecovery,
   accountRecoveryKit,
   accountReviewKey,
+  prepareVaultPasskey,
   accountSession,
   accountSharing,
   accountSharingRevoke,
@@ -38,6 +41,7 @@ import {
   takeFragment,
 } from "./account.js";
 const $ = (id) => document.getElementById(id);
+document.addEventListener("paste", pasteRecoveryPhrase);
 const pages = {
   overview: ["Overview", "layers-3"],
   review: ["Action Items", "inbox"],
@@ -277,6 +281,9 @@ const messages = {
   user_missing: "No active account has that username.",
   workspace_claimed: "This workspace was already claimed by an account.",
   workspace_managed: "This workspace is managed by an account.",
+  invalid_passkey: "This passkey could not be verified. Try again or use your password.",
+  passkey_unlock_unavailable: "Use your recovery phrase to open saved reviews.",
+  passkey_unavailable: "Open Semality at its HTTPS hostname to use a passkey.",
   invalid_recovery_code: "Enter the reset code exactly as saved, starting with smr1_.",
   wrap_required: "Nothing to save: provide a new wrap.",
   invalid_recovery_wrap:
@@ -396,6 +403,7 @@ function navigate(p, push = true) {
   if ($("notice").querySelector(".sync-notice")) $("notice").replaceChildren();
   if (p !== "organizations") orgId = null;
   if (isInferencePage(p)) delete data.admin;
+  if (p === "security" && page !== p) delete data.recovery;
   page = p;
   setMenu(false);
   if (push && location.pathname !== path(p)) history.pushState({}, "", path(p));
@@ -756,6 +764,15 @@ async function openReport(run) {
   };
   const saved = ((await (await import("/review/portable-vault.js")).openLegacyRecipient(profile)) ?? await rememberedKey(profile));
   if (saved) return show(saved);
+  if (supportsPasskeys() && profile.unlockPasskeys?.length) {
+    const save = await beginKeySave(() => state?.workspace === workspace && session?.user?.id === user);
+    let key;
+    try { key = await unlockWithPasskey(profile); } catch { /* Offer the backup below. */ }
+    if (key) {
+      if (!profile.portable) await save(profile, key);
+      return show(key);
+    }
+  }
   modalForm("Unlock saved report",
     `<label>${profile.recoveryWrap ? "Recovery phrase" : "Review passphrase"}<input name="secret" required type="password" autocomplete="off"></label>`,
     async (form) => {
@@ -856,10 +873,145 @@ function account() {
       : "")
   );
 }
+const phraseField = (name = "phrase") =>
+  `<input type="password" name="${name}" data-recovery-phrase autocomplete="off" autocapitalize="none" spellcheck="false" data-bwignore="true" data-1p-ignore="true" required>`;
+const phraseInput = `<label>Backup recovery phrase${phraseField()}</label>`;
+async function setupPasskey(knownPhrase, existingId, prepared) {
+  let profile = await accountReviewKey();
+  const username = session.user.username;
+  const canLink = profile.passwordUnlock || !!profile.recoveryWrap ||
+    (!profile.key && (!!knownPhrase || (await accountRecovery()).phraseResetAvailable));
+  const needsPhrase = canLink && !knownPhrase && !profile.passwordUnlock;
+  const linkHelp = '<p>Enter your backup phrase to link Action Items to your passkey. If your passkey only supports sign-in, you can choose to remember reviews in this browser.</p>';
+  async function openReviewKey(phrase, password) {
+    const device = await deviceKeyModule();
+    if (!profile.key) {
+      // Keep the committed recipient for retries. Linking decides whether to
+      // save it locally after the authenticator has reported its capabilities.
+      const enrolled = await device.enrollKey(profile, phrase, username,
+        body => accountCall("/v1/review/key", body), { remember: false });
+      profile = enrolled.profile;
+      profile = await accountReviewKey();
+    }
+    if (profile.portable) return prepareVaultPasskey(profile, username, {phrase, password});
+    try {
+      return {jwk:await device.recoverPrivateKey(profile, phrase, username)};
+    } catch {
+      throw Error("That phrase could not open your review key. Check your backup phrase and try again.");
+    }
+  }
+  async function finishLink(id, key, save) {
+    const previous = dialogSubmit;
+    const { browserKey, linked } = await enablePasskeyUnlock(id, profile, key.jwk, key.wrap ? key : null);
+    delete data.recovery;
+    clearReview();
+    if (profile.portable) {
+      return linked ? "Passkey ready for sign-in and review unlock."
+        : "Passkey saved for sign-in only. Use your account password to open saved reviews.";
+    }
+    if (linked) {
+      try {
+        if (dialogSubmit === previous && $("modal").open) await save(profile, browserKey);
+      } catch (err) {
+        if (err.name !== "AbortError") throw err;
+        return "Passkey linked. Action Items is still locked.";
+      }
+      return "Passkey ready for sign-in and review unlock.";
+    }
+    if (await rememberedKey(profile))
+      return "Passkey saved for sign-in only. This browser already remembers your review key.";
+    if (dialogSubmit !== previous || !$("modal").open) return;
+    confirmAction("Remember reviews in this browser?",
+      "Your passkey can sign you in here. This browser can remember the review key you just opened, so reviews open after either passkey or password sign-in. Lock Action Items or clear site data to forget the key.",
+      "Remember this browser", async () => {
+        if (!await save(profile, browserKey))
+          throw Error("This browser could not save the review key. Open Action Items with your backup phrase for this visit.");
+        clearReview();
+        return "Reviews unlocked in this browser. Your passkey is set up for sign-in only.";
+      }, false);
+  }
+  if (existingId) {
+    const form = profile.passwordUnlock ? passwordForm : modalForm;
+    const help = profile.passwordUnlock ? "<p>Confirm your account password to link your saved reviews to this passkey.</p>" : linkHelp + phraseInput;
+    form("Enable review unlock", help, async fields => {
+      const save = await beginKeySave(() => $("modal").open && session?.user?.username === username);
+      const key = await openReviewKey(fields.get("phrase"), fields.get("current"));
+      return finishLink(existingId, key, save);
+    }, "Enable review unlock");
+    return;
+  }
+  const ask = prepared ? modalForm : passwordForm;
+  const help = needsPhrase ? linkHelp + phraseInput + check("signInOnly", "yes", "Use this passkey for sign-in only")
+    : canLink ? "<p>Use your device screen lock to sign in and unlock Action Items.</p>"
+    : "<p>This passkey will sign you in. Set up recovery for your review key in Security to enable review unlock.</p>";
+  ask("Add a passkey", help + (canLink && !needsPhrase ? check("signInOnly", "yes", "Use this passkey for sign-in only") : ""), async fields => {
+    const editor = $("editor");
+    const save = await beginKeySave(() => $("modal").open && session?.user?.username === username);
+    const key = canLink && !fields.has("signInOnly") ? await openReviewKey(knownPhrase || fields.get("phrase"), fields.get("current")) : null;
+    // Never replay signup options. A cancelled authenticator or an uncertain
+    // finish response also requires a fresh password-confirmed challenge.
+    const initial = prepared;
+    prepared = undefined;
+    let id;
+    try {
+      if (initial && Date.now() >= initial.expiresAt)
+        throw Error("Passkey setup expired. Confirm your password to try again.");
+      id = await registerPasskey(initial?.options ?? await registrationOptions(fields.get("current")));
+    } catch (err) {
+      if ($("modal").open && $("editor") === editor) {
+        if (initial) editor.querySelector(".form-grid").insertAdjacentHTML("beforeend", passwordField());
+        editor.elements.current.value = "";
+        editor.elements.current.focus();
+      }
+      // The ceremony can expire while the account session is still valid.
+      if (err.code === "invalid_passkey" || err.code === "invalid_credentials")
+        throw Error(errorText(err));
+      throw err;
+    }
+    delete data.recovery;
+    if (key) {
+      try {
+        return await finishLink(id, key, save);
+      } catch (err) {
+        if (err.name === "NotSupportedError") return "Passkey saved for sign-in only. This passkey provider could not unlock reviews on this device.";
+        return "Passkey saved for sign-in only. To finish linking Action Items, choose Enable review unlock in Security.";
+      }
+    }
+    return "Passkey saved for sign-in. You can set up review unlock in Security.";
+  }, "Create passkey");
+  if (needsPhrase) {
+    const { signInOnly, phrase } = $("editor").elements;
+    signInOnly.addEventListener("change", () => { phrase.disabled = signInOnly.checked; });
+  }
+}
+async function securityStatus() {
+  const recovery = await accountRecovery();
+  if (!recovery.hasReviewKey) return recovery;
+  // The five-second status poll only needs the local key's address, not its encrypted contents.
+  if (recovery.hybridAvailable) {
+    const {unlockedVaultKey} = await import("/review/portable-vault.js");
+    return {...recovery, vaultOpen:!!await unlockedVaultKey(session.user.username)};
+  }
+  const previous = data.recovery;
+  let keyRef = previous?.keyRef;
+  if (keyRef?.key.keyId !== recovery.reviewKeyId || previous?.wrapVersion !== recovery.wrapVersion)
+    keyRef = null;
+  if (!keyRef) {
+    try {
+      const { tenant, recipient, key } = await accountReviewKey();
+      if (!key) return recovery;
+      keyRef = { tenant, recipient, key: { keyId: key.keyId } };
+    } catch (err) {
+      if (err.status === 401) throw err;
+      return recovery;
+    }
+  }
+  return { ...recovery, keyRef, browserRemembered: !!await rememberedKey(keyRef) };
+}
 function security() {
   const base = heading(
     "Security",
-    "Your sign-in password and the recovery kit that protects your saved reviews.",
+    "Manage passkeys, your password and your backup recovery phrase.",
   );
   if (!accounts)
     return (
@@ -870,7 +1022,7 @@ function security() {
     );
   const r = data.recovery;
   if (!r || r.failed) {
-    if (!r) void load("recovery", accountRecovery);
+    if (!r) void load("recovery", securityStatus);
     return (
       base +
       empty(r ? failedText(r) : "Loading…") +
@@ -887,12 +1039,26 @@ function security() {
     : r.reviewKeyRecoverable
       ? "Use your recovery phrase to unlock saved reviews in a new browser. This browser can remember your key."
       : "Your original review passphrase opens this older key. Rotate your recovery phrase to link it to saved reviews.";
+  const passkeysAvailable = supportsPasskeys();
+  const browserStatus = r.hybridAvailable ? (r.vaultOpen ? "Review vault unlocked for this session" : "Review vault locked") : r.browserRemembered
+    ? "This browser remembers your review key"
+    : r.browserRemembered === false ? "No review key saved in this browser" : "Could not check this browser’s review key";
   return (
     base +
     (r.needsVaultRecovery ? `<section class="card"><h2>Restore saved reviews</h2><p>Use your backup phrase once to reconnect your saved reviews after resetting your password.</p>${button("restore-vault","Restore reviews")}</section>` : "") +
     (r.needsRecipientTransfer ? `<section class="card"><h2>Transfer existing reviews</h2><p>Open your original review key once to link it to your account password.</p>${button("transfer-reviews","Transfer reviews")}</section>` : "") +
     (!r.opaqueEnrolled ? `<section class="card"><h2>Review unlock</h2><p>${r.phraseResetAvailable ? "Choose a new account password and enter your backup phrase once to bring existing reviews with you." : "Set up a new backup phrase in the recovery kit. Then enable one-password sign-in to transfer existing reviews."}</p>${r.phraseResetAvailable ? button("adopt-vault","Enable one-password sign-in") : ""}</section>` : "") +
-    `<div class="forms"><section class="card"><h2>Sign-in password</h2><form data-form="password" class="form-grid">
+    `<div class="forms">${passkeysAvailable || r.hasReviewKey ? `<section class="card"><h2>${passkeysAvailable ? "Passkeys" : "Review access"}</h2>
+      ${r.hasReviewKey ? `<div class="row"><div class="grow"><strong>${browserStatus}</strong>
+        ${r.browserRemembered ? "<small>Reviews open after passkey or password sign-in.</small>" : ""}</div>
+        ${r.browserRemembered || r.vaultOpen ? link("review", "Open Action Items") : ""}</div>` : ""}
+      ${passkeysAvailable ? `
+      ${(r.passkeys ?? []).map(k => `<div class="row"><div class="grow"><strong>Passkey added ${escape(format(k.created))}</strong>
+      <small>${k.key_id ? "Sign-in and review unlock" : "Sign-in only"}</small></div><div class="actions">
+      ${!k.key_id && (r.hybridAvailable || r.reviewKeyRecoverable) ? button("passkey-enable",r.browserRemembered || r.vaultOpen ? "Link passkey to reviews" : "Enable review unlock",k.id,"btn quiet") : ""}
+      ${button("passkey-remove","Remove",k.id,"btn quiet")}</div></div>`).join("")}
+      ${button("passkey-add","Add a passkey","","btn primary")}` : ""}</section>` : ""}
+    <section class="card"><h2>Sign-in password</h2><form data-form="password" class="form-grid">
     <label>Current password<input type="password" name="current" autocomplete="current-password" required></label>
     <label>New password<input type="password" name="password" autocomplete="new-password" required minlength="15"></label>
     <label>Confirm new password<input type="password" name="confirm" autocomplete="new-password" required minlength="15"></label>
@@ -1653,6 +1819,9 @@ function showAccountGate(message = "") {
   $("signup-button").hidden = !(session?.publicSignup || pending.invite);
   $("account-signin").elements.password.value = "";
   $("signin-error").textContent = "";
+  const available = supportsPasskeys();
+  $("passkey-signin").hidden = !available;
+  $("account-signin-button").textContent = available ? "Sign in with password" : "Sign in";
   $("account-signin").elements.username.focus();
 }
 function clearGate() {
@@ -1816,7 +1985,7 @@ function showForgot() {
     <fieldset class="form-grid"><legend>Reset with</legend>
     <label class="check"><input type="radio" name="method" value="phrase" checked>Recovery phrase (24 words)</label>
     <label class="check"><input type="radio" name="method" value="code">Reset code (smr1_)</label></fieldset>
-    <label id="phrase-field">Recovery phrase<textarea name="phrase" rows="4" autocomplete="off" spellcheck="false" required></textarea></label>
+    <label id="phrase-field">Recovery phrase${phraseField()}</label>
     <label id="code-field" hidden>Reset code<input name="code" autocomplete="off" spellcheck="false"></label>
     <label>New password<input type="password" name="password" autocomplete="new-password" required minlength="15"></label>
     <label>Confirm new password<input type="password" name="confirm" autocomplete="new-password" required minlength="15"></label>
@@ -1854,6 +2023,7 @@ async function showSignupKit() {
       "I saved both separately.",
       "Optional. Your password opens reviews on a new device. If you skip saving your backup and later lose your password, your saved reviews may be unrecoverable.", false,
     ) +
+    (supportsPasskeys() ? check("offerPasskey", "yes", "Set up a passkey after signup") : "") +
     `<div class="actions kit-actions"><button type="button" class="btn" data-act="signup-back">${icon("arrow-left")}Back</button><button class="btn primary">Create account</button></div>`;
   $("signup-credentials").hidden = true;
   $("signup-kit").hidden = false;
@@ -1877,7 +2047,7 @@ async function rotatePhrase() {
     `<p class="dialog-help">${r.phraseResetAvailable ? "The current phrase stops working for password reset and for reopening your saved reviews." : "The current phrase was already used to reset your password. It still reopens your saved reviews until you replace it."} Save the new phrase before continuing.</p>` +
       kitHtml(username) +
       (vaultJwk ? "" : key?.recoveryWrap
-        ? `<label>Current recovery phrase<textarea name="oldPhrase" rows="4" autocomplete="off" spellcheck="false" required></textarea></label>`
+        ? `<label>Current recovery phrase${phraseField("oldPhrase")}</label>`
         : key ? `<label>Existing review passphrase<input type="password" name="oldPassphrase" autocomplete="off" required></label>` : "") +
       savedCheck("I saved this new phrase separately."),
     async (f) => {
@@ -1928,7 +2098,7 @@ async function retireReviewPassphrase() {
   const keyring = await keyringModule();
   passwordForm("Retire old review passphrase",
     '<p>First confirm that your recovery phrase opens saved reviews in a fresh browser.</p>' +
-    '<label>Recovery phrase<textarea name="phrase" autocomplete="off" spellcheck="false" required></textarea></label>',
+    `<label>Recovery phrase${phraseField()}</label>`,
     async (fields) => {
       const proof = await recovery.phraseProof(fields.get("phrase"), canonical(session.user.username));
       const jwk = await recovery.unwrapPrivateKey(profile.recoveryWrap, proof.wrapKey, {
@@ -1968,10 +2138,23 @@ async function restoreReviews() {
   if (!profile.key || !profile.recoveryWrap)
     throw Error("There is no recoverable saved-review key.");
   const username = session.user.username;
+  if (supportsPasskeys() && profile.unlockPasskeys?.length) {
+    const save = await beginKeySave(() => session?.user?.username === username);
+    let key;
+    try {
+      key = await unlockWithPasskey(profile);
+    } catch { /* Offer the backup below. */ }
+    if (key) {
+      if (!profile.portable && !await save(profile, key))
+        throw Error("This browser could not save the key. Open Action Items to use it for this visit.");
+      clearReview();
+      return tell("Saved reviews unlocked in this browser.");
+    }
+  }
   modalForm(
     "Restore saved reviews",
     `<p class="dialog-help">Enter your recovery phrase to unlock saved reviews in this browser.</p>
-    <label>Recovery phrase<textarea name="phrase" rows="4" autocomplete="off" spellcheck="false" required></textarea></label>`,
+    <label>Recovery phrase${phraseField()}</label>`,
     async (f) => {
       const device = await deviceKeyModule();
       let remembered;
@@ -2136,6 +2319,14 @@ async function perform(name, id) {
         orgId = id;
         navigate("organizations");
         return;
+      case "passkey-add": return setupPasskey();
+      case "passkey-enable": return setupPasskey(undefined,id);
+      case "passkey-remove":
+        return passwordForm("Remove passkey", "<p>This passkey will lose access to Semality.</p>", async fields => {
+          await accountCall("/api/account/passkeys/remove",{id,currentPassword:fields.get("current")});
+          delete data.recovery;
+          return "Passkey removed.";
+        }, "Remove passkey", true);
       case "recovery-phrase":
         await rotatePhrase();
         return;
@@ -2771,7 +2962,7 @@ async function reloadContext() {
   if (page === "account") return load("billing", accountBilling, true);
   if (page === "administration" || isInferencePage(page)) return load("admin", adminState, true);
   if (page === "sharing") return load("shared", accountSharing, true);
-  if (page === "security") return load("recovery", accountRecovery, true);
+  if (page === "security") return load("recovery", securityStatus, true);
 }
 function handleError(err) {
   if (accounts && state && (err.status === 401 || err.code === "account_session_required")) {
@@ -2797,7 +2988,7 @@ function handleError(err) {
   if (accounts && err.code === "recovery_changed") {
     data.recovery = undefined;
     data.org = undefined;
-    void load("recovery", accountRecovery, true);
+    void load("recovery", securityStatus, true);
   }
   // After a lost session the gate copy already says why; nothing else is shown.
   if (accounts && !state && (err.status === 401 || err.code === "account_session_required")) return;
@@ -3058,6 +3249,9 @@ async function signup(form) {
     phraseDigest: kit.phraseDigest,
     resetCodeDigest: kit.codeDigest,
   },phrase);
+  const expiresAt = Date.now() + 5 * 60_000;
+  const options = form.elements.offerPasskey?.checked
+    ? await registrationOptions(form.elements.password.value).catch(() => null) : null;
   pending.invite = pending.inviteInfo = undefined;
   clearFields(form, ["password", "confirm"]);
   clearGate();
@@ -3079,6 +3273,7 @@ async function signup(form) {
     enrollmentFailed = true;
   }
   await showShell();
+  if (options) await setupPasskey(phrase, undefined, { options, expiresAt });
   if (enrollmentFailed) tell("Open Action Items to finish setting up review encryption.");
   await acceptOrgInvite();
 }
@@ -3173,6 +3368,20 @@ $("signin").addEventListener("submit", async (event) => {
   } finally {
     $("signin-button").disabled = false;
   }
+});
+$("passkey-signin").addEventListener("click", async () => {
+  $("passkey-signin").disabled = true;
+  $("signin-error").textContent = "";
+  try {
+    const message = await signInWithPasskey();
+    session = await accountSession();
+    await showShell();
+    await acceptOrgInvite();
+    if (message) tell(message);
+  } catch (err) {
+    $("signin-error").textContent = err.name === "NotAllowedError"
+      ? "Passkey sign-in was canceled or unavailable. Try again or use your password." : errorText(err);
+  } finally { $("passkey-signin").disabled = false; }
 });
 $("account-signin").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -3271,7 +3480,7 @@ setInterval(() => {
     // A view whose last load failed waits for the user's "Try again" instead
     // of polling a broken endpoint.
     if (page === "security" && !data.recovery?.failed)
-      return void load("recovery", accountRecovery);
+      return void load("recovery", securityStatus);
     if (page === "sharing")
       return session.multiTenant && !data.shared?.failed
         ? void load("shared", accountSharing)

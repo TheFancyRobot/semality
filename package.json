@@ -65,6 +65,7 @@
     "@modelcontextprotocol/server": "2.4.0",
     "@scure/bip39": "2.4.0",
     "@serenity-kit/opaque": "1.1.0",
+    "@simplewebauthn/server": "14.2.0",
     "@smithy/fetch-http-handler": "5.8.1",
     "effect": "4.1.7",
     "esbuild": "0.28.2",

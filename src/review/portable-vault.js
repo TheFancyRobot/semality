@@ -85,7 +85,7 @@ export async function createPortableVault(username, exportKey, recoveryKey) {
     raw.fill(0);
   }
 }
-async function slot(op, lease, key) {
+async function slot(op, lease, key, guard) {
   const db = await new Promise((resolve, reject) => {
     const r = indexedDB.open("semality-account-vault", 1);
     r.onupgradeneeded = () => r.result.createObjectStore("session");
@@ -94,20 +94,73 @@ async function slot(op, lease, key) {
   });
   try {
     return await new Promise((resolve, reject) => {
-      const tx = db.transaction("session", op === "get" ? "readonly" : "readwrite"),
-        store = tx.objectStore("session");
-      const request = op === "put" ? store.put({ lease, key }, "current") : store.get("current");
-      if (op === "forget")
-        request.onsuccess = () => {
-          if (!lease || request.result?.lease === lease) store.delete("current");
-        };
-      tx.oncomplete = () => resolve(request.result?.lease === lease ? request.result.key : null);
+      const reading = op === "get" || op === "generation";
+      const tx = db.transaction("session", reading ? "readonly" : "readwrite");
+      const store = tx.objectStore("session");
+      const request = store.get(op === "generation" || guard ? "generation" : "current");
+      let result = null;
+      request.onsuccess = () => {
+        if (op === "generation") result = request.result;
+        else if (op === "get") result = request.result?.lease === lease ? request.result.key : null;
+        else if (op === "forget") {
+          store.put(crypto.randomUUID(), "generation");
+          store.delete("current");
+        } else if (!guard || (guard.current() && request.result === guard.generation)) {
+          store.put({lease, key}, "current");
+          result = true;
+        }
+      };
+      tx.oncomplete = () => resolve(result);
       tx.onabort = () => reject(tx.error);
     });
   } finally {
     db.close();
   }
 }
+// Capture the lock before opening the authenticator. A lock in any tab and
+// the conditional key write are serialized in the same IndexedDB store.
+export async function beginPasskeyVaultUnlock(current = () => true) {
+  const generation = await slot("generation");
+  return async (key, lease) => {
+    if (!await slot("put", lease, key, {generation, current}))
+      throw new DOMException("Review unlock cancelled.", "AbortError");
+  };
+}
+
+export async function preparePasskeyVault(profile, wrappingKey, method, recipient) {
+  const {username, vault} = profile;
+  const box = method === "password" ? vault.password_wrap : vault.recovery_wrap;
+  if (!vault.password_wrap || !box || vault.recipient_id !== recipient.key?.keyId)
+    throw Error("Review vault changed");
+  const raw = await decrypt(wrappingKey, box, aad(username, vault.vault_id, method));
+  try {
+    const key = await importVault(raw);
+    const jwk = await readLegacyJwk(recipient, key, vault);
+    return {
+      jwk,
+      async wrap(prf, id) {
+        const sealed = await changeWrap(wrappingKey, box, method, prf, "passkey/" + id, username, vault.vault_id);
+        return "vault1." + vault.vault_id + "." + sealed;
+      },
+    };
+  } finally { raw.fill(0); }
+}
+
+export async function openPasskeyVault(box, prf, id, state, recipient, save) {
+  const [version, vaultId, sealed] = box.split(".");
+  const {vault, username, lease} = state;
+  if (version !== "vault1" || !vault?.password_wrap || vault.vault_id !== vaultId ||
+      vault.recipient_id !== recipient.key?.keyId) throw Error("Review vault changed");
+  const raw = await decrypt(prf, sealed, aad(username, vaultId, "passkey/" + id));
+  try {
+    const key = await importVault(raw);
+    const jwk = await readLegacyJwk(recipient, key, vault);
+    const legacyKey = await (await import("./keyring.js")).importPrivate(jwk);
+    await save(key, lease);
+    return legacyKey;
+  } finally { raw.fill(0); }
+}
+
 export async function openPortableVault(username, exportKey, profile) {
   const row = profile.vault;
   if (!row || !row.password_wrap || profile.username !== username) return null;
@@ -174,11 +227,14 @@ export async function openLegacyJwk(profile) {
   const current = await unlockedVaultKey();
   const row = current?.profile.vault;
   if (!row || row.recipient_id !== profile.key.keyId) return null;
+  return readLegacyJwk(profile, current.key, row);
+}
+async function readLegacyJwk(profile, key, row) {
   const { readPrivateBytes } = await import("./keyring.js");
   const raw = await decrypt(
-    current.key,
+    key,
     row.recipient_wrap,
-    aad("recipient", current.vaultId, profile.tenant, profile.recipient, row.recipient_id),
+    aad("recipient", row.vault_id, profile.tenant, profile.recipient, row.recipient_id),
   );
   try {
     return await readPrivateBytes(raw, profile.key.publicKey, row.recipient_id);

@@ -32,6 +32,7 @@ const files: Record<string, string> = {
   "vendor/hpke/review.wasm": "application/wasm",
   "keyring.js": "text/javascript; charset=utf-8",
   "portable-vault.js": "text/javascript; charset=utf-8",
+  "passkeys.js": "text/javascript; charset=utf-8",
   "device-key.js": "text/javascript; charset=utf-8",
   "recovery.js": "text/javascript; charset=utf-8",
   "triage.js": "text/javascript; charset=utf-8",
