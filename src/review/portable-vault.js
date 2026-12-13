@@ -11,10 +11,15 @@ const aad = (...parts) => utf8.encode(JSON.stringify(["semality/portable-vault/v
 // Keep a memory-only session when the browser disables IndexedDB.
 let memorySession = null;
 let epoch = 0;
+let lockController = new AbortController();
+export const vaultLockSignal = () => lockController.signal;
 export const vaultLockGeneration = () => epoch;
 function invalidate() {
   epoch++;
   memorySession = null;
+  const previous = lockController;
+  lockController = new AbortController();
+  previous.abort();
 }
 const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("semality-vault-lock") : null;
 channel?.addEventListener("message", event => {

@@ -2166,41 +2166,53 @@ async function perform(name, id) {
         await replaceCode();
         return;
       case "protect-history": {
-        const profile = await accountReviewKey();
         const portable = await import("/review/portable-vault.js");
+        const lock = portable.vaultLockSignal();
+        const profile = await accountReviewKey();
+        lock.throwIfAborted();
         const key = await portable.openLegacyRecipient(profile);
         if (!key) throw Error("Sign in with your account password and unlock your existing saved reviews first.");
         const { managedHybrid, confirmArchive, InvalidArchivedReview } = await import("/review/hybrid.js");
         const hybrid = await managedHybrid(profile,key,accountCall);
         if (!hybrid) throw Error("Finish setting up one-password review unlock first.");
         const vault = {...profile, key, keyId:profile.key.keyId, hybrid};
+        lock.addEventListener("abort", hybrid.clear, {once:true});
         try {
+          lock.throwIfAborted();
           let cursor = null, upgraded = 0, skipped = 0;
           do {
+            lock.throwIfAborted();
             const batch = await act("review.protect-history",{cursor});
             skipped += batch.oversized ?? 0;
             if (batch.prepared.length) {
               const confirmations = [];
               for (const item of batch.prepared) {
+                lock.throwIfAborted();
                 try { confirmations.push(await confirmArchive(vault,item)); }
                 catch (error) {
                   if (!(error instanceof InvalidArchivedReview)) throw error;
                   skipped++;
                 }
               }
+              lock.throwIfAborted();
               const committed = await act("review.protect-history",{cursor,confirmations});
               if (committed.upgraded !== confirmations.length) throw Error("Saved reviews changed. Run the upgrade again to resume.");
               upgraded += committed.upgraded;
             }
             cursor = batch.next;
           } while (cursor);
+          lock.throwIfAborted();
           const {openFollowUps} = await import("/review/follow-ups.js");
           const local = await openFollowUps("",profile,{...vault,hybridActive:true});
           const followUps = await local.records(true);
+          lock.throwIfAborted();
           tell("Upgraded " + upgraded + " saved review records. " +
             (skipped ? skipped + " could not be upgraded and retain their original encryption. " : "") +
             "Verified " + followUps.length + " follow-ups in this browser.");
-        } finally { hybrid.clear(); }
+        } finally {
+          lock.removeEventListener("abort", hybrid.clear);
+          hybrid.clear();
+        }
         return;
       }
       case "restore-reviews":

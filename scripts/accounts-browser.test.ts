@@ -357,6 +357,37 @@ test(
     );
     assert.equal(stored.length, 1);
     const keyId = stored[0]!.key_id;
+    const archiveTab = await ownerCtx.newPage();
+    const archiveStarted = Promise.withResolvers<void>();
+    const finishPage = Promise.withResolvers<void>();
+    let archiveRequests = 0;
+    try {
+      await archiveTab.goto(base + "/dashboard/security");
+      const lockObserved = await archiveTab.evaluateHandle(async () =>
+        (await import(String("/review/portable-vault.js"))).vaultLockSignal());
+      await archiveTab.route("**/api/workspace/actions", async route => {
+        if (route.request().postDataJSON().action !== "review.protect-history") return route.continue();
+        archiveRequests++;
+        if (archiveRequests === 1) {
+          archiveStarted.resolve();
+          await finishPage.promise;
+        }
+        await route.fulfill({json:{prepared:[],upgraded:0,next:archiveRequests === 1 ? "next" : null}});
+      });
+      await archiveTab.getByRole("button",{name:"Upgrade saved review encryption"}).click();
+      await archiveStarted.promise;
+      await owner.evaluate(async () =>
+        (await import(String("/review/portable-vault.js"))).forgetPortableVault({explicit:true}));
+      await archiveTab.waitForFunction(signal => signal.aborted, lockObserved);
+      finishPage.resolve();
+      await archiveTab.locator("#notice").waitFor({state:"visible"});
+      assert.equal(archiveRequests,1);
+      assert.doesNotMatch(await archiveTab.locator("#notice").innerText(), /Upgraded [0-9]+ saved review/);
+    } finally {
+      finishPage.resolve();
+      await archiveTab.close();
+    }
+
     const envelope = stored[0]!.digest;
     const profile = await demo.run(identity.recoveryProfile(ownerId));
     assert.equal(profile.hasKey, true);
