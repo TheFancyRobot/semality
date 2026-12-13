@@ -92,7 +92,7 @@ Bootstrap the first operator through a one-time local CLI flow. Require authenti
 
 Track import lag by provider/scope, stalled jobs, index backlog, fallback rate, disclosure volume, audit failures, and latency during backfill. Use bounded tag cardinality and a content-free telemetry allowlist. Export only when the caller, provider terms and retention policy permit it. Apply deletion across payloads, search data, derived artifacts and backups. Gate restored data on reconciliation with current deletion records. External event delivery can be added later by authorizing the subscriber and projecting data at delivery time.
 
-The isolated mailbox restore creates the API, writer and dashboard PostgreSQL roles before loading the archive. All three use `NOLOGIN` during validation. The dashboard inherits the writer role as it does in the source database.
+The Foundation CI job runs the isolated mailbox restore against the current schema. The restore creates the API, writer and dashboard PostgreSQL roles before loading the archive. All three use `NOLOGIN` during validation. The dashboard inherits the writer role as it does in the source database.
 
 ### Planned single-password access to managed reviews
 

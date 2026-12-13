@@ -92,4 +92,4 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:5002/health >/dev/null
-          npm run test:mailbox-native -- --report-worker
+          npm run test:mailbox-native -- --report-worker --recovery
