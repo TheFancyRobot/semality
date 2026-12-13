@@ -178,7 +178,9 @@ export async function verifyFixtureRecovery(
         .trim(),
       "none",
     );
-    sql("CREATE ROLE gateway_api NOLOGIN; CREATE ROLE gateway_writer NOLOGIN;");
+    sql(`CREATE ROLE gateway_api NOLOGIN;
+      CREATE ROLE gateway_writer NOLOGIN;
+      CREATE ROLE gateway_dashboard NOLOGIN IN ROLE gateway_writer;`);
     const restoreStart = performance.now();
     const dump = openArchive(sealed, snapshot.key);
     try {
@@ -204,9 +206,9 @@ export async function verifyFixtureRecovery(
     const restoreMs = Math.round(performance.now() - restoreStart);
     assert.equal(
       sql(
-        "SELECT count(*) FROM pg_roles WHERE rolname IN ('gateway_api','gateway_writer') AND rolcanlogin",
+        "SELECT count(*) FROM pg_roles WHERE rolname IN ('gateway_api','gateway_writer','gateway_dashboard') AND NOT rolcanlogin",
       ),
-      "0",
+      "3",
     );
     assert.equal(sql("SELECT count(*) FROM mailbox_connections"), "2");
     const deliveryState = () =>
