@@ -51,8 +51,11 @@ test("the sample review opens the selected fictional original in another tab", {
   const passphrase = randomBytes(18).toString("hex");
   await page.getByLabel("Review passphrase", { exact: true }).fill(passphrase);
   await page.getByLabel("Confirm passphrase").fill(passphrase);
-  const firstListing = page.waitForResponse(response =>
-    new URL(response.url()).pathname === "/v1/messages/list" && response.request().postDataJSON()?.receivedRange);
+  const firstListing = page.waitForResponse(async response =>
+    new URL(response.url()).pathname === "/v1/messages/list" &&
+    response.request().postDataJSON()?.queueCache === true &&
+    response.request().postDataJSON()?.receivedRange &&
+    response.ok() && (await response.json()).messages.length >= 2);
   await page.getByRole("button", { name: "Create encryption key" }).click();
   const missing = (await (await firstListing).json()).messages[1];
   const missedId = missing.messageId;
