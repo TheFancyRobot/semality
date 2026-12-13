@@ -76,7 +76,7 @@ The foundation implements embedding jobs in PostgreSQL. A message write and its 
 
 ## Operations and deployment
 
-GitHub protects the default branch from deletion and force pushes. Repository administrators retain direct push access. Changes from other writers require a reviewed pull request. CI runs on GitHub-hosted runners with read-only repository access, uses actions pinned to immutable commits, and requires maintainer approval to run code from outside collaborators' forks. GitHub also scans pushes for supported secrets and limits concurrent pull requests from each outside contributor.
+All changes to the default branch go through pull requests, including changes made by repository administrators. GitHub protects the branch from deletion and force pushes. CI runs on GitHub-hosted runners with read-only repository access, uses actions pinned to immutable commits, and requires maintainer approval to run code from outside collaborators' forks. GitHub also scans pushes for supported secrets and limits concurrent pull requests from each outside contributor.
 
 For hosted SOC 2 readiness, privileged access changes, support access, sensitive disclosures, key lifecycle operations, and policy changes need attributable, timestamped records. Where a cloud key service or identity provider performs the operation, use its native audit record. Link a running deployment to its reviewed commit, CI results and immutable image digest. Allow the hosted operator to send records to an access-restricted evidence destination outside the application role's write authority. Keep the self-host deployment functional without a hosted evidence service. [Control owners and evidence](hosted-assurance.md)
 
