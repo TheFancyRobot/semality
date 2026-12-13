@@ -44,7 +44,7 @@ export const protectReviewHistory = (o: Owner, recipient: string, session: Buffe
     if (!Array.isArray(confirmations) || confirmations.length > 5 ||
       confirmations.some(s => typeof s !== "string" || !/^[a-f0-9]{64}$/.test(s))) return yield* failure(400,"invalid_confirmation");
     for (const s of confirmations) proofs.add(s);
-  } else yield* db`DELETE FROM review_archive_staging WHERE session_digest=${session} OR expires_at<now()`;
+  } else yield* db`DELETE FROM review_archive_staging WHERE expires_at<=now()`;
   const prepared: { account: string; object: string; type: string; envelope: string }[] = [];
   const [key] = yield* db<{ key_id: string; active_hybrid_id: string; public_key: string }>`
     SELECT k.key_id,k.active_hybrid_id,h.public_key FROM review_keys k JOIN review_hybrid_keys h
@@ -116,9 +116,15 @@ export const protectReviewHistory = (o: Owner, recipient: string, session: Buffe
             const [fresh] = yield* readThreadReviews(o.tenant, account, [object], true);
             if (fresh?.version !== fingerprint || !fresh || !("envelope" in fresh.result) || fresh.result.envelope !== original) return false;
           }
-          yield* db`INSERT INTO review_archive_staging (session_digest,kind,bucket,id,key_id,original_hash,confirmation_hash,envelope)
-            VALUES (${session},${p.kind},${c.bucket},${c.id},${key.active_hybrid_id},${digest},${confirmation},${wrapped}) ON CONFLICT DO NOTHING`;
-          prepared.push({ account,object,type:types[p.kind],envelope:wrapped });
+          yield* db`DELETE FROM review_archive_staging WHERE ${staging}
+            AND (key_id<>${key.active_hybrid_id} OR original_hash<>${digest})`;
+          const [inserted] = yield* db<{envelope:string}>`INSERT INTO review_archive_staging
+            (session_digest,kind,bucket,id,key_id,original_hash,confirmation_hash,envelope)
+            VALUES (${session},${p.kind},${c.bucket},${c.id},${key.active_hybrid_id},${digest},${confirmation},${wrapped})
+            ON CONFLICT DO NOTHING RETURNING envelope`;
+          const staged = inserted ?? (yield* db<{envelope:string}>`SELECT envelope FROM review_archive_staging
+            WHERE ${staging} AND key_id=${key.active_hybrid_id} AND original_hash=${digest} AND expires_at>now()`)[0];
+          if (staged) prepared.push({ account,object,type:types[p.kind],envelope:staged.envelope });
           return false;
         }
         if (!proofs.size) return false;

@@ -117,6 +117,7 @@ test("hybrid activation and verified archive batches preserve messages, labels, 
     return createHash("sha256").update(ticket).update("\0").update(inner).digest("hex");
   };
   let batch = await run(null);
+  assert.deepEqual((await run(null)).prepared,batch.prepared);
   assert.equal(batch.prepared.length,2);
   assert.equal((await run(null,["1".repeat(64)])).upgraded,0);
   const oldDigest = createHash("sha256").update(envelopes[0]).digest("hex");
