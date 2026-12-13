@@ -1244,6 +1244,7 @@ export function mountReview(root) {
         }
         const actions = pane.querySelector(".reader-actions");
         if (actions) paintDisposition(next, pane.querySelector(".reader-top"), actions);
+        if (conversation?.key === conversationKey(next.ref)) conversation.select(next);
       }
       readerItem = next;
     };
@@ -1960,14 +1961,14 @@ export function mountReview(root) {
     const members = new Map(), extra = new Map();
     function select(next) {
       selected = next;
-      reviewStatus.textContent = threadStatus.get(key) ?? "";
+      setText(reviewStatus, threadStatus.get(key) ?? "");
       for (const b of entries.children) {
         const isSelected = b.dataset.key === next.key;
-        b.setAttribute("aria-current", String(isSelected));
+        setAttribute(b, "aria-current", String(isSelected));
         const status = ui.notes.get(b.dataset.key)?.status;
         const label = currentItem(b.dataset.key)?.label;
-        b.querySelector("small").textContent = [isSelected ? "Selected" : "", status === "done" ? "Completed" :
-          status === "dismissed" ? "Dismissed" : label].filter(Boolean).join(" · ");
+        setText(b.querySelector("small"), [isSelected ? "Selected" : "", status === "done" ? "Completed" :
+          status === "dismissed" ? "Dismissed" : label].filter(Boolean).join(" · "));
       }
     }
     conversation = {key, panel, controller, extra, select};

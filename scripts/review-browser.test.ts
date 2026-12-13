@@ -526,8 +526,21 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   const pinnedEditor = await pinnedDraft.elementHandle();
   await secondTab.getByRole("button",{name:"Mark done",exact:true}).click();
   await secondTab.getByText("Marked done.",{exact:true}).waitFor();
-  await page.locator("#refresh").click();
+  const delayedListing = Promise.withResolvers<void>();
+  const listPattern = "**/v1/messages/list";
+  const holdChronology = async (route: import("playwright").Route) => {
+    if (route.request().postDataJSON().receivedRange) await delayedListing.promise;
+    await route.fallback();
+  };
+  await page.route(listPattern, holdChronology);
+  const member = timeline.getByRole("button",{name:/Choose the cover/}).locator("small");
+  try {
+    await page.locator("#refresh").click();
+    await member.waitFor();
+  } finally { delayedListing.resolve(); }
+  await page.unroute(listPattern, holdChronology);
   await page.locator("#reader .reader-top").getByText("Completed",{exact:true}).waitFor();
+  await member.filter({hasText:"Selected · Completed"}).waitFor();
   await page.getByRole("button",{name:"Reopen",exact:true}).waitFor();
   assert.equal(await pinnedDraft.inputValue(),"Cross-tab draft.");
   assert.ok(await pinnedEditor!.evaluate(node => node.isConnected));
@@ -541,6 +554,8 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   await page.getByRole("button",{name:"Attention 1",exact:true}).waitFor();
   await selected();
   await page.getByRole("button",{name:"Mark done",exact:true}).waitFor();
+  await member.waitFor();
+  assert.doesNotMatch(await member.innerText(),/Completed/);
   assert.ok(await pinnedEditor!.evaluate(node => node.isConnected));
   await pinnedEditor!.dispose();
   await page.getByRole("button",{name:"Attention 1",exact:true}).click();
