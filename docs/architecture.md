@@ -143,3 +143,7 @@ The managed reader must await recipient setup and surface a retry if the encrypt
 While review cards load, the summary should show the checked and total message counts. Updating that count must preserve the mounted conversation rows, keyboard focus and SVG icons.
 
 On narrow screens the workspace menu contains the appearance control. The header keeps the navigation button and current location. Ordinary personal views omit the redundant status label. In an organization, the workspace selector shows the current organization in place of a duplicate breadcrumb. Sample views retain their explicit label.
+
+### Password-first sign-in with optional passkeys
+
+The account password remains the primary sign-in and portable vault unlock method. An enrolled passkey can authenticate the account. If its authenticator supports PRF, the owner can also link it to the portable vault after confirming the current password in the browser. The browser binds the encrypted vault key to its owner, vault and credential and verifies the wrap before saving it. Opening that same vault gives access to its active hybrid and historical recipients. Legacy credentials retain their existing recipient wrap. Lock, sign-out and session replacement must fence in-flight passkey unlocks.
