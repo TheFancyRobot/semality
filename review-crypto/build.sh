@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+export GOENV=off GOFLAGS= GOEXPERIMENT= GOWORK=off GOWASM= GOTOOLCHAIN=local
 if [ "$(go env GOVERSION)" != go1.27.5 ]; then
   echo "Use Go 1.27.5 to reproduce the review encryption module." >&2
   exit 1

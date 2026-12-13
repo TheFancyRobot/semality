@@ -180,3 +180,7 @@ Vault unlock and lock queue generation reads and deletions in the same origin-wi
 
 Two archive preparations for the same session and original ciphertext share the same unexpired staged envelope. Confirmation always refers to the ticket that was persisted for that record.
 The paged queue regression checks row and icon identity during loading. It checks the combined source, provider and historical limit notices after the final page has rendered.
+
+Vault, workspace and recipient registration serialize changes to the hybrid write requirement. An enrollment response applies only to the challenge that produced it. Encrypted reports and pending unlocks recheck the local lock before displaying content. A backup phrase opens the matching portable vault locally.
+
+Archive upgrades check ticket expiry at consumption, retain unreadable records and continue verifying the rest of the page. The owner can retry a changed follow-up. Server encryption queues independent requests and enforces the same envelope size limit as the browser bridge.

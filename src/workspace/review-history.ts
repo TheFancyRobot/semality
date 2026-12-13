@@ -6,7 +6,7 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { hybridEnrollmentEnabled } from "../identity/hybrid-review.ts";
 import { failure } from "../errors.ts";
-import { publicRecipient, sealHybridRecord } from "../review-hpke.ts";
+import { publicRecipient, ReviewTooLarge, sealHybridRecord } from "../review-hpke.ts";
 import { openReportRun } from "../tasks/report-runner.ts";
 import { reportPilotEnabled } from "../tasks/report-store.ts";
 import { readThreadReviews } from "./thread-reviews.ts";
@@ -44,7 +44,8 @@ export const protectReviewHistory = (o: Owner, recipient: string, session: Buffe
     if (!Array.isArray(confirmations) || confirmations.length > 5 ||
       confirmations.some(s => typeof s !== "string" || !/^[a-f0-9]{64}$/.test(s))) return yield* failure(400,"invalid_confirmation");
     for (const s of confirmations) proofs.add(s);
-  } else yield* db`DELETE FROM review_archive_staging WHERE expires_at<=now()`;
+  } else yield* db`DELETE FROM review_archive_staging WHERE expires_at<=clock_timestamp()`;
+  let oversized = 0;
   const prepared: { account: string; object: string; type: string; envelope: string }[] = [];
   const [key] = yield* db<{ key_id: string; active_hybrid_id: string; public_key: string }>`
     SELECT k.key_id,k.active_hybrid_id,h.public_key FROM review_keys k JOIN review_hybrid_keys h
@@ -110,8 +111,9 @@ export const protectReviewHistory = (o: Owner, recipient: string, session: Buffe
           const wrapped = yield* Effect.tryPromise({
             try: () => sealHybridRecord(key.active_hybrid_id,pub,o.tenant,recipient,account,object,
             types[p.kind]+"/archive-v1",{jwe:original,ticket},"srev2a"),
-            catch: () => failure(503,"review_encryption_failed"),
-          });
+            catch: (error) => error instanceof ReviewTooLarge ? error : failure(503,"review_encryption_failed"),
+          }).pipe(Effect.catchIf(error => error instanceof ReviewTooLarge, () => Effect.succeed(null)));
+          if (wrapped === null) { oversized++; return false; }
           if (p.kind === "thread") {
             const [fresh] = yield* readThreadReviews(o.tenant, account, [object], true);
             if (fresh?.version !== fingerprint || !fresh || !("envelope" in fresh.result) || fresh.result.envelope !== original) return false;
@@ -123,14 +125,14 @@ export const protectReviewHistory = (o: Owner, recipient: string, session: Buffe
             VALUES (${session},${p.kind},${c.bucket},${c.id},${key.active_hybrid_id},${digest},${confirmation},${wrapped})
             ON CONFLICT DO NOTHING RETURNING envelope`;
           const staged = inserted ?? (yield* db<{envelope:string}>`SELECT envelope FROM review_archive_staging
-            WHERE ${staging} AND key_id=${key.active_hybrid_id} AND original_hash=${digest} AND expires_at>now()`)[0];
+            WHERE ${staging} AND key_id=${key.active_hybrid_id} AND original_hash=${digest} AND expires_at>clock_timestamp()`)[0];
           if (staged) prepared.push({ account,object,type:types[p.kind],envelope:staged.envelope });
           return false;
         }
         if (!proofs.size) return false;
         const [verified] = yield* db<{envelope:string}>`DELETE FROM review_archive_staging WHERE ${staging}
           AND key_id=${key.active_hybrid_id} AND original_hash=${digest} AND confirmation_hash IN ${db.in([...proofs])}
-          AND expires_at>now() RETURNING envelope`;
+          AND expires_at>clock_timestamp() RETURNING envelope`;
         if (!verified) return false;
         const wrapped = verified.envelope;
         if (message) {
@@ -160,5 +162,5 @@ export const protectReviewHistory = (o: Owner, recipient: string, session: Buffe
   const nextKind = kinds[kinds.indexOf(p.kind) + 1];
   const last = candidates.at(-1);
   const next = candidates.length === 5 && last ? { kind: p.kind, ...last } : nextKind ? firstPosition(nextKind) : null;
-  return { prepared, upgraded, next: next && pack(o, cursorName, JSON.stringify(next)) };
+  return { prepared, upgraded, ...(oversized && {oversized}), next: next && pack(o, cursorName, JSON.stringify(next)) };
 });

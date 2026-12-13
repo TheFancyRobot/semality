@@ -747,9 +747,12 @@ function paintOpenedReport(run, report) {
 async function openReport(run) {
   const workspace = state.workspace;
   const user = session.user.id;
+  const { vaultLockGeneration } = await import("/review/portable-vault.js");
+  const generation = vaultLockGeneration();
   let profile = await accountReviewKey();
   if (!profile.key) throw Error("Set up your review key before opening a saved report.");
-  const show = async (key) => {
+  const show = async (key, generation) => {
+    if (generation !== vaultLockGeneration()) return;
     const sealed = await act("report.open", { id: run.id, taskId: run.task_id });
     let hybrid;
     try {
@@ -758,7 +761,7 @@ async function openReport(run) {
         hybrid = await managedHybrid(profile, key, accountCall);
       }
       const report = await openTaskReport({ ...profile, keyId: profile.key.keyId, key, hybrid }, sealed);
-      if (state?.workspace === workspace && session?.user?.id === user) paintOpenedReport(run, report);
+      if (generation === vaultLockGeneration() && state?.workspace === workspace && session?.user?.id === user) paintOpenedReport(run, report);
     } finally {
       hybrid?.clear();
     }
@@ -766,15 +769,15 @@ async function openReport(run) {
   const saved = profile.passwordUnlock
     ? await (await import("/review/portable-vault.js")).openLegacyRecipient(profile)
     : await rememberedKey(profile);
-  if (saved) return show(saved);
+  if (saved) return show(saved,generation);
   const canUsePasskey = supportsPasskeys() && profile.unlockPasskeys?.length;
   const openWithPasskey = async () => {
-    const current = () => state?.workspace === workspace && session?.user?.id === user;
+    const current = () => generation === vaultLockGeneration() && state?.workspace === workspace && session?.user?.id === user;
     const save = await beginKeySave(current);
     const key = await unlockWithPasskey(profile, current);
     if (!current()) return;
     if (!profile.portable) await save(profile, key);
-    await show(key);
+    await show(key,generation);
   };
   if (profile.passwordUnlock) {
     modalForm("Unlock saved report",
@@ -785,7 +788,7 @@ async function openReport(run) {
         profile = await accountReviewKey();
         const key = await (await import("/review/portable-vault.js")).openLegacyRecipient(profile);
         if (!key) throw Error("The review key changed. Reopen this report.");
-        await show(key);
+        await show(key,generation);
         return "";
       }, "Unlock");
     $("report-passkey")?.addEventListener("click", async (event) => {
@@ -808,7 +811,7 @@ async function openReport(run) {
       const { key } = profile.recoveryWrap
         ? await restoreKey(profile, secret, session.user.username)
         : await unlockKey(profile, secret);
-      await show(key);
+      await show(key,generation);
       return "";
     }, "Unlock");
 }
@@ -2370,17 +2373,24 @@ async function perform(name, id) {
         const portable = await import("/review/portable-vault.js");
         const key = await portable.openLegacyRecipient(profile);
         if (!key) throw Error("Sign in with your account password and unlock your existing saved reviews first.");
-        const { managedHybrid, confirmArchive } = await import("/review/hybrid.js");
+        const { managedHybrid, confirmArchive, InvalidArchivedReview } = await import("/review/hybrid.js");
         const hybrid = await managedHybrid(profile,key,accountCall);
         if (!hybrid) throw Error("Finish setting up one-password review unlock first.");
         const vault = {...profile, key, keyId:profile.key.keyId, hybrid};
         try {
-          let cursor = null, upgraded = 0;
+          let cursor = null, upgraded = 0, skipped = 0;
           do {
             const batch = await act("review.protect-history",{cursor});
+            skipped += batch.oversized ?? 0;
             if (batch.prepared.length) {
               const confirmations = [];
-              for (const item of batch.prepared) confirmations.push(await confirmArchive(vault,item));
+              for (const item of batch.prepared) {
+                try { confirmations.push(await confirmArchive(vault,item)); }
+                catch (error) {
+                  if (!(error instanceof InvalidArchivedReview)) throw error;
+                  skipped++;
+                }
+              }
               const committed = await act("review.protect-history",{cursor,confirmations});
               if (committed.upgraded !== confirmations.length) throw Error("Saved reviews changed. Run the upgrade again to resume.");
               upgraded += committed.upgraded;
@@ -2389,8 +2399,10 @@ async function perform(name, id) {
           } while (cursor);
           const {openFollowUps} = await import("/review/follow-ups.js");
           const local = await openFollowUps("",profile,{...vault,hybridActive:true});
-          await local.records(true);
-          tell("Upgraded " + upgraded + " saved review records. This browser’s follow-ups are up to date.");
+          const followUps = await local.records(true);
+          tell("Upgraded " + upgraded + " saved review records. " +
+            (skipped ? skipped + " could not be upgraded and retain their original encryption. " : "") +
+            "Verified " + followUps.length + " follow-ups in this browser.");
         } finally { hybrid.clear(); }
         return;
       }

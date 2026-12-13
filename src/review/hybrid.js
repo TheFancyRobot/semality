@@ -185,13 +185,22 @@ export async function managedHybrid(profile, legacyKey, call, readVault) {
 
 // Confirm both layers and the exact old ciphertext on this device before the
 // server can commit its own immutable staged envelope.
+export class InvalidArchivedReview extends Error {}
+
 export async function confirmArchive(vault, staged) {
   const { openLegacyRecord } = await import("./keyring.js");
   const {account,object,type,envelope} = staged;
   const ref = {accountId:account,messageId:object};
   const {jwe:old,ticket} = await openHybridRecord(vault,ref,envelope,type + "/archive-v1","srev2a");
-  if (typeof old !== "string" || typeof ticket !== "string" || !/^[a-zA-Z0-9_-]{43}$/.test(ticket)) throw Error("Invalid archived review");
-  await openLegacyRecord(vault,ref,old,type);
+  if (typeof old !== "string" || typeof ticket !== "string" || !/^[a-zA-Z0-9_-]{43}$/.test(ticket)) throw new InvalidArchivedReview("Invalid archived review");
+  try {
+    await openLegacyRecord(vault,ref,old,type);
+  } catch (error) {
+    if (error.code === "ERR_JWE_DECRYPTION_FAILED" || error.code === "ERR_JWE_INVALID" ||
+        error.code === "ERR_JOSE_ALG_NOT_ALLOWED" || error instanceof SyntaxError ||
+        error.message === "Review source mismatch") throw new InvalidArchivedReview("Invalid archived review");
+    throw error;
+  }
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",utf8.encode(ticket+"\0"+old)));
   return digest.toHex();
 }
