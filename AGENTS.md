@@ -8,6 +8,8 @@ For Action Items or training changes, also read [ADR 0006 · Interim routing and
 
 For summary or Tasks work, read [Summary task dependencies and open product decisions](docs/summary-tasks.md).
 
+Push changes to a topic branch and open a pull request for `main`. Leave the merge to the maintainer. Never push directly to `main` or use admin privileges to bypass review or weaken branch protection to land a change.
+
 ## Documentation workflow
 
 All agents must follow these steps for every change.

@@ -1,14 +1,20 @@
 import { catalogExplanation, changedModelSelections, hydrateModelSelections } from "./model-catalog.js";
 import { emailTypes, attentionLabels } from "../../review/email-types.js";
 import { priorities, actions } from "../../review/training-labels.js";
+import { newPassword } from "./opaque-client.js";
 import { mountReview } from "../../review/review.js";
 import { rememberedKey, restoreKey } from "/review/device-key.js";
 import { openTaskReport, originalURL, unlockKey } from "/review/keyring.js";
 import {
   accountInvite,
+  adoptVault,
+  restoreVault,
+  transferHistoricRecipient,
+  recoveryVaultFields,
   accountCall,
   accountBilling,
   accountLogin,
+  unlockWithPassword,
   accountLogout,
   accountOrganizations,
   accountPasswordChange,
@@ -736,15 +742,39 @@ function paintOpenedReport(run, report) {
 async function openReport(run) {
   const workspace = state.workspace;
   const user = session.user.id;
-  const profile = await accountReviewKey();
+  let profile = await accountReviewKey();
   if (!profile.key) throw Error("Set up your review key before opening a saved report.");
   const show = async (key) => {
     const sealed = await act("report.open", { id: run.id, taskId: run.task_id });
-    const report = await openTaskReport({ ...profile, keyId: profile.key.keyId, key }, sealed);
-    if (state?.workspace === workspace && session?.user?.id === user) paintOpenedReport(run, report);
+    let hybrid;
+    try {
+      if (/^srev2a?\./.test(sealed.envelope)) {
+        const { managedHybrid } = await import("/review/hybrid.js");
+        hybrid = await managedHybrid(profile, key, accountCall);
+      }
+      const report = await openTaskReport({ ...profile, keyId: profile.key.keyId, key, hybrid }, sealed);
+      if (state?.workspace === workspace && session?.user?.id === user) paintOpenedReport(run, report);
+    } finally {
+      hybrid?.clear();
+    }
   };
-  const saved = await rememberedKey(profile);
+  const saved = profile.passwordUnlock
+    ? await (await import("/review/portable-vault.js")).openLegacyRecipient(profile)
+    : await rememberedKey(profile);
   if (saved) return show(saved);
+  if (profile.passwordUnlock) {
+    modalForm("Unlock saved report",
+      '<label>Account password<input name="password" required type="password" autocomplete="current-password"></label>',
+      async (form) => {
+        await unlockWithPassword(form.get("password"));
+        profile = await accountReviewKey();
+        const key = await (await import("/review/portable-vault.js")).openLegacyRecipient(profile);
+        if (!key) throw Error("The review key changed. Reopen this report.");
+        await show(key);
+        return "";
+      }, "Unlock");
+    return;
+  }
   modalForm("Unlock saved report",
     `<label>${profile.recoveryWrap ? "Recovery phrase" : "Review passphrase"}<input name="secret" required type="password" autocomplete="off"></label>`,
     async (form) => {
@@ -866,18 +896,21 @@ function security() {
       (r ? retryButton("recovery") : "")
     );
   }
-  const keyState = !r.hasReviewKey
+  const keyState = r.opaqueEnrolled && r.hasReviewKey && !r.needsRecipientTransfer && !r.needsVaultRecovery ? ["Password unlock", ""] : !r.hasReviewKey
     ? ["No key yet", "dim"]
     : r.reviewKeyRecoverable
       ? ["Recoverable", ""]
       : ["Locked", "warn"];
-  const keyCopy = !r.hasReviewKey
+  const keyCopy = r.needsVaultRecovery ? "Use your backup recovery phrase to restore password access to saved reviews." : r.opaqueEnrolled && !r.needsRecipientTransfer ? "Your account password opens reviews on your devices. Keep a recovery phrase as a backup if you lose your password." : !r.hasReviewKey
     ? "Open Action Items with your recovery phrase to set up your saved-review key."
     : r.reviewKeyRecoverable
       ? "Use your recovery phrase to unlock saved reviews in a new browser. This browser can remember your key."
       : "Your original review passphrase opens this older key. Rotate your recovery phrase to link it to saved reviews.";
   return (
     base +
+    (r.needsVaultRecovery ? `<section class="card"><h2>Restore saved reviews</h2><p>Use your backup phrase once to reconnect your saved reviews after resetting your password.</p>${button("restore-vault","Restore reviews")}</section>` : "") +
+    (r.needsRecipientTransfer ? `<section class="card"><h2>Transfer existing reviews</h2><p>Open your original review key once to link it to your account password.</p>${button("transfer-reviews","Transfer reviews")}</section>` : "") +
+    (!r.opaqueEnrolled ? `<section class="card"><h2>Review unlock</h2><p>${r.phraseResetAvailable ? "Choose a new account password and enter your backup phrase once to bring existing reviews with you." : "Set up a new backup phrase in the recovery kit. Then enable one-password sign-in to transfer existing reviews."}</p>${r.phraseResetAvailable ? button("adopt-vault","Enable one-password sign-in") : ""}</section>` : "") +
     `<div class="forms"><section class="card"><h2>Sign-in password</h2><form data-form="password" class="form-grid">
     <label>Current password<input type="password" name="current" autocomplete="current-password" required></label>
     <label>New password<input type="password" name="password" autocomplete="new-password" required minlength="15"></label>
@@ -888,8 +921,8 @@ function security() {
     <div><span>Reset code can reset the password</span>${r.passwordCodeAvailable ? pill("Ready") : pill("Not set", "dim")}</div>
     <div><span>Saved reviews key</span>${pill(...keyState)}</div></div>
     <p class="hint">${escape(keyCopy)}</p>
-    <div class="actions vspace">${button("recovery-phrase", "Rotate recovery phrase")}${button("recovery-code", "Replace reset code", "", "btn quiet")}${r.hasReviewKey && r.reviewKeyRecoverable ? button("restore-reviews", "Restore saved reviews", "", "btn quiet") + button("retire-review-passphrase", "Retire old review passphrase", "", "btn quiet") : ""}</div>
-    <p class="note">Keep your recovery phrase offline. You’ll need it if you lose access to every browser that remembers your key.</p></section></div>`
+    <div class="actions vspace">${button("recovery-phrase", "Rotate recovery phrase")}${button("recovery-code", "Replace reset code", "", "btn quiet")}${r.hybridAvailable ? button("protect-history","Upgrade saved review encryption","","btn quiet") : ""}${r.hasReviewKey && r.reviewKeyRecoverable ? button("restore-reviews", "Restore saved reviews", "", "btn quiet") + button("retire-review-passphrase", "Retire old review passphrase", "", "btn quiet") : ""}</div>
+    <p class="note">${r.opaqueEnrolled ? "Keep your backup phrase offline in case you lose your account password." : "Keep your recovery phrase offline. You’ll need it if you lose access to every browser that remembers your key."}</p></section></div>`
   );
 }
 function sharing() {
@@ -1624,8 +1657,8 @@ function kitHtml(username) {
 // The acknowledgement stays one short sentence; the consequence lives in its
 // own muted line, aligned to the label text by a shared grid column so the two
 // never drift apart whatever the platform's checkbox box size is.
-const savedCheck = (text, help = "") =>
-  `<div class="check-block"><input type="checkbox" id="saved-check" name="saved" required><label for="saved-check">${escape(text)}</label>${
+const savedCheck = (text, help = "", required = true) =>
+  `<div class="check-block"><input type="checkbox" id="saved-check" name="saved" ${required ? "required" : ""}><label for="saved-check">${escape(text)}</label>${
     help ? `<p class="check-help">${escape(help)}</p>` : ""
   }</div>`;
 function showAccountGate(message = "") {
@@ -1698,9 +1731,8 @@ function showSignup() {
   const username = $("signup-username");
   (invite ? $("signup-password") : username)?.focus();
 }
-// Signup password rules mirror the server's: 15-128 characters, must not
-// contain the username, and both boxes must agree. Only the common-password
-// list cannot be checked locally, so it stays a stated requirement.
+// Show immediate field feedback. The same canonical policy and common-password
+// list used by registration run before any blind evaluation.
 const passwordPoints = (value) =>
   Array.from(String(value).normalize("NFC")).length;
 function setFieldError(form, name, text) {
@@ -1721,6 +1753,13 @@ function signupValidity(form) {
     // the instance name; containment is allowed, so "username-phrase" is fine.
     named = points > 0 && (password.toLowerCase() === username || password.toLowerCase() === "semality"),
     apart = confirm.length > 0 && confirm !== password;
+  let policyError = "";
+  if (points >= 15 && !long && !named) {
+    try { newPassword(password,username); }
+    catch (error) {
+      policyError = error.code === "weak_password" ? "Choose a less common password." : "Use a valid password of 15 to 128 characters.";
+    }
+  }
   setFieldError(
     form,
     "password",
@@ -1730,10 +1769,10 @@ function signupValidity(form) {
         ? "Use 128 characters or fewer — this has " + points + "."
         : named
           ? "Your password cannot be your username."
-          : "",
+          : policyError,
   );
   setFieldError(form, "confirm", apart ? "The passwords do not match." : "");
-  return { points, short, long, named, apart };
+  return { points, short, long, named, apart, policyError };
 }
 // Continue marks the offending box and returns it, so the reason is stated once
 // — inline under the field — instead of also in the gate banner.
@@ -1745,7 +1784,7 @@ function signupBlocked(form) {
     setFieldError(form, "password", "Choose a password first.");
     return "password";
   }
-  if (rules.long || rules.named || rules.points < 15) return "password";
+  if (rules.long || rules.named || rules.policyError || rules.points < 15) return "password";
   if (password !== confirm) {
     // A box nobody has typed in has no live error yet; state it now so the
     // step never looks like it did nothing.
@@ -1802,7 +1841,7 @@ function showForgot() {
     <label>Confirm new password<input type="password" name="confirm" autocomplete="new-password" required minlength="15"></label>
     <div class="actions"><button class="btn primary">Reset password</button><button type="button" class="btn quiet" data-act="gate-back">Back to sign in</button></div></form>`,
     "Reset your password",
-    "Use your recovery phrase or reset code. Neither is sent to Semality.",
+    "Your browser derives a reset proof from the recovery phrase. A reset code restores sign-in access only.",
   );
 }
 async function showSignupKit() {
@@ -1832,7 +1871,7 @@ async function showSignupKit() {
     kitHtml(username) +
     savedCheck(
       "I saved both separately.",
-      "Keep the recovery phrase to open saved reviews in a new browser.",
+      "Optional. Your password opens reviews on a new device. If you skip saving your backup and later lose your password, your saved reviews may be unrecoverable.", false,
     ) +
     `<div class="actions kit-actions"><button type="button" class="btn" data-act="signup-back">${icon("arrow-left")}Back</button><button class="btn primary">Create account</button></div>`;
   $("signup-credentials").hidden = true;
@@ -1847,6 +1886,7 @@ async function rotatePhrase() {
   const phrase = module.newRecoveryPhrase(),
     next = await module.phraseProof(phrase, username);
   const key = r.hasReviewKey ? await accountReviewKey() : null;
+  const passwordUnlock = !!key?.passwordUnlock;
   if (r.hasReviewKey && !key?.key) throw Error("The saved key changed. Reload Security and try again.");
   releaseKit();
   kit = { phrase, phraseDigest: next.digest, wrapKey: next.wrapKey };
@@ -1854,7 +1894,7 @@ async function rotatePhrase() {
     "Rotate recovery phrase",
     `<p class="dialog-help">${r.phraseResetAvailable ? "The current phrase stops working for password reset and for reopening your saved reviews." : "The current phrase was already used to reset your password. It still reopens your saved reviews until you replace it."} Save the new phrase before continuing.</p>` +
       kitHtml(username) +
-      (key?.recoveryWrap
+      (passwordUnlock ? "" : key?.recoveryWrap
         ? `<label>Current recovery phrase<textarea name="oldPhrase" rows="4" autocomplete="off" spellcheck="false" required></textarea></label>`
         : key ? `<label>Existing review passphrase<input type="password" name="oldPassphrase" autocomplete="off" required></label>` : "") +
       savedCheck("I saved this new phrase separately."),
@@ -1867,7 +1907,12 @@ async function rotatePhrase() {
       if (key) {
         let jwk;
         try {
-          if (key.recoveryWrap) {
+          if (passwordUnlock) {
+            await unlockWithPassword(f.get("current"));
+            jwk = await (await import("/review/portable-vault.js")).openLegacyJwk(key);
+            if (!jwk) throw Error("The saved key changed. Reload Security and try again.");
+          }
+          else if (key.recoveryWrap) {
             const old = await module.phraseProof(f.get("oldPhrase"), username);
             jwk = await module.unwrapPrivateKey(key.recoveryWrap, old.wrapKey, {
               keyId: key.key.keyId, tenant: key.tenant, recipient: key.recipient, kitVersion: key.kitVersion,
@@ -1876,7 +1921,8 @@ async function rotatePhrase() {
             const keyring = await keyringModule();
             ({ jwk } = await keyring.unlockKey(key, f.get("oldPassphrase")));
           }
-        } catch {
+        } catch (error) {
+          if (passwordUnlock) throw error;
           throw Error(key.recoveryWrap
             ? "The current recovery phrase could not open the saved key."
             : "The existing review passphrase could not open the saved key.");
@@ -1890,6 +1936,7 @@ async function rotatePhrase() {
           kitVersion: String(Number(r.kitVersion) + 1),
         });
       }
+      Object.assign(payload,await recoveryVaultFields(f.get("current"),kit.wrapKey));
       await accountRecoveryKit(payload);
       clearReview();
       return "Recovery phrase replaced. Keep the new phrase offline.";
@@ -2118,9 +2165,62 @@ async function perform(name, id) {
       case "recovery-code":
         await replaceCode();
         return;
+      case "protect-history": {
+        const profile = await accountReviewKey();
+        const portable = await import("/review/portable-vault.js");
+        const key = await portable.openLegacyRecipient(profile);
+        if (!key) throw Error("Sign in with your account password and unlock your existing saved reviews first.");
+        const { managedHybrid, confirmArchive } = await import("/review/hybrid.js");
+        const hybrid = await managedHybrid(profile,key,accountCall);
+        if (!hybrid) throw Error("Finish setting up one-password review unlock first.");
+        const vault = {...profile, key, keyId:profile.key.keyId, hybrid};
+        try {
+          let cursor = null, upgraded = 0;
+          do {
+            const batch = await act("review.protect-history",{cursor});
+            if (batch.prepared.length) {
+              const confirmations = [];
+              for (const item of batch.prepared) confirmations.push(await confirmArchive(vault,item));
+              const committed = await act("review.protect-history",{cursor,confirmations});
+              if (committed.upgraded !== confirmations.length) throw Error("Saved reviews changed. Run the upgrade again to resume.");
+              upgraded += committed.upgraded;
+            }
+            cursor = batch.next;
+          } while (cursor);
+          const {openFollowUps} = await import("/review/follow-ups.js");
+          const local = await openFollowUps("",profile,{...vault,hybridActive:true});
+          await local.records(true);
+          tell("Upgraded " + upgraded + " saved review records. This browser’s follow-ups are up to date.");
+        } finally { hybrid.clear(); }
+        return;
+      }
       case "restore-reviews":
         await restoreReviews();
         return;
+      case "restore-vault":
+        passwordForm("Restore saved reviews",'<label>Backup recovery phrase<textarea required name="phrase" rows="4" autocomplete="off"></textarea></label>',
+          async f=>{ await restoreVault(f.get("current"),f.get("phrase")); data.recovery=undefined; return "Reviews restored."; },"Restore reviews");
+        break;
+      case "transfer-reviews":
+        passwordForm("Transfer existing reviews",
+          data.recovery.reviewKeyRecoverable
+            ? '<label>Original recovery phrase<textarea required name="phrase" autocomplete="off"></textarea></label>'
+            : '<label>Existing review passphrase<input type="password" required name="legacy" autocomplete="off"></label>',
+          async f => { await transferHistoricRecipient(f.get("current"),f.get("phrase"),f.get("legacy")); data.recovery=undefined; return "Reviews transferred."; }, "Transfer reviews");
+        break;
+      case "adopt-vault":
+        passwordForm("Use one password for reviews",
+          '<label>New account password<input type="password" name="next" autocomplete="new-password" required minlength="15"></label>' +
+          '<label>Confirm new account password<input type="password" name="confirm" autocomplete="new-password" required minlength="15"></label>' +
+          '<label>Backup recovery phrase<textarea required name="phrase" rows="4" autocomplete="off"></textarea></label>' +
+          '<label>Original review passphrase, if your reviews predate the backup phrase<input type="password" name="legacy" autocomplete="off"></label>',
+          async f => {
+            if (f.get("next") !== f.get("confirm")) throw Error("The new passwords do not match.");
+            const opened = await adoptVault(f.get("current"),f.get("next"),f.get("phrase"),f.get("legacy"));
+            data.recovery=undefined;
+            return opened ? "One-password sign-in enabled." : "One-password sign-in enabled. Open Action Items to unlock your reviews."; },
+          "Enable one-password sign-in");
+        break;
       case "retire-review-passphrase":
         await retireReviewPassphrase();
         return;
@@ -2982,7 +3082,7 @@ async function signup(form) {
     ...(pending.invite ? { inviteToken: pending.invite } : {}),
     phraseDigest: kit.phraseDigest,
     resetCodeDigest: kit.codeDigest,
-  });
+  },phrase);
   pending.invite = pending.inviteInfo = undefined;
   clearFields(form, ["password", "confirm"]);
   clearGate();
@@ -2991,13 +3091,20 @@ async function signup(form) {
     const profile = await accountReviewKey();
     if (!profile.key) {
       const device = await deviceKeyModule();
-      await device.enrollKey(profile, phrase, username, (body) => accountCall("/v1/review/key", body));
+      const { key } = await device.enrollKey(profile, phrase, username, (body) => accountCall("/v1/review/key", body));
+      const current = await accountReviewKey();
+      if (current.portable) {
+        const { managedHybrid } = await import("/review/hybrid.js");
+        const hybrid = await managedHybrid(current, key, accountCall);
+        if (!hybrid) throw Error("Review encryption setup is pending");
+        hybrid.clear();
+      }
     }
   } catch {
     enrollmentFailed = true;
   }
   await showShell();
-  if (enrollmentFailed) tell("Use your recovery phrase when you first open Action Items.");
+  if (enrollmentFailed) tell("Open Action Items to finish setting up review encryption.");
   await acceptOrgInvite();
 }
 async function forgot(form) {
@@ -3013,7 +3120,7 @@ async function forgot(form) {
   const newPassword = form.elements.password.value;
   // A mistyped code is refused before comparison; it reads as the same
   // generic answer as an unknown code.
-  await accountPasswordReset({ username, method, proof, newPassword }).catch(
+  const reset = await accountPasswordReset({ username, method, proof, newPassword },form.elements.phrase?.value).catch(
     (err) => {
       throw ["invalid_digest", "invalid_recovery_code"].includes(err.code)
         ? Error(messages.invalid_recovery)
@@ -3024,7 +3131,9 @@ async function forgot(form) {
   gateView(
     `<div class="actions vspace"><button type="button" class="btn primary" data-act="gate-back">Sign in</button></div>`,
     "Password changed",
-    method === "phrase"
+    reset.enrolled
+      ? (method === "phrase" ? "Sign in with your new password to open your saved reviews." : "Sign in with your new password. To restore saved reviews, use your backup recovery phrase once in Security.")
+      : method === "phrase"
       ? "Your password changed. Sign in with it, then finish restoring Action Items with the same phrase and rotate this consumed sign-in method."
       : "Your password changed. Sign in with it to open Action Items. On a new browser, use your recovery phrase.",
   );
@@ -3099,6 +3208,7 @@ $("account-signin").addEventListener("submit", async (event) => {
     session = await accountLogin(
       canonical(form.elements.username.value),
       form.elements.password.value,
+      event.submitter?.id === "legacy-signin-button",
     );
     clearFields(form, ["username", "password"]);
     await showShell();
