@@ -445,13 +445,9 @@ function sidebar() {
   const org = orgId && data.org && !data.org.failed ? data.org : null;
   const instance = !orgId && (isInferencePage(page) || page === "administration");
   $("crumb-scope").textContent = instance ? "Instance" : "Workspace";
-  $("mode").hidden = instance;
+  $("mode").hidden = instance || (!org && !sample);
   $("crumb").textContent = org ? org.name : title(page);
-  $("mode").textContent = org
-    ? "Organization"
-    : sample
-      ? "Fictional workspace"
-      : "Personal workspace";
+  $("mode").textContent = org ? "Organization" : sample ? "Fictional workspace" : "";
   $("mode").classList.toggle("fiction", sample);
   document.title = (org ? org.name : title(page)) + " · Semality";
   const multi = accounts && !!session?.multiTenant && !isInferencePage(page);
@@ -459,6 +455,7 @@ function sidebar() {
   if (!multi) return;
   if (data.orgs === undefined) void load("orgs", accountOrganizations);
   const list = Array.isArray(data.orgs) ? data.orgs : [];
+  $("org-chooser").classList.toggle("org-selected", !!org && list.some(o => o.id === orgId));
   $("org-select").innerHTML =
     `<option value="">Personal</option>` +
     list

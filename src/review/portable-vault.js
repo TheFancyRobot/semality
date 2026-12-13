@@ -185,6 +185,7 @@ export async function unlockedVaultKey(username) {
   const response = await fetch("/api/account/vault", {
     credentials: "same-origin",
     redirect: "error",
+    signal: AbortSignal.timeout(30_000),
     cache: "no-store",
   });
   if (!response.ok) return null;

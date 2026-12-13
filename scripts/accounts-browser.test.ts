@@ -840,6 +840,12 @@ test(
     await owner.getByRole("link", { name: "Organizations", exact: true }).click();
     await owner.getByRole("button", { name: "Open" }).click();
     await owner.getByRole("heading", { name: "Renewals" }).waitFor();
+    const desktopSize = owner.viewportSize()!;
+    await owner.setViewportSize({ width: 360, height: 800 });
+    assert.equal(await owner.locator("#org-select").inputValue(), orgRow[0]!.id);
+    assert.equal(await owner.locator("#org-select").isVisible(), true);
+    assert.equal(await owner.locator("#crumb").isVisible(), false);
+    await owner.setViewportSize(desktopSize);
     await owner.getByRole("button", { name: "Edit billing contact" }).click();
     await billingDialog.getByLabel("Billing email").fill("org@example.org");
     await billingDialog.getByLabel("Sign-in password").fill(NEW_PASSWORD);
@@ -955,7 +961,55 @@ test("an interrupted initial review enrollment resumes without asking for a back
     data: { action: "review.grant", providers: ["gmail"] },
   });
   assert.equal(grant.status(), 200);
-  await page.reload();
+  // An unavailable encryption worker can interrupt either the initial setup or
+  // a later open using a saved recipient. Both paths must leave a usable retry.
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.route(origin + "/api/account/recovery/hybrid/begin",
+    route => route.fulfill({ status: 503, json: { code: "workspace_unavailable" } }),
+    { times: 2 });
+  await page.setViewportSize({ width: 412, height: 850 });
+  await page.goto(origin + "/dashboard/review");
+  const review = page.locator("#review-pane");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await review.getByRole("heading", { name: "Action Items unavailable" }).waitFor({ timeout: 8000 });
+    assert.equal(await review.locator("#summary").getAttribute("data-loading"), null);
+    await review.getByRole("button", { name: "Try again" }).click();
+  }
+  await review.getByRole("heading", { name: "Conversations" }).waitFor();
+  // A worker can start successfully but never answer. After the deadline,
+  // retry must create a new worker and reopen the existing recipient.
+  await page.clock.install();
+  const worker = origin + "/review/hpke-worker.js";
+  await page.route(worker, route => route.fulfill({
+    contentType: "text/javascript", body: "self.onmessage = () => {};",
+  }), { times: 1 });
+  await Promise.all([page.waitForRequest(worker), page.reload()]);
+  await page.clock.fastForward(30_001);
+  await review.getByRole("heading", { name: "Action Items unavailable" }).waitFor({ timeout: 8000 });
+  await review.getByRole("button", { name: "Try again" }).click();
+  await review.getByRole("heading", { name: "Conversations" }).waitFor();
+  const opaqueWorker = origin + "/dashboard/opaque-worker.js";
+  await page.route(opaqueWorker, route => route.fulfill({
+    contentType: "text/javascript", body: "self.onmessage = () => {};",
+  }), { times: 1 });
+  const observed = page.waitForRequest(opaqueWorker);
+  const pending = page.evaluate(async password => {
+    const sdk = await import(String("/dashboard/account.js"));
+    try { await sdk.unlockWithPassword(password); return "opened"; }
+    catch (error) { return (error as {code?: string}).code; }
+  }, PASSWORD);
+  await observed;
+  await page.clock.fastForward(30_001);
+  assert.equal(await pending, "opaque_unavailable");
+  await page.evaluate(async password => {
+    const sdk = await import(String("/dashboard/account.js"));
+    await sdk.unlockWithPassword(password);
+  }, PASSWORD);
+  assert.deepEqual(errors, []);
+  assert.equal(await page.locator("#mode").isVisible(), false);
+  assert.equal(await page.locator(".top semality-appearance").isVisible(), false);
+  await page.goto(origin + "/review/");
 
   await page.getByRole("heading", { name: "Conversations" }).waitFor();
   await page.reload();

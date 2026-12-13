@@ -187,6 +187,9 @@ test(
       .filter({
         has: page.getByRole("heading", { name: "Outlook.com", exact: true }),
       });
+    // The first background sync changes the folder version. Wait for it
+    // before simulating a failed manual sync and editing this mailbox.
+    await outlook.getByText("Synced", { exact: true }).waitFor({ timeout: 14000 });
     await page.route("**/api/workspace/actions", route => route.fulfill({
       status: 503, json: { code: "attention_model_unavailable" },
     }), { times: 1 });
@@ -259,10 +262,15 @@ test(
     await dlg.getByRole("button", { name: "Delete task", exact: true }).click();
     await page.getByText("Task deleted.", { exact: true }).waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await toggle.count(), 0);
     await page.getByRole("button", { name: "Open navigation" }).click();
-    await page.locator("#rail").getByRole("button", { name: "Dark mode" }).click();
+    const menuTheme = page.locator("#rail").getByRole("button", { name: "Dark mode" });
+    assert.equal(await menuTheme.getAttribute("aria-pressed"), "true");
+    await menuTheme.click();
+    assert.equal(await menuTheme.getAttribute("aria-pressed"), "false");
     await go("Overview");
-    assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+    assert.equal(await canvasColor(), lightCanvas);
+    assert.equal(await page.getByRole("button", { name: "Dark mode" }).count(), 0);
     assert.equal(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,

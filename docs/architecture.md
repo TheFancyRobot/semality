@@ -63,6 +63,8 @@ Use row-level security with transaction-local tenant context on pooled connectio
 
 ## Synchronization and durable work
 
+The first private mailbox sync records the attention classifier and increments the folder version. Scope edits made with an earlier version are rejected. Dashboard tests that exercise a successful scope edit should wait for the initial sync to finish before opening the folder selector.
+
 The foundation implements embedding jobs in PostgreSQL. A message write and its missing-vector job commit together. An opaque lease fences competing workers and a revision check prevents stale publication. Successful indexing removes the job in the same transaction. Queue records contain IDs, revision, retry state and an error code. The worker reads encrypted message content from the message row. Personal Gmail and Hotmail synchronization now persists an encrypted cursor with each committed page. The local owner can search partial imports. Coverage records a completed poll or unresolved message gaps. A per-account lease prevents competing writers. [Personal deployment](personal-mail.md)
 
 
@@ -134,12 +136,21 @@ an interruption. The browser verifies the exact prepared envelope and original
 JWE before each replacement. Previously exported copies and backups retain their
 original protection.
 
+### Action Items startup and mobile navigation
+
+The managed reader must await recipient setup and surface a retry if the encryption worker or enrollment request fails. A retry fetches the current profile and reuses the saved recipient. Existing key bindings and the database restriction on writes during hybrid activation still apply. Preview launchers must keep the dashboard and its worker on the same isolated database when Node repeats startup imports in a worker.
+
+While review cards load, the summary should show the checked and total message counts. Updating that count must preserve the mounted conversation rows, keyboard focus and SVG icons.
+
+On narrow screens the workspace menu contains the appearance control. The header keeps the navigation button and current location. Ordinary personal views omit the redundant status label. In an organization, the workspace selector shows the current organization in place of a duplicate breadcrumb. Sample views retain their explicit label.
+
 A workspace mapping, vault enrollment and recipient registration each enforce the hybrid requirement regardless of creation order. Thread archive preparation and confirmation hold the active collection grant and mailbox connection while verifying the source fingerprint. An enrolled reader opens the portable vault before displaying hybrid content.
 
 Password unlock captures the browser lock generation before starting the account exchange. Lock advances that generation in the transaction that clears the saved session key. Saved reports and recovery-phrase rotation use the account password to open an enrolled vault, including when the owner skipped the optional backup.
 
 Password reset revalidates its selected recovery factor inside the locked transaction. OPAQUE credential rejections enter the failed-login audit. Vault transfer requires a real recipient change. Account creation and sign-out complete independently of local key storage, and only the active reader may resume enrollment or update its unlock screen.
 
+Portable vault profile reads and password worker calls have a 30-second deadline. A failed or unresponsive worker is terminated so a fresh password attempt can succeed.
 Review encryption workers retire on initialization failure, unexpected runtime exit or timeout. Clearing a recipient cancels its pending opens. When an older browser key opens only some local follow-ups, listing preserves the readable records. Thread assessment checks the active recipient before invoking inference.
 Vault unlock and lock queue generation reads and deletions in the same origin-wide order. Explicit locking reports a storage failure so the owner can retry. A stale session probe cannot erase another session’s key. Once account adoption or vault recovery commits, Security refreshes even if a concurrent lock cancels the local unlock.
 
