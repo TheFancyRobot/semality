@@ -469,6 +469,19 @@ for (const mode of ["shared", "personal"]) test(mode + " collector accepts an ap
   await page.reload();
   await frame.getByRole("button",{name:/All mail/}).click();
   const rows = frame.locator("#rows");
+  const proof = rows.getByRole("button",{name:/Fictional proof/});
+  await proof.waitFor();
+  const inspectProof = await proof.evaluateHandle(row => {
+    const icon = row.querySelector("svg use")!;
+    let mutations = 0;
+    const observer = new MutationObserver(records => { mutations += records.length; });
+    observer.observe(row, {attributes:true, characterData:true, childList:true, subtree:true});
+    return () => {
+      mutations += observer.takeRecords().length;
+      observer.disconnect();
+      return {mounted:row.isConnected, sameIcon:row.querySelector("svg use") === icon, mutations};
+    };
+  });
   try {
     const edit = frame.getByRole("button",{name:"Update labels"});
     await edit.scrollIntoViewIfNeeded();
@@ -490,6 +503,8 @@ for (const mode of ["shared", "personal"]) test(mode + " collector accepts an ap
     nextPage.resolve();
   }
   await frame.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
+  assert.deepEqual(await inspectProof.evaluate(inspect => inspect()), {mounted:true, sameIcon:true, mutations:0});
+  await inspectProof.dispose();
   assert.match(await rows.locator('[aria-current="true"]').innerText(), /Fictional proof/);
   await update.getByRole("button",{name:"Close",exact:true}).click();
   await page.unroute("**/v1/messages/list");
