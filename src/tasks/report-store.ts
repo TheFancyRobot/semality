@@ -223,6 +223,7 @@ export const liveReportTask = (o: Owner, ref: Pick<ReportRun, "task_id" | "grant
     if (lock) {
       const [same] = yield* db`SELECT id FROM report_tasks
         WHERE tenant_id=${o.tenant} AND id=${task.id} AND config_version=${task.config_version}
+          AND grant_id=${ref.grant_id}
         FOR SHARE`;
       if (!same) return yield* failure(409, "report_grant_changed");
     }

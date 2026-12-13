@@ -11,9 +11,15 @@ const aad = (...parts) => utf8.encode(JSON.stringify(["semality/portable-vault/v
 // Keep a memory-only session when the browser disables IndexedDB.
 let memorySession = null;
 let epoch = 0;
+let lockController = new AbortController();
+export const vaultLockSignal = () => lockController.signal;
+export const vaultLockGeneration = () => epoch;
 function invalidate() {
   epoch++;
   memorySession = null;
+  const previous = lockController;
+  lockController = new AbortController();
+  previous.abort();
 }
 const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("semality-vault-lock") : null;
 channel?.addEventListener("message", event => {
@@ -160,6 +166,19 @@ export async function openPortableVault(username, exportKey, profile, pending = 
   } finally {
     raw.fill(0);
   }
+}
+export async function openVaultWithRecovery(profile, phrase, current) {
+  const pending = beginVaultUnlock(current);
+  const response = await fetch("/api/account/vault", { credentials:"same-origin", cache:"no-store", redirect:"error" });
+  if (!response.ok) throw Error("Review vault unavailable");
+  const {username, vault, lease} = await response.json();
+  if (!vault?.password_wrap || username !== profile.portable.username || vault.vault_id !== profile.portable.vaultId ||
+      vault.revision !== profile.portable.revision) throw Error("Review vault changed");
+  const {phraseProof} = await import("./recovery.js");
+  const {wrapKey} = await phraseProof(phrase,username);
+  const raw = await decrypt(wrapKey,vault.recovery_wrap,aad(username,vault.vault_id,"recovery"));
+  try { await (await pending)(await importVault(raw),lease); }
+  finally { raw.fill(0); }
 }
 export async function unlockedVaultKey(username) {
   const started = epoch;

@@ -11,7 +11,9 @@ import { applyEmbeddedMigration } from "../scripts/embedded-db.ts";
 import { readPrivateReview, reviewKey } from "../src/review-keys.ts";
 import { managedKey } from "../src/identity/store.ts";
 
-test("a database upgrade preserves the original user's wrapped keys, ciphertext and read grant", async (t) => {
+for (const withVault of [false, true]) test(
+  `a database upgrade preserves the original wraps, ciphertext and grant ${withVault ? "with" : "without"} an account vault`,
+  async (t) => {
   const f = JSON.parse(await readFile(new URL("./fixtures/legacy-review-v1.json", import.meta.url), "utf8"));
   const { tenant, recipient, key, recoveryWrap } = f.profile;
   const { accountId, messageId, threadId, receivedAt } = f.ref;
@@ -55,7 +57,14 @@ test("a database upgrade preserves the original user's wrapped keys, ciphertext 
     await tx.query("INSERT INTO report_runs (tenant_id,task_id,id,grant_id,config_version,occurrence,trigger,calendar,state,key_id,envelope) VALUES ($1,$2,$3,$4,1,now(),'manual','{}','complete',$5,$6)",
       [tenant, task, f.reportId.split("/")[0], grant, key.keyId, f.report]);
   });
-  for (const name of files.filter(n => n > legacy)) await applyEmbeddedMigration(db, name);
+  for (const name of files.filter(n => n > legacy)) {
+    await applyEmbeddedMigration(db, name);
+    if (withVault && name === "038-opaque-account-vaults.sql") {
+      await db.query("INSERT INTO account_vaults(user_id,vault_id,password_wrap,recovery_wrap,recipient_id,recipient_wrap) VALUES ($1,$2,'password','backup',$3,'recipient')",
+        [user,randomUUID(),key.keyId]);
+    }
+  }
+  assert.deepEqual((await db.query("SELECT hybrid_required FROM review_keys")).rows, [{hybrid_required:withVault}]);
 
   const withRole = (roleCommand, operation) => runtime.runPromise(Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

@@ -1,3 +1,4 @@
+import { publicRecipient, sealHybridRecord } from "./review-hpke.ts";
 import { reviewCategories } from "./regex-rules.ts";
 import { calculateJwkThumbprint, CompactEncrypt, importJWK } from "jose";
 import { Effect } from "effect";
@@ -9,7 +10,12 @@ import { Attention } from "./attention.ts";
 import type { ReviewAssessment } from "./review/triage.js";
 import type { Provider } from "./providers/oauth.ts";
 
-export type Recipient = { principal: string; keyId: string; key: CryptoKey };
+// keyId is the stable recipient profile referenced by historical rows. The
+// selected encryption key has its own ID inside each v2 envelope.
+export type Recipient = { principal: string; keyId: string } & (
+  | { key: CryptoKey; hybrid?: undefined }
+  | { hybrid: { id: string; publicKey: Uint8Array } }
+);
 export const importRecipient = (
   principal: string,
   keyId: string,
@@ -26,11 +32,32 @@ export const importRecipient = (
     catch: () => failure(503, "invalid_recipient_key"),
   });
 
+export const activeRecipient = (tenant: string, principal: string, keyId: string, jwk: ReviewPublicKey) =>
+  Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    const [profile] = yield* db<{ active_hybrid_id: string | null; hybrid_required: boolean; public_key: string | null }>`
+      SELECT k.active_hybrid_id, k.hybrid_required, h.public_key FROM review_keys k
+      LEFT JOIN review_hybrid_keys h ON (h.tenant_id,h.principal_id,h.legacy_id,h.key_id)=
+        (k.tenant_id,k.principal_id,k.key_id,k.active_hybrid_id)
+      WHERE k.tenant_id=${tenant} AND k.principal_id=${principal} AND k.key_id=${keyId}`;
+    if (!profile || (profile.hybrid_required && !profile.active_hybrid_id)) return yield* failure(409, "review_key_required");
+    if (!profile.active_hybrid_id) return yield* importRecipient(principal, keyId, jwk);
+    const id = profile.active_hybrid_id;
+    return yield* Effect.try({
+      try: (): Recipient => ({ principal, keyId, hybrid: {
+        id, publicKey: publicRecipient(id, profile.public_key ?? ""),
+      } }),
+      catch: () => failure(503, "invalid_recipient_key"),
+    });
+  });
+
 export const sealReview = (tenant: string, account: string, message: string, recipient: Recipient,
   type: "semality-review-v1" | "semality-review-labels-v1" | "semality-thread-review-v1" | "semality-report-v1", value: unknown) =>
   Effect.tryPromise({
-      try: () =>
-        new CompactEncrypt(new TextEncoder().encode(JSON.stringify(value)))
+      try: () => recipient.hybrid
+        ? sealHybridRecord(recipient.hybrid.id, recipient.hybrid.publicKey, tenant,
+          recipient.principal, account, message, type, value)
+        : new CompactEncrypt(new TextEncoder().encode(JSON.stringify(value)))
           .setProtectedHeader({
             alg: "RSA-OAEP-256",
             enc: "A256GCM",

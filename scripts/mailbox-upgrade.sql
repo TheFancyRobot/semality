@@ -133,4 +133,16 @@ SELECT to_regclass('public.account_vaults') IS NULL AS needs_opaque_vaults \gset
 \if :needs_opaque_vaults
 \i /docker-entrypoint-initdb.d/038-opaque-account-vaults.sql
 \endif
+SELECT to_regclass('public.review_hybrid_keys') IS NULL AS needs_hybrid_reviews \gset
+\if :needs_hybrid_reviews
+\i /docker-entrypoint-initdb.d/040-hybrid-review-keys.sql
+\endif
+SELECT to_regprocedure('public.require_hybrid_on_mapping()') IS NULL AS needs_hybrid_mapping \gset
+\if :needs_hybrid_mapping
+\i /docker-entrypoint-initdb.d/041-hybrid-workspace-mapping.sql
+\endif
+SELECT to_regprocedure('public.serialize_hybrid_registration()') IS NULL AS needs_hybrid_fence \gset
+\if :needs_hybrid_fence
+\i /docker-entrypoint-initdb.d/042-hybrid-registration-fence.sql
+\endif
 SELECT pg_advisory_unlock(861275413);

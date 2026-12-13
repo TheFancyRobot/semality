@@ -49,6 +49,7 @@ import {
   revokeReportTask,
   saveReportTask,
 } from "../tasks/report-store.ts";
+import { protectReviewHistory } from "./review-history.ts";
 import { openReportCitation, openReportRun } from "../tasks/report-runner.ts";
 import { MailboxOwner, type OwnerScope } from "./owner.ts";
 import { processThreadReview, threadReviewLoop } from "./thread-reviews.ts";
@@ -269,7 +270,7 @@ export function createManagedDashboard(opts: ManagedOptions) {
     const principal = await routes.authenticate(req, true);
     if (!principal) throw failure(401, "account_session_required");
     const body = fieldObject(await readBody(req));
-    const { o, scope } = await personal(principal.id);
+    const { o, scope, mapping } = await personal(principal.id);
     const disconnected = new AbortController();
     const cancel = () => disconnected.abort();
     res.once("close", cancel);
@@ -319,7 +320,9 @@ export function createManagedDashboard(opts: ManagedOptions) {
       };
       const data = await (typeof body.action === "string" && body.action.startsWith("report.")
         ? handleReport()
-        : dispatch(body, signal));
+        : body.action === "review.protect-history"
+          ? run(protectReviewHistory(o,mapping.review_principal,sessionDigest(req,config)!,body.cursor,body.confirmations),signal)
+          : dispatch(body, signal));
       // Role loss or revocation during slow work releases nothing.
       const digest = sessionDigest(req, config);
       if (!digest || !(await run(identity.sessionAlive(digest))))

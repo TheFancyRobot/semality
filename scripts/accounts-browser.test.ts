@@ -13,7 +13,7 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { enrollmentDigests, openAccountsDemo, randomKitSecrets } from "./accounts-demo.ts";
 import * as identity from "../src/identity/store.ts";
-import { importRecipient, sealReview } from "../src/private-review.ts";
+import { activeRecipient, importRecipient, sealReview } from "../src/private-review.ts";
 import { pack } from "../src/workspace/store.ts";
 
 const PASSWORD = "correct horse battery staple";
@@ -357,6 +357,37 @@ test(
     );
     assert.equal(stored.length, 1);
     const keyId = stored[0]!.key_id;
+    const archiveTab = await ownerCtx.newPage();
+    const archiveStarted = Promise.withResolvers<void>();
+    const finishPage = Promise.withResolvers<void>();
+    let archiveRequests = 0;
+    try {
+      await archiveTab.goto(base + "/dashboard/security");
+      const lockObserved = await archiveTab.evaluateHandle(async () =>
+        (await import(String("/review/portable-vault.js"))).vaultLockSignal());
+      await archiveTab.route("**/api/workspace/actions", async route => {
+        if (route.request().postDataJSON().action !== "review.protect-history") return route.continue();
+        archiveRequests++;
+        if (archiveRequests === 1) {
+          archiveStarted.resolve();
+          await finishPage.promise;
+        }
+        await route.fulfill({json:{prepared:[],upgraded:0,next:archiveRequests === 1 ? "next" : null}});
+      });
+      await archiveTab.getByRole("button",{name:"Upgrade saved review encryption"}).click();
+      await archiveStarted.promise;
+      await owner.evaluate(async () =>
+        (await import(String("/review/portable-vault.js"))).forgetPortableVault({explicit:true}));
+      await archiveTab.waitForFunction(signal => signal.aborted, lockObserved);
+      finishPage.resolve();
+      await archiveTab.locator("#notice").waitFor({state:"visible"});
+      assert.equal(archiveRequests,1);
+      assert.doesNotMatch(await archiveTab.locator("#notice").innerText(), /Upgraded [0-9]+ saved review/);
+    } finally {
+      finishPage.resolve();
+      await archiveTab.close();
+    }
+
     const envelope = stored[0]!.digest;
     const profile = await demo.run(identity.recoveryProfile(ownerId));
     assert.equal(profile.hasKey, true);
@@ -985,7 +1016,9 @@ test("the indexed Tasks editor previews a weekly report and opens it after brows
     const [job] = yield* db<{ id: string; calendar: { received: { start: string; end: string } }; account_id: string }>`
       SELECT r.id,r.calendar,t.account_id FROM report_runs r JOIN report_tasks t
         ON (r.tenant_id,r.task_id)=(t.tenant_id,t.id) WHERE r.tenant_id=${mapping.tenant}`;
-    const recipient = yield* importRecipient(profile.recipient, profile.key.keyId, profile.key.publicKey);
+    const recipient = yield* activeRecipient(mapping.tenant, profile.recipient, profile.key.keyId, profile.key.publicKey);
+    assert.ok(recipient.hybrid, "the new account has a hybrid recipient before the report is written");
+    assert.equal(recipient.hybrid.id, profile.hybrid.keyId);
     const [message] = yield* db<{ id: string; revision: number; payload: string; received: string }>`
       SELECT id,revision,payload,received_at::text AS received FROM messages WHERE tenant_id=${mapping.tenant}`;
     const snapshot = {

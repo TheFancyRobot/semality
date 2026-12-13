@@ -91,9 +91,56 @@ Track import lag by provider/scope, stalled jobs, index backlog, fallback rate, 
 Managed clients can enroll an RFC 9807 OPAQUE registration for their canonical username. The credential exchange authenticates a new or existing dashboard session. Its client-only export key derives a purpose-specific AES wrapping key in the browser. A random 256-bit vault key wraps recipient material and has separate password and recovery wraps. The server receives registration records and ciphertext. A different browser can recover the vault through the same account password. Historical review key IDs, terms of authorization and standalone review credentials continue to govern legacy reads.
 
 Migration authenticates the existing account and requires an existing owner unlock to transfer a historical recipient key. A remembered nonextractable key alone cannot be copied into a portable vault. Registration and the verified new wraps must commit together under the account credential version before the old login method is retired. Password change rewraps the same vault. A reset without data recovery preserves the inaccessible vault and historical ciphertext. Browser-side secret handling, recovery, rate limits, session invalidation and old-client behavior must be exercised before rollout.
+### Planned saved-review key migration
+
+Managed accounts with a portable, client-opened vault can enroll an independent hybrid recipient. Keep the original RSA profile and its key ID so existing message reviews, labels, thread assessments, reports and browser bookmarks keep their current decryption path. New records select an explicit envelope version and bind the tenant, recipient, mailbox, record type, object and encryption key. The browser restores hybrid private material from an authenticated vault wrap. The worker only receives the public recipient. A mixed deployment must reject an obsolete writer attempting to save a classical envelope after hybrid activation. The candidate suite uses the Go standard library implementation of HPKE with MLKEM768-X25519, HKDF-SHA256 and ChaCha20-Poly1305. The PQ HPKE group is currently specified in an IETF draft.
+
+The planned historical upgrade is an owner action in Security. The service
+encrypts the exact persisted RSA JWE inside a recipient-bound hybrid envelope.
+Both layers authenticate the original object and purpose. This keeps
+worker-authored reports and their source snapshots intact and gives the client
+no API for supplying replacement report content. The operation reuses live
+review grants and report/source checks, compares each old ciphertext before
+replacing it, preserves thread source generations, and can restart after any
+committed batch. The reader keeps the RSA key for these nested historical
+objects. Follow-ups live only in the browser and upgrade locally after the
+reader verifies each old entry. Existing backups retain their original format.
+
+#### Hybrid deployment and rollback
+
+Deploy WI-001 compatibility checks and WI-002 (migration 038) before WI-003.
+On a rolling installation, set `SEMALITY_HYBRID_ENROLLMENT=paused` on every
+dashboard before upgrading. Apply database migration 040 after 038, then deploy
+the dual-format dashboard, review assets, gateway and workers to every replica.
+040 marks earlier OPAQUE vaults as requiring hybrid encryption. Such accounts
+pause new writes until recipient activation. Pre-OPAQUE accounts retain their
+existing wire format. Exercise a synthetic old review and verify both browser
+worker assets across serving replicas before setting the dashboard variable to
+`active` and restarting those processes. A completed installation defaults to
+`active`. Reload open pages to receive the matching reader before enrollment.
+
+To pause a rollout, restore `paused` on all dashboards. This prevents enrollment
+begins, finishes and historical upgrades. Accounts with hybrid ciphertext keep
+the same decryption path, and an already-enrolled writer uses its hybrid key.
+Stop background workers if all new writes must pause. Keep migrations 038/040,
+the OPAQUE sign-in path, both readers, the archived RSA recipient and the hybrid
+seed wrap. Reverting to a v1-only reader would make newer records unavailable.
+An owner can choose **Security → Upgrade saved review encryption** again after
+an interruption. The browser verifies the exact prepared envelope and original
+JWE before each replacement. Previously exported copies and backups retain their
+original protection.
+
+A workspace mapping, vault enrollment and recipient registration each enforce the hybrid requirement regardless of creation order. Thread archive preparation and confirmation hold the active collection grant and mailbox connection while verifying the source fingerprint. An enrolled reader opens the portable vault before displaying hybrid content.
 
 Password unlock captures the browser lock generation before starting the account exchange. Lock advances that generation in the transaction that clears the saved session key. Saved reports and recovery-phrase rotation use the account password to open an enrolled vault, including when the owner skipped the optional backup.
 
 Password reset revalidates its selected recovery factor inside the locked transaction. OPAQUE credential rejections enter the failed-login audit. Vault transfer requires a real recipient change. Account creation and sign-out complete independently of local key storage, and only the active reader may resume enrollment or update its unlock screen.
 
+Review encryption workers retire on initialization failure, unexpected runtime exit or timeout. Clearing a recipient cancels its pending opens. When an older browser key opens only some local follow-ups, listing preserves the readable records. Thread assessment checks the active recipient before invoking inference.
 Vault unlock and lock queue generation reads and deletions in the same origin-wide order. Explicit locking reports a storage failure so the owner can retry. A stale session probe cannot erase another session’s key. Once account adoption or vault recovery commits, Security refreshes even if a concurrent lock cancels the local unlock.
+
+Two archive preparations for the same session and original ciphertext share the same unexpired staged envelope. Confirmation always refers to the ticket that was persisted for that record.
+
+Vault, workspace and recipient registration serialize changes to the hybrid write requirement. An enrollment response applies only to the challenge that produced it. Encrypted reports and pending unlocks recheck the local lock before displaying content. A backup phrase opens the matching portable vault locally.
+
+A vault lock cancels the active archive decryptor and prevents further batch confirmations in that browser. Archive upgrades check ticket expiry at consumption, retain unreadable records and continue verifying the rest of the page. The owner can retry a changed follow-up. Server encryption queues independent requests and enforces the same envelope size limit as the browser bridge.
