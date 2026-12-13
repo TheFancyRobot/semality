@@ -161,7 +161,7 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
       approved: true,
       subject: "Earlier cover details",
       body: "For reference, the cover is printed on linen.",
-      receivedAt,
+      receivedAt: new Date(Date.parse(receivedAt) + 1000).toISOString(),
       isRead: false,
     },
     {
@@ -276,12 +276,18 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   // exercises the per-message fallback through the actual header, tab and row.
   const copies = await browser.newPage();
   await copies.clock.setFixedTime(reviewTime);
+  const laterCards = Promise.withResolvers<void>();
+  await copies.route("**/v1/messages/list", route => {
+    const args = route.request().postDataJSON();
+    return args.thread ? route.continue() : route.continue({postData:JSON.stringify({...args, limit:1})});
+  });
   await copies.route("**/v1/review/cards", async route => {
+    if (route.request().postDataJSON()[0].messageId !== fixture.other) await laterCards.promise;
     const response = await route.fetch();
     const cards = await response.json() as {messageId:string;subject:string;review:object}[];
     for (const card of cards.filter(c => c.messageId === fixture.receipt || c.messageId === fixture.other)) {
       card.subject = primary.subject;
-      card.review = {version:4,kind:"decision",field:"Message",passage:primary.body,deadline:"",clipped:false,
+      card.review = {version:4,kind:card.messageId === fixture.other ? "reply" : "decision",field:"Message",passage:primary.body,deadline:"",clipped:false,
         hint:"",headline:"Approve the cover",copyFingerprint:"fictional-identical-copies"};
     }
     for (const card of cards) {
@@ -294,6 +300,19 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   await copies.goto(base + "/review/");
   await copies.getByLabel("Review credential").fill(token);
   await copies.getByRole("button",{name:"Open Action Items",exact:true}).click();
+  // The newer copy appears first. Its conversation button keeps focus when the
+  // older source becomes the representative and supplies a different icon.
+  const copyRow = copies.locator("#rows .row");
+  let rowIdentity;
+  try {
+    await copyRow.focus();
+    assert.equal(await copyRow.getAttribute("data-key"), fixture.account + "/" + fixture.other);
+    rowIdentity = await copyRow.evaluateHandle(row => ({row, use:row.querySelector("use")!}));
+    assert.match(await rowIdentity.evaluate(({use}) => use.getAttribute("href")!), /#reply$/);
+  } finally {
+    laterCards.resolve();
+  }
+  await copies.locator("#summary:not([data-loading])").filter({hasText: /1 open request/}).waitFor();
   const limits = copies.locator("#progress");
   await limits.filter({hasText: "1 older review has limited detail"}).waitFor();
   assert.match(await limits.innerText(), /HTML processing limit for 1 message/);
@@ -301,6 +320,12 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   await copies.getByRole("button",{name:"Attention 1",exact:true}).waitFor();
   assert.match(await copies.locator("#summary").innerText(), /1 open request\b/);
   assert.equal(await copies.locator("#rows .row-members").innerText(), "2 messages · 1 open request");
+  assert.equal(await rowIdentity.evaluate(({row, use}) =>
+    document.activeElement === row && row.querySelector("use") === use && use.getAttribute("href")?.endsWith("#list-checks")), true);
+  const opened = copies.waitForRequest(request => new URL(request.url()).pathname.endsWith("/messages/" + fixture.receipt));
+  await copyRow.press("Enter");
+  await opened;
+  await rowIdentity.dispose();
   await copies.close();
   const tomorrow = await context.newPage();
   await tomorrow.clock.setFixedTime(new Date(+reviewTime + 8 * 86400000));
