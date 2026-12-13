@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -1062,9 +1062,7 @@ test(
   "a legacy owner transfers the original recipient and restores the same review after a code-only reset",
   { timeout: 90000 },
   async (t) => {
-    const demo = await openAccountsDemo({mail: {provider: "gmail", messages: [
-      {id: "before-enrollment", subject: "Saved before enrollment", body: BODY, hours: 3},
-    ]}});
+    const demo = await openAccountsDemo({mail: {provider: "gmail", messages: []}});
     t.after(demo.close);
     const browser = await chromium.launch();
     t.after(() => browser.close());
@@ -1108,17 +1106,21 @@ test(
       data: {action: "review.grant", providers: ["gmail"]},
     });
     assert.equal(grant.status(), 200);
-    await demo.syncMailboxFor(owner.id, "gmail");
-    const [stored] = await demo.run(Effect.flatMap(SqlClient.SqlClient, db =>
-      db<{account_id:string; id:string; envelope:string}>`SELECT account_id,id,envelope FROM private_review_items
-        WHERE tenant_id=${old.tenant} AND principal_id=${old.recipient}`));
-    assert.ok(stored);
-    const ref = {accountId: stored.account_id, messageId: stored.id};
+    const [mailbox] = await demo.run(Effect.flatMap(SqlClient.SqlClient, db =>
+      db<{account_id:string; collection_id:string}>`SELECT account_id,collection_id FROM mailbox_connections WHERE tenant_id=${old.tenant}`));
+    const ref = {accountId: mailbox.account_id, messageId: randomUUID()};
+    const recipient = await Effect.runPromise(importRecipient(old.recipient, old.key.keyId, old.key.publicKey));
+    const originalEnvelope = await Effect.runPromise(sealReview(old.tenant, ref.accountId, ref.messageId, recipient,
+      "semality-review-v1", {subject:"Saved before enrollment"}));
+    await demo.run(Effect.flatMap(SqlClient.SqlClient, db =>
+      db`INSERT INTO private_review_items(tenant_id,account_id,collection_id,id,principal_id,key_id,thread_id,received_at,folder_keys,seen_version,envelope)
+        VALUES (${old.tenant},${ref.accountId},${mailbox.collection_id},${ref.messageId},${old.recipient},${old.key.keyId},
+          ${ref.messageId},now(),'{}',1,${originalEnvelope})`));
     const checkOriginal = async (page: Page) => {
       const response = await page.request.get(demo.origin + "/v1/review/items/" + ref.accountId + "/" + ref.messageId);
       assert.equal(response.status(), 200);
       const { envelope } = await response.json();
-      assert.equal(envelope, stored.envelope);
+      assert.equal(envelope, originalEnvelope);
       const content = await page.evaluate(
         async ({ envelope, keyId, ref }) => {
           const account = await import(String("/dashboard/account.js"));
