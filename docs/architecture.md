@@ -129,3 +129,5 @@ An owner can choose **Security → Upgrade saved review encryption** again after
 an interruption. The browser verifies the exact prepared envelope and original
 JWE before each replacement. Previously exported copies and backups retain their
 original protection.
+
+A workspace mapping, vault enrollment and recipient registration each enforce the hybrid requirement regardless of creation order. Thread archive preparation and confirmation hold the active collection grant and mailbox connection while verifying the source fingerprint. An enrolled reader opens the portable vault before displaying hybrid content.
