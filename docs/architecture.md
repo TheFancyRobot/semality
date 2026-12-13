@@ -155,3 +155,4 @@ Review encryption workers retire on initialization failure, unexpected runtime e
 Vault unlock and lock queue generation reads and deletions in the same origin-wide order. Explicit locking reports a storage failure so the owner can retry. A stale session probe cannot erase another session’s key. Once account adoption or vault recovery commits, Security refreshes even if a concurrent lock cancels the local unlock.
 
 Two archive preparations for the same session and original ciphertext share the same unexpired staged envelope. Confirmation always refers to the ticket that was persisted for that record.
+The paged queue regression checks row and icon identity during loading. It checks the combined source, provider and historical limit notices after the final page has rendered.
