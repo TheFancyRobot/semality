@@ -143,4 +143,4 @@ Two archive preparations for the same session and original ciphertext share the 
 
 Vault, workspace and recipient registration serialize changes to the hybrid write requirement. An enrollment response applies only to the challenge that produced it. Encrypted reports and pending unlocks recheck the local lock before displaying content. A backup phrase opens the matching portable vault locally.
 
-Archive upgrades check ticket expiry at consumption, retain unreadable records and continue verifying the rest of the page. The owner can retry a changed follow-up. Server encryption queues independent requests and enforces the same envelope size limit as the browser bridge.
+A vault lock cancels the active archive decryptor and prevents further batch confirmations in that browser. Archive upgrades check ticket expiry at consumption, retain unreadable records and continue verifying the rest of the page. The owner can retry a changed follow-up. Server encryption queues independent requests and enforces the same envelope size limit as the browser bridge.
