@@ -50,7 +50,7 @@
     "eval:attention": "node scripts/evaluate-attention.ts",
     "mailbox:accounts": "node --env-file=.secrets/mailbox/worker.env --env-file=.secrets/mailbox/operator.env --env-file=.secrets/mailbox/dashboard.env src/main.ts accounts",
     "mailbox:accounts:legacy": "node --env-file=.secrets/mailbox/worker.env --env-file=.secrets/mailbox/operator.env --env-file=.secrets/mailbox/owner.env --env-file=.secrets/mailbox/dashboard.env src/main.ts accounts",
-    "test:accounts": "node --test test/accounts.test.ts test/organization-workflows.test.ts",
+    "test:accounts": "node --test test/accounts.test.ts test/opaque-account.test.ts test/organization-workflows.test.ts",
     "test:accounts-native": "node --test scripts/accounts-postgres.test.ts",
     "test:accounts-browser": "node --test --test-concurrency=1 scripts/accounts-browser.test.ts"
   },
@@ -63,6 +63,7 @@
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.4.0",
     "@scure/bip39": "2.4.0",
+    "@serenity-kit/opaque": "1.1.0",
     "@smithy/fetch-http-handler": "5.8.1",
     "effect": "4.1.7",
     "esbuild": "0.28.2",

@@ -217,6 +217,7 @@ export function createManagedDashboard(opts: ManagedOptions) {
   for (const method of ["GET", "POST"] as const)
     for (const [path, handler] of Object.entries(
       createRecoveryRoutes({
+        exchange: routes.exchange,
         run: run as never,
         config,
         authenticate: (req, touch) => routes.authenticate(req, touch),
@@ -401,11 +402,12 @@ export function createManagedDashboard(opts: ManagedOptions) {
           if (profile.key) return yield* failure(409, "review_key_already_exists");
           const kit = yield* identity.recoveryRow(principal.id);
           if (!kit) return yield* failure(409, "recovery_required");
+          const [vault] = yield* db<{vault_id:string}>`SELECT vault_id FROM account_vaults WHERE user_id=${principal.id} FOR UPDATE`;
           let phraseDigest;
-          if (recoveryWrap === null) {
+          if (recoveryWrap === null && !vault) {
             const [granted] = yield* privateGrant(profile.tenant, profile.recipient);
             if (!granted) return yield* failure(403, "private_mailbox_required");
-          } else {
+          } else if (recoveryWrap !== null) {
             if (body.kitVersion !== kit.version)
               return yield* failure(409, "recovery_changed");
             const proof = identity.digestBytes(body.phraseDigest);
@@ -413,11 +415,20 @@ export function createManagedDashboard(opts: ManagedOptions) {
               return yield* failure(400, "invalid_recovery");
             phraseDigest = proof.toString("base64url");
             yield* verifiedRecoveryWrap(recoveryWrap, { ...profile, keyId });
+          }
+          if (vault || recoveryWrap !== null) {
             // The recipient can exist before grants. Its undisclosed token is
             // replaced by the normal review credential when access is granted.
             yield* db`INSERT INTO principals (tenant_id,id,token_hash)
               VALUES (${profile.tenant},${profile.recipient},${identity.tokenHex(identity.newToken())})
               ON CONFLICT (tenant_id,id) DO NOTHING`;
+          }
+          if (vault) {
+            if (typeof body.vaultRecipientWrap !== "string" || !/^[A-Za-z0-9_-]{500,16000}$/.test(body.vaultRecipientWrap)
+                || body.vaultId !== vault.vault_id) return yield* failure(409,"vault_unlock_required");
+            const saved = yield* db`UPDATE account_vaults SET recipient_id=${keyId}, recipient_wrap=${body.vaultRecipientWrap},revision=revision+1
+              WHERE user_id=${principal.id} AND recipient_id IS NULL AND revision::text=${String(body.vaultRevision)} RETURNING user_id`;
+            if (!saved.length) return yield* failure(409,"recovery_changed");
           }
           return yield* identity.writeManagedKey(digest, {
             op: "register",

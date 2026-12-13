@@ -23,6 +23,8 @@ export function recoveryScripts() {
 
 const root = fileURLToPath(new URL("./", import.meta.url));
 const entries = {
+  "dashboard/opaque-worker": "workspace/ui/opaque-worker.js",
+  "dashboard/account": "workspace/ui/account.js",
   "dashboard/app": "workspace/ui/app.js",
   "review/review": "review/review.js",
 };
@@ -37,7 +39,8 @@ function compile(outdir: string, write: boolean) {
     bundle: true,
     format: "esm",
     platform: "browser",
-    external: ["/review/*"],
+    loader: {".txt":"text"},
+    external: ["/review/*", "/dashboard/account.js"],
   });
 }
 
@@ -106,7 +109,6 @@ if (import.meta.main) {
     }),
     cp(new URL(".", import.meta.resolve("jose")), resolve(output, "review/vendor/jose"), { recursive: true }),
     readFile(new URL("dashboard.css", dashboardUi)).then((css) => write("dashboard/dashboard.css", css)),
-    readFile(new URL("account.js", dashboardUi)).then((js) => write("dashboard/account.js", js)),
     readFile(new URL("index.html", dashboardUi), "utf8")
       .then(dashboardPage).then((html) => write("dashboard/index.html", html)),
     readFile(new URL("index.html", reviewUi), "utf8")
