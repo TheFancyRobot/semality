@@ -52,7 +52,7 @@ The operator controls the host, database, networking and key custody. A tenant o
 
 ## Release boundaries
 
-On GitHub, changes to `main` from anyone below the repository admin role require one approving review. New commits dismiss stale approvals. A separate rule blocks force pushes and deletion even for admins. The Foundation workflow uses a read-only token and discards checkout credentials before running project code. The only external actions on the allowlist are `actions/checkout` and `actions/setup-node`, each pinned to a full commit SHA.
+GitHub requires a pull request for every change to `main`, including changes from repository admins. The rule requires one approving review and dismisses stale approvals after new commits. An admin can waive the review when merging a pull request. A separate rule blocks force pushes and deletion even for admins. The Foundation workflow uses a read-only token and discards checkout credentials before running project code. The only external actions on the allowlist are `actions/checkout` and `actions/setup-node`, each pinned to a full commit SHA.
 
 Contributors without write access can have three open pull requests each, including drafts. Maintainers must approve fork workflows from outside contributors before CI runs. Report vulnerabilities privately through the repository's [security advisories](https://github.com/TheFancyRobot/semality/security/advisories/new). GitHub scans for supported credentials on push and opens Dependabot security updates for vulnerable dependencies.
 
