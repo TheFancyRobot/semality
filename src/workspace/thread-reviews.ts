@@ -12,7 +12,7 @@ import { threadPolicy } from "../thread-attention.ts";
 import { runThreadAttention } from "./summaries.ts";
 import { identifier } from "./store.ts";
 
-type Scope = { account: string; threads?: string[]; message?: string };
+type Scope = { account: string; threads?: string[]; message?: string; lock?: boolean };
 type Row = {
   account_id: string;
   thread_id: string;
@@ -51,6 +51,7 @@ const threads = (tenant: string, scope?: Scope) =>
     LEFT JOIN review_keys k ON (k.tenant_id,k.principal_id)=(a.tenant_id,a.review_principal)
     WHERE c.tenant_id=${tenant} AND g.principal_id=${principal} AND g.read_messages
     ${scope ? db`AND c.account_id=${scope.account}` : db``}
+    ${scope?.lock ? db`FOR SHARE OF c,a,g` : db``}
   ), sources AS (
     SELECT m.id,m.thread_id,m.received_at,m.revision,m.thread_generation,p.* FROM permitted p
     JOIN members b ON b.tenant_id=${tenant} AND (b.account_id,b.collection_id)=(p.account_id,p.collection_id)
@@ -96,6 +97,7 @@ export const readThreadReviews = (
   tenant: string,
   account: string,
   ids: unknown,
+  lock = false,
 ) =>
   Effect.gen(function* () {
     if (!Array.isArray(ids) || !ids.length || ids.length > 100)
@@ -103,6 +105,7 @@ export const readThreadReviews = (
     const rows = yield* threads(tenant, {
       account,
       threads: ids.map(identifier),
+      lock,
     });
     return yield* Effect.forEach(rows, (row) =>
       Effect.map(readResult(tenant, row), (result) => ({
