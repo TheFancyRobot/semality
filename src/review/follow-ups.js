@@ -103,9 +103,10 @@ export async function openFollowUps(token, profile, vault, seed = "") {
       tx.onabort = () => reject(tx.error);
     });
     const rows = [];
+    let locked = false;
     for (const [slot, box] of boxes) {
       if (box.startsWith("srev2.")) {
-        if (!vault?.hybrid) throw Error("Unlock your review vault to open follow-ups");
+        if (!vault?.hybrid) { locked = true; continue; }
         const item = await hybridModule.openHybridRecord(vault, { accountId: scope, messageId: slot }, box, "semality-follow-up-v2");
         if (slot !== await key(item.ref)) throw Error("Invalid follow-up");
         rows.push(item);
@@ -132,6 +133,7 @@ export async function openFollowUps(token, profile, vault, seed = "") {
         plaintext.fill(0);
       }
     }
+    if (locked && (upgrade || !rows.length)) throw Error("Unlock your review vault to open follow-ups");
     return rows;
   }
   async function forget(ref) {

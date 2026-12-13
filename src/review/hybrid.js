@@ -10,30 +10,43 @@ function releaseWorker() {
   clearTimeout(idleTimer);
   activeWorker?.terminate();
   activeWorker = undefined;
-  for (const { reject } of pending.values()) reject(Error("Review encryption unavailable"));
+  for (const { timer, reject } of pending.values()) {
+    clearTimeout(timer);
+    reject(Error("Review encryption unavailable"));
+  }
   pending.clear();
 }
 
-function invoke(op, key = empty, info = empty, payload = empty) {
+function invoke(op, key = empty, info = empty, payload = empty, owner) {
   clearTimeout(idleTimer);
   if (!activeWorker) {
     activeWorker = new Worker("/review/hpke-worker.js", { type: "module" });
-    activeWorker.onmessage = ({ data }) => {
+    const worker = activeWorker;
+    worker.onmessage = ({ data }) => {
+      if (activeWorker !== worker) return;
+      if (data.unavailable) return releaseWorker();
       const request = pending.get(data.id);
-      if (!request) return;
+      if (!request) { data.result?.fill?.(0); return; }
+      clearTimeout(request.timer);
       pending.delete(data.id);
       if (data.error) request.reject(Error("Review encryption failed"));
       else request.resolve(data.result);
       if (!pending.size) idleTimer = setTimeout(releaseWorker, 20_000);
     };
-    activeWorker.onerror = releaseWorker;
-    activeWorker.onmessageerror = releaseWorker;
+    worker.onerror = worker.onmessageerror = () => { if (activeWorker === worker) releaseWorker(); };
   }
   return new Promise((resolve, reject) => {
     const id = ++serial;
-    pending.set(id, { resolve, reject });
+    // A stalled WASM download or a worker that closes before replying must
+    // release its callers so the owner can retry with a fresh worker.
+    const timer = setTimeout(releaseWorker, 30_000);
+    pending.set(id, { resolve, reject, timer, owner });
     try { activeWorker.postMessage({ id, op, key, info, payload }); }
-    catch (e) { pending.delete(id); reject(e); }
+    catch (e) {
+      clearTimeout(timer);
+      pending.delete(id);
+      reject(e);
+    }
   });
 }
 
@@ -89,11 +102,27 @@ export async function restoreHybridRecipient(vaultKey, tenant, recipient, card) 
   ));
   try {
     if (encodeBytes(await invoke("public", seed)) !== card.publicKey) throw Error("Review key mismatch");
+    const owner = {};
+    let cleared = false;
+    const use = (op, key, info, data) => {
+      if (cleared) return Promise.reject(Error("Review vault locked"));
+      return invoke(op, key, info, data, owner);
+    };
     return {
       keyId: card.keyId,
-      open: (info, data) => invoke("open", seed, info, data),
-      seal: (info, data) => invoke("seal", publicKey, info, data),
-      clear: () => { seed.fill(0); if (!pending.size) releaseWorker(); },
+      open: (info, data) => use("open", seed, info, data),
+      seal: (info, data) => use("seal", publicKey, info, data),
+      clear: () => {
+        cleared = true;
+        seed.fill(0);
+        for (const [id, request] of pending) {
+          if (request.owner !== owner) continue;
+          clearTimeout(request.timer);
+          pending.delete(id);
+          request.reject(Error("Review vault locked"));
+        }
+        if (!pending.size) releaseWorker();
+      },
     };
   } catch (e) {
     seed.fill(0);
