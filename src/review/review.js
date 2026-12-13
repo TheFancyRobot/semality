@@ -1969,7 +1969,7 @@ export function mountReview(root) {
       unlockAttempt++;
       try {
         await device.forgetKey(vaultProfile);
-        await (await import("/review/portable-vault.js")).forgetPortableVault();
+        await (await import("/review/portable-vault.js")).forgetPortableVault({ explicit: true });
         signOutChannel?.postMessage({ type: "lock-reviews" });
       } catch {
         return lock("This browser could not forget the saved key.", "unavailable");
@@ -2072,6 +2072,7 @@ export function mountReview(root) {
     const passkeyFirst = !passwordUnlock && passkeyReady && !showBackup;
     const offerLink = canSwitch && canUsePasskeys && !passkeyReady;
     $("vault-passkey").hidden = !passkeyReady;
+    $("vault-passkey").classList.toggle("primary", !!passkeyFirst);
     $("link-review-passkey").hidden = !offerLink;
     $("vault-form").hidden = passkeyFirst || usePhrase;
     $("recover-form").hidden = passkeyFirst || !usePhrase;

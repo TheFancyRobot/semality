@@ -1663,6 +1663,31 @@ test("password-first accounts can reopen hybrid reviews with a linked passkey", 
     } finally { reader.clear(); }
   }, {username,envelope});
   assert.equal(await check(), "Original hybrid message");
+  const other = await context.newPage();
+  await other.goto(demo.origin + "/dashboard/security");
+  const lock = () => other.evaluate(async () =>
+    (await import(String("/review/portable-vault.js"))).forgetPortableVault({ explicit: true }));
+  await lock();
+  const release = Promise.withResolvers<void>();
+  const path = "**/api/account/passkeys/finish";
+  await page.route(path, async route => {
+    const response = await route.fetch();
+    await release.promise;
+    await route.fulfill({response});
+  }, { times: 1 });
+  const observed = page.waitForRequest(path);
+  const opening = page.evaluate(async () => {
+    const sdk = await import(String("/dashboard/account.js"));
+    const passkeys = await import(String("/review/passkeys.js"));
+    try { await passkeys.unlockWithPasskey(await sdk.accountReviewKey()); return "opened"; }
+    catch (error) { return (error as Error).name; }
+  });
+  try {
+    await observed;
+    await lock();
+  } finally { release.resolve(); }
+  assert.equal(await opening, "AbortError");
+  assert.equal(await check(), null);
   await context.clearCookies();
   await page.reload();
   await signIn(page, username, PASSWORD);
