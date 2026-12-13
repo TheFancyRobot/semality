@@ -1206,7 +1206,10 @@ export function mountReview(root) {
       if (selected && !ui.selected && ui.busy) return;
       chooseDefault();
       const next = currentItem();
-      if (readerItem && next?.key === readerItem.key && next.version !== readerItem.version) {
+      if (readerItem && next?.key === readerItem.key && (
+        next.version !== readerItem.version || next.ref.cacheKey !== readerItem.ref.cacheKey ||
+        next.kind !== readerItem.kind || next.headline !== readerItem.headline
+      )) {
         clearMessageContext();
         void openItem(next,false);
       }
@@ -1283,7 +1286,7 @@ export function mountReview(root) {
       if (cached.some(hit => hit.item || hit.source)) await loadThreadReviews(refs,token,ctrl);
       if (!current() || (warm && stopWarmRestore)) return [];
       const missing = [];
-      let restored = 0;
+      let restored = 0, removed = false;
       refs.forEach((ref,i) => {
         const {item,source} = cached[i], key = keyOf(ref);
         if (ref.cacheKey) readable.add(key);
@@ -1298,12 +1301,13 @@ export function mountReview(root) {
           }
         } else if (source) accept(ref,source);
         else {
-          if (!ref.cacheKey) ui.items.delete(key);
+          if (!ref.cacheKey && ui.items.delete(key)) removed = true;
           missing.push(ref);
           return;
         }
         restored++;
       });
+      if (removed) { paintQueue(); refreshReader(); }
       if (restored) paintProgress(warm ? 0 : restored);
       return missing;
     }
@@ -1406,9 +1410,20 @@ export function mountReview(root) {
     }
     try {
       const args = { receivedRange: ui.range, limit: 100, queueCache:true };
-      const opening = restorePreviousQueue();
-      // Attach a rejection handler immediately even if a scoped catalog is slow.
-      const firstPage = body => Promise.all([list(body),opening]).then(([page]) => page);
+      const opening = restorePreviousQueue().catch(err => {
+        if (err.status === 401) throw err;
+      });
+      async function firstPage(body) {
+        try {
+          const [page] = await Promise.all([list(body),opening]);
+          return page;
+        } catch (err) {
+          // A transient listing failure can still leave independently authorized
+          // bookmarks available. An access denial must stop the warm restore.
+          if (![401,403,404].includes(err.status)) await opening;
+          throw err;
+        }
+      }
       let page;
       if (ui.scope) {
         const catalog = await firstPage({ ...args, limit: 1 });
@@ -1467,11 +1482,12 @@ export function mountReview(root) {
         else ui.notes.delete(key);
       }
       const carried = new Set(carry.map(keyOf));
+      let removed = false;
       for (const key of ui.items.keys()) {
-        if (!found.has(key) && !carried.has(key)) ui.items.delete(key);
+        if (!found.has(key) && !carried.has(key)) { ui.items.delete(key); removed = true; }
       }
-      paintQueue();
-      refreshReader();
+      if (removed) { paintQueue(); refreshReader(); }
+      removed = false;
       // Bookmarks can outlive the seven-day window. Verify them in batches
       // under the same current read grant before restoring their saved cards.
       for (const refs of Map.groupBy(carry, ref => ref.accountId).values()) {
@@ -1484,7 +1500,7 @@ export function mountReview(root) {
           const allowed = new Set(result.messages.map(keyOf));
           for (const ref of bookmarks) {
             if (allowed.has(keyOf(ref))) continue;
-            ui.items.delete(keyOf(ref));
+            if (ui.items.delete(keyOf(ref))) removed = true;
             ui.notes.delete(keyOf(ref));
             storedFollowUps.delete(keyOf(ref));
             await store?.forget(ref).catch(() => {});
@@ -1493,7 +1509,7 @@ export function mountReview(root) {
         }
       }
       if (!current()) return;
-      paintQueue();
+      if (removed) { paintQueue(); refreshReader(); }
       for (const refs of pages) {
         if (!current()) return;
         await readBatch(refs);
