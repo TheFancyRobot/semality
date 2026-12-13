@@ -18,7 +18,7 @@ The REST/MCP search service depends on authorization, local records and indexes,
 
 ## Action Items queue rendering
 
-As review pages arrive, the browser should keep one mounted row per visible account and conversation. A later page can add a row, change its position, or update individual fields such as the message count or representative title. The row button and its SVG should retain their identity across those changes. Loading progress and filter counts should update independently. Locking the review, hiding the tab, or starting a fresh access check should discard the rendered mail.
+As review pages arrive, the browser should keep one mounted row per visible account and conversation. A later page can add a row, change its position, or update individual fields such as the message count or representative title. The row button and its SVG should retain their identity across those changes. Loading progress and filter counts should update independently. Locking the review or hiding the tab discards rendered mail. The warm-start path keeps same-scope rows mounted during refresh. On reopening, the gateway lists currently readable references with a purpose-specific, per-revision cache key. The browser restores private cards under the unlocked portable vault key, or reopens the original owner-encrypted envelopes on older accounts. Indexed cards are encrypted locally with the scoped key. The browser stores a one-way digest for lookup. New or revised reviews load in the background. Removal, grant changes, and scope switches invalidate the affected rows. The browser still checks the current source before opening a message or acting on it.
 
 ## Applications on the gateway
 

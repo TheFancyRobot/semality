@@ -135,7 +135,7 @@ const openApi = {
       post: {
         operationId: "listEmails",
         description:
-          "List authorized indexed or encrypted review references in descending received order. Supply a UTC receivedRange or an account-qualified thread.",
+          "List authorized indexed or encrypted review references in descending received order. Supply a UTC receivedRange, an account-qualified thread, or a queue-cache bookmark lookup.",
         security: [{ bearer: [] }],
         requestBody: {
           required: true,
@@ -394,6 +394,7 @@ export function gateway(
         }
         if (keyRoute && req.method === "GET")
           return send(res, 200, await run(reviewKey(token)));
+        const queueCache = req.headers["x-semality-queue-cache"] === "1";
         if (privateDetail)
           return send(
             res,
@@ -402,7 +403,7 @@ export function gateway(
               readPrivateReview(token, {
                 accountId: privateDetail[1],
                 messageId: privateDetail[2],
-              }),
+              }, queueCache),
             ),
           );
         if (catalog) return send(res, 200, await run(categoryCatalog(token)));
@@ -422,7 +423,7 @@ export function gateway(
           throw failure(415, "expected_json");
         const body = await readBody(req);
         if (keyRoute) return send(res, 201, await run(reviewKey(token, body)));
-        if (req.url === "/v1/review/cards") return send(res, 200, await run(getReviewCards(token, body)));
+        if (req.url === "/v1/review/cards") return send(res, 200, await run(getReviewCards(token, body, queueCache)));
         if (req.url === "/v1/messages/list")
           return send(res, 200, await run(listMessages(token, body)));
         if (req.url === "/v1/classify")

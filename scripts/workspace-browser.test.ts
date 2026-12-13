@@ -448,6 +448,15 @@ for (const mode of ["shared", "personal"]) test(mode + " collector accepts an ap
   await page.mouse.click(approvalBox.x / 2, approvalBox.y + approvalBox.height / 2);
   await approval.waitFor({state:"hidden",timeout:3000});
   await page.setViewportSize({width:1280,height:800});
+  // Prime both current revisions, then change just the older card. The next
+  // document must render the cached proof even while the changed card is held.
+  await page.reload();
+  await frame.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
+  await demo.run(Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE messages SET category_labels=ARRAY['appointment']::text[] WHERE id=${olderMessage}`;
+  }));
+  const fetchedCards: string[] = [];
   // Reload one card per page. The preview expands after the pointer is aimed,
   // while a different message is still loading in the queue.
   const nextPage = Promise.withResolvers<void>();
@@ -458,7 +467,8 @@ for (const mode of ["shared", "personal"]) test(mode + " collector accepts an ap
     await route.continue({postData:JSON.stringify({...body,limit:1})});
   });
   await page.route("**/v1/review/cards", async route => {
-    if (route.request().postDataJSON().some((r:{messageId:string}) => r.messageId === olderMessage))
+    fetchedCards.push(...route.request().postDataJSON().map((r:{messageId:string}) => r.messageId));
+    if (fetchedCards.includes(olderMessage))
       await nextPage.promise;
     await route.continue();
   });
@@ -505,6 +515,7 @@ for (const mode of ["shared", "personal"]) test(mode + " collector accepts an ap
   await frame.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
   assert.deepEqual(await inspectProof.evaluate(inspect => inspect()), {mounted:true, sameIcon:true, mutations:0});
   await inspectProof.dispose();
+  assert.deepEqual(fetchedCards,[olderMessage], "Only the changed card should require hydration");
   assert.match(await rows.locator('[aria-current="true"]').innerText(), /Fictional proof/);
   await update.getByRole("button",{name:"Close",exact:true}).click();
   await page.unroute("**/v1/messages/list");

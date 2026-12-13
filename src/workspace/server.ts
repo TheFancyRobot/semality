@@ -396,6 +396,7 @@ export function createWorkspace(
         body,
         headers: {
           authorization: req.headers.authorization!,
+          ...(req.headers["x-semality-queue-cache"] === "1" && {"x-semality-queue-cache":"1"}),
           "content-type": "application/json",
         },
         redirect: "error",

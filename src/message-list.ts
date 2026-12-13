@@ -1,3 +1,4 @@
+import { queueCacheKey, queueRevision } from "./queue-cache-key.ts";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
@@ -12,6 +13,8 @@ const utc = Schema.String.check(
 const interval = Schema.Struct({ start: utc, end: utc });
 const thread = Schema.Struct({ accountId: id, threadId: id });
 export const ListMessagesRequest = Schema.Struct({
+  queueCache: Schema.optionalKey(Schema.Literal(true)),
+  messageIds: Schema.optionalKey(Schema.Array(id).check(Schema.isBetweenLength(1,100))),
   accountIds: Schema.optionalKey(
     Schema.Array(id).check(Schema.isBetweenLength(1, 32)),
   ),
@@ -24,10 +27,12 @@ export const ListMessagesRequest = Schema.Struct({
   receivedRange: Schema.optionalKey(interval),
   thread: Schema.optionalKey(thread),
 }).check(
-  Schema.makeFilter((r) => Boolean(r.receivedRange || r.thread), {
-    expected: "a receivedRange or an account-qualified thread",
+  Schema.makeFilter((r) => r.messageIds
+    ? r.queueCache === true && r.accountIds?.length === 1 && !r.receivedRange && !r.thread
+    : Boolean(r.receivedRange || r.thread), {
+    expected: "a receivedRange, an account-qualified thread, or account-qualified queue bookmarks",
     toJsonSchema: () => ({
-      anyOf: [{ required: ["receivedRange"] }, { required: ["thread"] }],
+      anyOf: [{ required: ["receivedRange"] }, { required: ["thread"] }, {required:["messageIds","accountIds","queueCache"]}],
     }),
   }),
 );
@@ -37,6 +42,7 @@ const reference = Schema.Struct({
   threadId: id,
   receivedAt: utc,
   readState: Schema.Literals(["read", "unread", "unknown"]),
+  cacheKey: Schema.optionalKey(Schema.String),
   hasThreadSiblings: Schema.optionalKey(Schema.Literal(true)),
   encryptedReview: Schema.optionalKey(Schema.Literal(true)),
 });
@@ -187,6 +193,7 @@ export const listMessages = (token: string, input: unknown) =>
         const scope = db`m.tenant_id=${actor.tenant_id}
       ${requested ? db`AND m.account_id IN ${db.in(requested)}` : db``}
       ${range ? db`AND m.received_at>=${range.start}::timestamptz AND m.received_at<${range.end}::timestamptz` : db``}
+      ${req.messageIds ? db`AND m.id IN ${db.in(req.messageIds)}` : db``}
       ${selectedThread ? db`AND m.thread_id=${selectedThread.threadId}` : db``}`;
         const eligible = yield* listingEligibility(scope);
         const candidates = db`(SELECT m.account_id,m.id,m.thread_id,m.received_at,m.revision,m.is_read,false AS encrypted_review
@@ -209,6 +216,7 @@ export const listMessages = (token: string, input: unknown) =>
           requested ?? null,
           range,
           selectedThread ?? null,
+          ...(req.messageIds ? [req.messageIds] : []),
           limit,
           accounts.map((a) => [a.id, a.grants]),
           generation.total,
@@ -231,22 +239,32 @@ export const listMessages = (token: string, input: unknown) =>
           is_read: boolean | null;
           encrypted_review: boolean;
           has_siblings: boolean;
+          cache_revision: string | null;
         }>`
-      SELECT m.account_id,m.id,m.thread_id,m.is_read,m.encrypted_review,
-        CASE WHEN m.encrypted_review THEN EXISTS (
+      SELECT page.account_id,page.id,page.thread_id,page.is_read,page.encrypted_review,
+        ${req.queueCache ? db`CASE WHEN page.encrypted_review THEN (
+          SELECT ${queueRevision(db,true)} FROM private_review_items m
+          WHERE (m.tenant_id,m.account_id,m.id)=(${actor.tenant_id},page.account_id,page.id)
+        ) ELSE (SELECT ${queueRevision(db,false)} FROM messages m
+          WHERE (m.tenant_id,m.account_id,m.id)=(${actor.tenant_id},page.account_id,page.id)
+          AND EXISTS (SELECT FROM members x JOIN access_grants g USING (tenant_id,account_id,collection_id)
+            WHERE (x.tenant_id,x.account_id,x.message_id)=(m.tenant_id,m.account_id,m.id)
+            AND g.principal_id=${actor.principal_id} AND g.read_messages)) END` : db`NULL`} AS cache_revision,
+        CASE WHEN page.encrypted_review THEN EXISTS (
           SELECT FROM private_review_items x WHERE x.tenant_id=${actor.tenant_id} AND x.principal_id=${actor.principal_id}
-            AND x.account_id=m.account_id AND x.thread_id=m.thread_id AND x.id<>m.id)
-        ELSE EXISTS (SELECT FROM messages x WHERE x.tenant_id=${actor.tenant_id} AND x.account_id=m.account_id
-            AND x.thread_id=m.thread_id AND x.id<>m.id AND x.projection_redacted AND x.projection_revision=x.revision)
+            AND x.account_id=page.account_id AND x.thread_id=page.thread_id AND x.id<>page.id)
+        ELSE EXISTS (SELECT FROM messages x WHERE x.tenant_id=${actor.tenant_id} AND x.account_id=page.account_id
+            AND x.thread_id=page.thread_id AND x.id<>page.id AND x.projection_redacted AND x.projection_revision=x.revision)
         END AS has_siblings,
-        to_char(m.received_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS received
-      FROM ${candidates}
-      ${after ? db`WHERE (m.received_at,m.account_id,m.id)<(${after.receivedAt}::timestamptz,${after.accountId}::uuid,${after.messageId}::uuid)` : db``}
-      ORDER BY m.received_at DESC,m.account_id DESC,m.id DESC LIMIT ${limit + 1}`;
+        to_char(page.received_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS received
+      FROM (SELECT * FROM ${candidates}) page
+      ${after ? db`WHERE (page.received_at,page.account_id,page.id)<(${after.receivedAt}::timestamptz,${after.accountId}::uuid,${after.messageId}::uuid)` : db``}
+      ORDER BY page.received_at DESC,page.account_id DESC,page.id DESC LIMIT ${limit + 1}`;
         const messages = rows
           .slice(0, limit)
           .map((r): typeof reference.Type => ({
             accountId: r.account_id,
+            ...(r.cache_revision && { cacheKey: queueCacheKey(key,token,r.account_id,r.id,r.cache_revision) }),
             ...(r.encrypted_review ? { encryptedReview: true as const } : {}),
             ...(r.has_siblings ? { hasThreadSiblings: true as const } : {}),
             messageId: r.id,
@@ -275,6 +293,11 @@ export const listMessages = (token: string, input: unknown) =>
         });
         yield* db`INSERT INTO disclosures (tenant_id,principal_id,message_ids,operation)
       VALUES (${actor.tenant_id},${actor.principal_id},ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(messages.map((m) => m.messageId))}::jsonb))::uuid[],'messages.list')`;
+        const readable = messages.filter(message => message.cacheKey).map(message => message.messageId);
+        if (readable.length) {
+          yield* db`INSERT INTO disclosures (tenant_id,principal_id,message_ids,operation)
+            VALUES (${actor.tenant_id},${actor.principal_id},ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(readable)}::jsonb))::uuid[],'messages.read')`;
+        }
         return result;
       }),
     );

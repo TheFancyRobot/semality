@@ -110,13 +110,12 @@ export async function openFollowUps(token, profile, vault, seed = "") {
     });
     const rows = [];
     let locked = false;
-    for (const [slot, box] of boxes) {
+    async function readBox([slot, box]) {
       if (box.startsWith("srev2.")) {
-        if (!vault?.hybrid) { locked = true; continue; }
+        if (!vault?.hybrid) { locked = true; return; }
         const item = await hybridModule.openHybridRecord(vault, { accountId: scope, messageId: slot }, box, "semality-follow-up-v2");
         if (slot !== await key(item.ref)) throw Error("Invalid follow-up");
-        rows.push(item);
-        continue;
+        return item;
       }
       const { plaintext, protectedHeader } = await compactDecrypt(
         box,
@@ -134,10 +133,16 @@ export async function openFollowUps(token, profile, vault, seed = "") {
         )
           throw Error("Invalid follow-up");
         if (upgrade && vault?.hybrid) await save(data.ref,data.status,false,box);
-        rows.push(data);
+        return data;
       } finally {
         plaintext.fill(0);
       }
+    }
+    // Keep a large bookmark history from serializing queue startup on a single
+    // crypto round trip per entry. Bound in-flight work on the shared worker.
+    for (let i = 0; i < boxes.length; i += 16) {
+      const batch = await Promise.all(boxes.slice(i,i+16).map(readBox));
+      rows.push(...batch.filter(Boolean));
     }
     if (locked && (upgrade || !rows.length)) throw Error("Unlock your review vault to open follow-ups");
     return rows;

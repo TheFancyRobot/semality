@@ -1,3 +1,4 @@
+import { cachedCard, saveCard, expireOldCards } from "./queue-cache.js";
 import { el, icon, button, empty, setText, setAttribute } from "./dom.js";
 import { createQueueList } from "./queue-list.js";
 import { activeRequest, conversationReviewState, conversationKey, messageSections } from "./conversation.js";
@@ -24,6 +25,8 @@ export function mountReview(root) {
   let unlockedVault = null;
   let keyring;
   let followUps;
+  let loadedScope;
+  void expireOldCards().catch(() => {});
   let storedFollowUps = new Map();
   let training = null;
   let workspace = false;
@@ -290,11 +293,12 @@ export function mountReview(root) {
   // cookie, and the dashboard injects the stored credential server-side. Standalone
   // and sample mode keep the scoped bearer with credentials omitted.
   const MANAGED = "session";
-  async function api(path, token, signal, body) {
+  async function api(path, token, signal, body, cache = false) {
     const scoped = token !== MANAGED;
     const headers = scoped
       ? { authorization: "Bearer " + token }
       : { "x-semality-workspace": "1" };
+    if (cache) headers["x-semality-queue-cache"] = "1";
     if (body) headers["content-type"] = "application/json";
     const response = await fetch(path, {
       method: body ? "POST" : "GET",
@@ -314,18 +318,22 @@ export function mountReview(root) {
   function startupRequest(path, token, body) {
     return api(path, token, AbortSignal.timeout(30_000), body);
   }
-  async function sourceFor(ref, token, signal) {
+  async function sourceFor(ref, token, signal, cache = false) {
     if (ref.encryptedReview) {
       if (!unlockedVault) throw new RequestError(403);
-      const { envelope, labelEnvelope } = await api(
+      const vault = unlockedVault;
+      const box = await api(
         "/v1/review/items/" +
           encodeURIComponent(ref.accountId) +
           "/" +
           encodeURIComponent(ref.messageId),
         token,
-        signal,
+        signal, undefined, cache,
       );
-      return keyring.openReview(unlockedVault, ref, envelope, labelEnvelope);
+      const source = await keyring.openReview(vault, ref, box.envelope, box.labelEnvelope);
+      if (cache && ref.cacheKey && box.cacheKey === ref.cacheKey && !signal?.aborted)
+        await saveCard(ref, vault, source, box).catch(() => {});
+      return source;
     }
     const path =
       "/v1/accounts/" +
@@ -914,11 +922,11 @@ export function mountReview(root) {
       if (!current()) return false;
       if (err.status === 401)
         return signedOut("Your review credential has expired or was revoked.");
-      ui.items.delete(item.key);
-      ui.notes.delete(item.key);
-      ui.fullText = null;
-      ui.selected = null;
       if ([403, 404].includes(err.status)) {
+        ui.items.delete(item.key);
+        ui.notes.delete(item.key);
+        ui.fullText = null;
+        ui.selected = null;
         toast("The source is unavailable. Refreshing the queue.");
         await loadReview();
       } else {
@@ -1135,10 +1143,11 @@ export function mountReview(root) {
     return changed;
   }
   async function loadReview(retry = true) {
+    const keepRows = loadedScope === ui.scope && ui.items.size > 0;
     threadRequests.clear();
     threadStatus.clear();
     threadVersions.clear();
-    clearMessageContext();
+    if (!keepRows) clearMessageContext();
     if (threadController) $("details").close();
     clearTimeout(pendingImportTimer);
     ui.loading?.abort();
@@ -1156,9 +1165,12 @@ export function mountReview(root) {
     ui.checked = 0;
     ui.failed = 0;
     ui.denied = 0;
-    ui.fullText = null;
-    ui.items.clear();
-    ui.selected = null;
+    loadedScope = ui.scope;
+    if (!keepRows) {
+      ui.items.clear();
+      ui.selected = null;
+      ui.fullText = null;
+    }
     ui.range = reviewWindow(ui.sampleAsOf ? new Date(ui.sampleAsOf) : new Date());
     $("login").hidden = true;
     $("workbench").hidden = false;
@@ -1171,9 +1183,17 @@ export function mountReview(root) {
     const current = () =>
       !ctrl.signal.aborted && ui.loading === ctrl && ui.token === token;
     paintQueue();
-    paintReader();
+    if (!keepRows) paintReader();
+    let readerItem = currentItem();
     const found = new Set();
+    const readable = new Set();
     const refreshReader = () => {
+      if (ui.selected && !currentItem()) {
+        clearMessageContext();
+        ui.fullText = null;
+        ui.selected = null;
+        paintReader();
+      }
       if (
         selected &&
         !ui.selected &&
@@ -1181,19 +1201,28 @@ export function mountReview(root) {
         (inView(ui.items.get(selected)) || (ui.pinned && sorted().some(i =>
           conversationKey(i.ref) === conversationKey(ui.items.get(selected).ref))))
       ) {
-        ui.selected = selected;
-        queueList.select(selectedThread());
-        paintReader();
+        void openItem(ui.items.get(selected),false);
       }
       if (selected && !ui.selected && ui.busy) return;
       chooseDefault();
+      const next = currentItem();
+      if (readerItem && next?.key === readerItem.key && next.version !== readerItem.version) {
+        clearMessageContext();
+        void openItem(next,false);
+      }
+      readerItem = next;
     };
     let store;
     const read = async (ref, cards) => {
       try {
-        const source = cards ? cards.get(keyOf(ref)) : await sourceFor(ref, token, ctrl.signal);
+        const source = cards ? cards.get(keyOf(ref)) : await sourceFor(ref, token, ctrl.signal, true);
         if (!current()) return;
         if (!source) throw new RequestError(404);
+        if (cards && ref.cacheKey && source.cacheKey === ref.cacheKey) {
+          const {cacheKey, ...card} = source;
+          await saveCard(ref, null, card).catch(() => {});
+          if (!current()) return;
+        }
         const item = accept(ref, source);
         if (activeRequest(item.kind) && !storedFollowUps.has(item.key) && store) {
           try {
@@ -1204,8 +1233,8 @@ export function mountReview(root) {
       } catch (err) {
         if (!current() || err.name === "AbortError") return;
         if (err.status === 401) throw err;
-        ui.notes.delete(keyOf(ref));
         if ([403, 404].includes(err.status)) {
+          ui.notes.delete(keyOf(ref));
           ui.denied++;
           ui.items.delete(keyOf(ref));
           storedFollowUps.delete(keyOf(ref));
@@ -1231,7 +1260,7 @@ export function mountReview(root) {
       for (let n = 0; n < indexed.length && current(); n += 100) {
         const batch = indexed.slice(n, n + 100);
         const cards = await api("/v1/review/cards", token, ctrl.signal,
-          batch.map(({accountId,messageId}) => ({accountId,messageId})));
+          batch.map(({accountId,messageId}) => ({accountId,messageId})), true);
         const byKey = new Map(cards.map(card => [keyOf(card),card]));
         await Promise.all(batch.map(ref => read(ref, byKey)));
         paintProgress(batch.length);
@@ -1243,6 +1272,41 @@ export function mountReview(root) {
         paintProgress(batch.length);
       }
     };
+    let stopWarmRestore = false;
+    async function restorePage(refs, warm = false) {
+      const cached = await Promise.all(refs.map(ref => {
+        const item = ui.items.get(keyOf(ref));
+        if (ref.cacheKey && item?.ref.cacheKey === ref.cacheKey) return {item};
+        return cachedCard(ref, unlockedVault, keyring?.openReview).then(source => ({source}), () => ({}));
+      }));
+      if (!current() || (warm && stopWarmRestore)) return [];
+      if (cached.some(hit => hit.item || hit.source)) await loadThreadReviews(refs,token,ctrl);
+      if (!current() || (warm && stopWarmRestore)) return [];
+      const missing = [];
+      let restored = 0;
+      refs.forEach((ref,i) => {
+        const {item,source} = cached[i], key = keyOf(ref);
+        if (ref.cacheKey) readable.add(key);
+        if (item) {
+          const note = ui.notes.get(key);
+          if (note) note.status = storedFollowUps.get(key)?.status || "";
+          const live = ui.items.get(key);
+          if (live) {
+            const effective = live.base && !ref.hasThreadSiblings ? applyThreadRequests(live.base) : live;
+            if (effective !== live || live.ref.readState !== ref.readState || live.ref.hasThreadSiblings !== ref.hasThreadSiblings)
+              ui.items.set(key,{...effective,ref});
+          }
+        } else if (source) accept(ref,source);
+        else {
+          if (!ref.cacheKey) ui.items.delete(key);
+          missing.push(ref);
+          return;
+        }
+        restored++;
+      });
+      if (restored) paintProgress(warm ? 0 : restored);
+      return missing;
+    }
     // Recheck queued results while this view is open. Keep the user's selection
     // and draft intact while a different message finishes in the background.
     let pollOffset = 0;
@@ -1289,7 +1353,7 @@ export function mountReview(root) {
         schedulePending();
       }, waiting.length || [...threadStatus.values()].includes(waitingForThread) ? 10000 : 30000);
     };
-    try {
+    const readFollowUps = async () => {
       try {
         followUps ??= import("/review/follow-ups.js").then(module =>
           module.openFollowUps(
@@ -1310,11 +1374,44 @@ export function mountReview(root) {
         followUps = null;
         ui.problem = "Local follow-up storage is unavailable in this browser.";
       }
-      const args = { receivedRange: ui.range, limit: 100 };
-      const list = (body) => api("/v1/messages/list", token, ctrl.signal, body);
+    };
+    const list = body => api("/v1/messages/list", token, ctrl.signal, body);
+    const listBookmarks = refs => list({
+      accountIds:[refs[0].accountId], messageIds:refs.map(ref => ref.messageId), limit:100, queueCache:true,
+    });
+    async function restorePreviousQueue() {
+      await readFollowUps();
+      if (!current() || ui.items.size) return;
+      // Restore known requests independently of chronological pagination. A new
+      // message or a slow first page must not hold up yesterday's open queue.
+      const saved = [...storedFollowUps.values()]
+        .filter(record => !record.status && (!ui.scope || ui.scope === record.ref.accountId))
+        .map(record => record.ref)
+        .sort((a,b) => b.receivedAt.localeCompare(a.receivedAt))
+        .slice(0,ui.rowLimit);
+      for (const refs of Map.groupBy(saved,ref => ref.accountId).values()) {
+        for (let offset=0; offset<refs.length; offset+=100) {
+          if (!current() || stopWarmRestore) return;
+          let page;
+          try { page = await listBookmarks(refs.slice(offset,offset+100)); }
+          catch (err) {
+            if (err.status === 401) throw err;
+            break; // The main listing still checks availability and coverage.
+          }
+          if (!current()) return;
+          await restorePage(page.messages,true);
+        }
+      }
+      if (current() && !stopWarmRestore && ui.items.size) { paintQueue(); refreshReader(); }
+    }
+    try {
+      const args = { receivedRange: ui.range, limit: 100, queueCache:true };
+      const opening = restorePreviousQueue();
+      // Attach a rejection handler immediately even if a scoped catalog is slow.
+      const firstPage = body => Promise.all([list(body),opening]).then(([page]) => page);
       let page;
       if (ui.scope) {
-        const catalog = await list({ ...args, limit: 1 });
+        const catalog = await firstPage({ ...args, limit: 1 });
         if (!current()) return;
         ui.accounts = catalog.coverage;
         updateScope();
@@ -1325,12 +1422,12 @@ export function mountReview(root) {
           throw new RequestError(404);
         args.accountIds = [ui.scope];
       }
-      // Complete the metadata snapshot before fetching cards. A sync can invalidate
-      // pagination cursors while the more expensive content reads are in progress.
+      // Restore authorized cache hits while listing. Fetch misses after pagination
+      // so a slow content read does not hold the next metadata request open.
       const pages = [];
       const cursors = new Set();
       do {
-        page = await list(page ? { ...args, cursor: page.nextCursor } : args);
+        page = page ? await list({ ...args,cursor:page.nextCursor }) : await firstPage(args);
         if (!current()) return;
         if (!ui.scope) {
           ui.accounts = page.coverage;
@@ -1345,15 +1442,12 @@ export function mountReview(root) {
           return true;
         });
         ui.seen = found.size;
-        pages.push(batch);
+        pages.push(await restorePage(batch));
+        if (!current()) return;
         if (page.nextCursor && cursors.has(page.nextCursor))
           throw new RequestError(409);
         cursors.add(page.nextCursor);
       } while (page.nextCursor);
-      for (const refs of pages) {
-        await readBatch(refs);
-        if (!current()) return;
-      }
       const carry = [];
       for (const [key, saved] of storedFollowUps) {
         if (!saved.status && !ui.notes.has(key)) ui.notes.set(key, {ref:saved.ref, carry:true});
@@ -1372,8 +1466,40 @@ export function mountReview(root) {
           carry.push({ ...note.ref, readState: "unknown" });
         else ui.notes.delete(key);
       }
-      await readBatch(carry);
+      const carried = new Set(carry.map(keyOf));
+      for (const key of ui.items.keys()) {
+        if (!found.has(key) && !carried.has(key)) ui.items.delete(key);
+      }
+      paintQueue();
+      refreshReader();
+      // Bookmarks can outlive the seven-day window. Verify them in batches
+      // under the same current read grant before restoring their saved cards.
+      for (const refs of Map.groupBy(carry, ref => ref.accountId).values()) {
+        for (let offset=0; offset<refs.length; offset+=100) {
+          const bookmarks = refs.slice(offset,offset+100);
+          const result = await listBookmarks(bookmarks);
+          if (!current()) return;
+          pages.push(await restorePage(result.messages));
+          if (!current()) return;
+          const allowed = new Set(result.messages.map(keyOf));
+          for (const ref of bookmarks) {
+            if (allowed.has(keyOf(ref))) continue;
+            ui.items.delete(keyOf(ref));
+            ui.notes.delete(keyOf(ref));
+            storedFollowUps.delete(keyOf(ref));
+            await store?.forget(ref).catch(() => {});
+            if (!current()) return;
+          }
+        }
+      }
+      if (!current()) return;
+      paintQueue();
+      for (const refs of pages) {
+        if (!current()) return;
+        await readBatch(refs);
+      }
     } catch (err) {
+      stopWarmRestore = true;
       if (!current() || err.name === "AbortError") return;
       if (err.status === 401) {
         signedOut("Your review credential is invalid or has been revoked.");
@@ -1383,7 +1509,10 @@ export function mountReview(root) {
         await loadReview(false);
         return;
       }
-      if (err.status === 409 || err.status === 404 || err.status === 403) {
+      if (err.status === 409) {
+        for (const key of ui.items.keys()) if (!readable.has(key)) ui.items.delete(key);
+      }
+      if (err.status === 404 || err.status === 403) {
         ui.items.clear();
         ui.selected = null;
         ui.fullText = null;
@@ -1623,6 +1752,7 @@ export function mountReview(root) {
     $("generated-passphrase").value = "";
     account = null;
     followUps = null;
+    loadedScope = undefined;
     storedFollowUps = new Map();
     threadRequests.clear();
     threadStatus.clear();
@@ -2112,10 +2242,11 @@ export function mountReview(root) {
   }
   async function openVault(profile, key) {
     const attempt = unlockAttempt;
-    let hybrid;
+    let hybrid, portable;
     if (ui.managed && profile.portable) {
       const { managedHybrid } = await import("/review/hybrid.js");
-      hybrid = await managedHybrid(profile, key, (path, body) => startupRequest(path, MANAGED, body));
+      portable = await (await import("/review/portable-vault.js")).unlockedVaultKey(profile.portable.username);
+      hybrid = await managedHybrid(profile, key, (path, body) => startupRequest(path, MANAGED, body), () => portable);
     }
     if (attempt !== unlockAttempt) { hybrid?.clear(); return; }
     if (profile.hybrid && !hybrid) {
@@ -2128,6 +2259,7 @@ export function mountReview(root) {
     unlockedVault = {
       hybrid,
       hybridActive: !!(hybrid || profile.hybrid),
+      cacheKey: hybrid ? portable?.key : null,
       key,
       keyId: profile.key.keyId,
       tenant: profile.tenant,

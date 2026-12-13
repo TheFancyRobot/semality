@@ -43,6 +43,18 @@ test("the sample review opens the selected fictional original in another tab", {
   t.after(() => browser.close());
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await context.newPage();
+  // Simulate an interrupted earlier fill: one authorized private card will
+  // have no local copy when the next document opens.
+  let missedId: string | undefined;
+  await page.route("**/v1/messages/list", async route => {
+    const response = await route.fetch();
+    const listing = await response.json();
+    if (listing.messages?.[1] && route.request().postDataJSON().queueCache) {
+      missedId ??= listing.messages[1].messageId;
+      for (const ref of listing.messages) if (ref.messageId === missedId) delete ref.cacheKey;
+    }
+    await route.fulfill({response,json:listing});
+  });
   await page.goto(address);
   const toggle = page.getByRole("button", { name: "Dark mode" });
   await page.emulateMedia({ colorScheme: "light" });
@@ -116,9 +128,59 @@ test("the sample review opens the selected fictional original in another tab", {
   await page.getByRole("button", { name: /^All mail/ }).click();
   await page.getByRole("button", { name: new RegExp("No action needed.*" + subject) }).click();
   assert.equal(await draft.inputValue(), "A draft for this browser tab.");
+  assert.ok(missedId);
+  await page.unroute("**/v1/messages/list");
+  const release = Promise.withResolvers<void>(), held = Promise.withResolvers<void>();
+  const listing = Promise.withResolvers<void>();
+  await page.route("**/v1/messages/list", async route => {
+    if (route.request().postDataJSON().receivedRange) await listing.promise;
+    await route.continue();
+  });
+  const fetched: string[] = [];
+  await page.route("**/v1/review/items/**", async route => {
+    if (route.request().headers()["x-semality-queue-cache"] === "1") {
+      const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
+      fetched.push(id);
+      if (id === missedId) { held.resolve(); await release.promise; }
+    }
+    await route.continue();
+  });
   await page.reload();
   await page.getByLabel("Review passphrase", { exact: true }).fill(passphrase);
   await page.getByRole("button", { name: "Unlock Action Items" }).click();
+  const mounted = page.locator("#rows").getByRole("button", {name:new RegExp(subject)});
+  try {
+    await mounted.waitFor();
+    // A slow chronological query must not conceal the previously saved queue.
+    listing.resolve();
+    await held.promise;
+    assert.equal(await page.locator("#rows").getAttribute("aria-busy"),"true");
+    const previous = await mounted.evaluateHandle(row => ({row,icon:row.querySelector(".type-icon svg")}));
+    release.resolve();
+    await page.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
+    assert(await previous.evaluate(({row,icon}) => row.isConnected && row.querySelector(".type-icon svg") === icon));
+    await previous.dispose();
+    assert.deepEqual(fetched,[missedId]);
+  } finally { listing.resolve(); release.resolve(); }
+  await page.unroute("**/v1/review/items/**");
+  await page.unroute("**/v1/messages/list");
+  const refreshStarted = Promise.withResolvers<void>(), refreshDone = Promise.withResolvers<void>();
+  await page.route("**/v1/messages/list", async route => {
+    refreshStarted.resolve();
+    await refreshDone.promise;
+    await route.continue();
+  });
+  const existing = await mounted.evaluateHandle(row => ({row,icon:row.querySelector(".type-icon svg")}));
+  try {
+    await page.locator("#refresh").click();
+    await refreshStarted.promise;
+    assert.equal(await page.locator("#rows").getAttribute("aria-busy"),"true");
+    assert(await existing.evaluate(({row,icon}) => row.isConnected && row.querySelector(".type-icon svg") === icon));
+  } finally { refreshDone.resolve(); }
+  await page.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
+  assert(await existing.evaluate(({row,icon}) => row.isConnected && row.querySelector(".type-icon svg") === icon));
+  await existing.dispose();
+  await page.unroute("**/v1/messages/list");
   await page.getByRole("button", { name: new RegExp("Decision.*" + subject) }).click();
   assert.equal(await draft.inputValue(), initial);
   await page.getByRole("button", {name:"Mark done",exact:true}).click();

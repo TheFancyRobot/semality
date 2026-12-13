@@ -169,6 +169,21 @@ test("chronological REST and MCP references page only the caller's redacted mail
     ).status,
     403,
   );
+  const bookmarks = {queueCache:true,accountIds:[account],messageIds:[latest]};
+  const savedKey = async (credential: string) => {
+    const response = await post(bookmarks,credential);
+    assert.equal(response.status,200);
+    return (await response.json() as typeof ListMessagesResult.Type).messages[0]?.cacheKey;
+  };
+  assert.equal(await savedKey(token),undefined,"a listing grant cannot unlock a cached card");
+  const peerKey = await savedKey(peerToken);
+  assert.match(peerKey!,/^[a-f0-9]{64}$/);
+  const cards = await fetch(base + "/v1/review/cards", {
+    method:"POST",headers:{...headers(peerToken),"x-semality-queue-cache":"1"},
+    body:JSON.stringify([{accountId:account,messageId:latest}]),
+  });
+  assert.equal(cards.status,200);
+  assert.equal((await cards.json())[0].cacheKey,peerKey);
   const next = { ...args, cursor: baseline.nextCursor };
   const tail = await parity(next);
   assert.deepEqual(
@@ -276,7 +291,7 @@ test("chronological REST and MCP references page only the caller's redacted mail
   assert.ok(operation.responses["200"]);
   assert.deepEqual(
     operation.requestBody.content["application/json"].schema.allOf[0].anyOf,
-    [{ required: ["receivedRange"] }, { required: ["thread"] }],
+    [{ required: ["receivedRange"] }, { required: ["thread"] }, {required:["messageIds","accountIds","queueCache"]}],
   );
   await db.exec("RESET ROLE; SET ROLE gateway_writer");
   assert.equal(await runtime.runPromise(backfillListingProjections), 3);
@@ -311,6 +326,7 @@ test("chronological REST and MCP references page only the caller's redacted mail
     (await post({ ...args, cursor: refreshed.nextCursor })).status,
     409,
   );
+  assert.equal(await savedKey(peerToken),undefined,"a withdrawn projection cannot unlock its cached copy");
   const remaining = await parity(args);
   assert.deepEqual(
     remaining.messages.map((m) => m.messageId),
