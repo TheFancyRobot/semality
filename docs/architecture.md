@@ -93,3 +93,5 @@ Migration authenticates the existing account and requires an existing owner unlo
 Password unlock captures the browser lock generation before starting the account exchange. Lock advances that generation in the transaction that clears the saved session key. Saved reports and recovery-phrase rotation use the account password to open an enrolled vault, including when the owner skipped the optional backup.
 
 Password reset revalidates its selected recovery factor inside the locked transaction. OPAQUE credential rejections enter the failed-login audit. Vault transfer requires a real recipient change. Account creation and sign-out complete independently of local key storage, and only the active reader may resume enrollment or update its unlock screen.
+
+Vault unlock and lock queue generation reads and deletions in the same origin-wide order. Explicit locking reports a storage failure so the owner can retry. A stale session probe cannot erase another session’s key. Once account adoption or vault recovery commits, Security refreshes even if a concurrent lock cancels the local unlock.

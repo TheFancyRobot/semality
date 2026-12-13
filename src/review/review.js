@@ -2021,7 +2021,7 @@ export function mountReview(root) {
     if (ui.managed && vaultProfile?.key) {
       try {
         await device.forgetKey(vaultProfile);
-        await (await import("/review/portable-vault.js")).forgetPortableVault();
+        await (await import("/review/portable-vault.js")).forgetPortableVault({ explicit: true });
         signOutChannel?.postMessage({ type: "lock-reviews" });
       } catch {
         return lock("This browser could not forget the saved key.", "unavailable");
