@@ -1,3 +1,4 @@
+import { cachedCard, saveCard, expireOldCards } from "./queue-cache.js";
 import { el, icon, button, empty, setText, setAttribute } from "./dom.js";
 import { createQueueList } from "./queue-list.js";
 import { activeRequest, conversationReviewState, conversationKey, messageSections } from "./conversation.js";
@@ -24,6 +25,8 @@ export function mountReview(root) {
   let unlockedVault = null;
   let keyring;
   let followUps;
+  let loadedScope;
+  void expireOldCards().catch(() => {});
   let storedFollowUps = new Map();
   let training = null;
   let workspace = false;
@@ -35,7 +38,7 @@ export function mountReview(root) {
   let threadRequests = new Map();
   const waitingForThread = "Assessing this conversation in the background.";
   const threadStatus = new Map();
-  const threadVersions = new Map();
+  const threadSnapshots = new Map();
 
   function applyThreadRequests(item) {
     item = item.base ?? item;
@@ -57,6 +60,18 @@ export function mountReview(root) {
   function currentItem(key = ui.selected) {
     return ui.items.get(key) ?? conversation?.extra.get(key);
   }
+  function readerContentChanged(before, after) {
+    if (before === after) return false;
+    if (before.ref.cacheKey !== after.ref.cacheKey) return true;
+    const fields = ["version","kind","label","headline","field","passage","applicability","deadline",
+      "hint","assessmentPending","subject","original","emailType","humanLabeled","marketing"];
+    if (fields.some(field => before[field] !== after[field])) return true;
+    if (before.asks === after.asks) return false;
+    if (before.asks?.length !== after.asks?.length) return true;
+    return after.asks.some((ask, i) => ["messageId","kind","headline","field","passage","condition"]
+      .some(field => ask[field] !== before.asks[i][field]));
+  }
+  const readLabels = {read:"Read", unread:"Unread", unknown:"Read state unknown"};
   function quoteDisclosure() {
     const details = el("details", "quoted-history");
     details.append(el("summary", "", "Quoted text from earlier email"));
@@ -290,11 +305,12 @@ export function mountReview(root) {
   // cookie, and the dashboard injects the stored credential server-side. Standalone
   // and sample mode keep the scoped bearer with credentials omitted.
   const MANAGED = "session";
-  async function api(path, token, signal, body) {
+  async function api(path, token, signal, body, cache = false) {
     const scoped = token !== MANAGED;
     const headers = scoped
       ? { authorization: "Bearer " + token }
       : { "x-semality-workspace": "1" };
+    if (cache) headers["x-semality-queue-cache"] = "1";
     if (body) headers["content-type"] = "application/json";
     const response = await fetch(path, {
       method: body ? "POST" : "GET",
@@ -314,18 +330,22 @@ export function mountReview(root) {
   function startupRequest(path, token, body) {
     return api(path, token, AbortSignal.timeout(30_000), body);
   }
-  async function sourceFor(ref, token, signal) {
+  async function sourceFor(ref, token, signal, cache = false) {
     if (ref.encryptedReview) {
       if (!unlockedVault) throw new RequestError(403);
-      const { envelope, labelEnvelope } = await api(
+      const vault = unlockedVault;
+      const box = await api(
         "/v1/review/items/" +
           encodeURIComponent(ref.accountId) +
           "/" +
           encodeURIComponent(ref.messageId),
         token,
-        signal,
+        signal, undefined, cache,
       );
-      return keyring.openReview(unlockedVault, ref, envelope, labelEnvelope);
+      const source = await keyring.openReview(vault, ref, box.envelope, box.labelEnvelope);
+      if (cache && ref.cacheKey && box.cacheKey === ref.cacheKey && !signal?.aborted)
+        await saveCard(ref, vault, source, box).catch(() => {});
+      return source;
     }
     const path =
       "/v1/accounts/" +
@@ -667,6 +687,45 @@ export function mountReview(root) {
       paintReader();
     }
   }
+  function paintDisposition(item, top, actions) {
+    const disposition = ui.notes.get(item.key)?.status || "";
+    if (actions.dataset.status === disposition) return;
+    actions.dataset.status = disposition;
+    top.querySelector(".metadata-note, #toggle-attention")?.remove();
+    actions.replaceChildren();
+    const status =
+      disposition === "done"
+        ? "Completed"
+        : disposition === "dismissed"
+          ? "Dismissed"
+          : "";
+    if (status) {
+      top.append(el("span", "metadata-note", status));
+    } else {
+      const toggle = button(
+        activeRequest(item.kind) ? "Remove from Attention" : "Add to Attention",
+        "list-filter",
+        "link-button",
+        () => toggleAttention(item),
+      );
+      toggle.id = "toggle-attention";
+      top.append(toggle);
+    }
+    if (disposition)
+      actions.append(
+        button("Reopen", "undo-2", "button outline", () => decide(item, "")),
+      );
+    else {
+      actions.append(
+        button("Mark done", "check", "button outline", () =>
+          decide(item, "done"),
+        ),
+        button("Dismiss", "archive", "button subtle", () =>
+          decide(item, "dismissed"),
+        ),
+      );
+    }
+  }
   function paintReader() {
     const pane = $("reader"),
       item = currentItem();
@@ -698,34 +757,14 @@ export function mountReview(root) {
       icon(kinds[item.kind].icon),
       document.createTextNode(item.marketing && item.kind !== "information" ? "Marketing · " + item.label : item.label),
     );
-    const status =
-      note.status === "done"
-        ? "Completed"
-        : note.status === "dismissed"
-          ? "Dismissed"
-          : "";
     top.append(tag);
-    if (status) {
-      top.append(el("span", "metadata-note", status));
-    } else {
-      const toggle = button(
-        activeRequest(item.kind) ? "Remove from Attention" : "Add to Attention",
-        "list-filter",
-        "link-button",
-        () => toggleAttention(item),
-      );
-      toggle.id = "toggle-attention";
-      top.append(toggle);
-    }
     const meta = el("div", "reader-meta"),
       received = el("time", "", moment(item.ref.receivedAt));
     received.dateTime = item.ref.receivedAt;
     meta.append(
       el("span", "", accountName(item.ref.accountId)),
       received,
-      el("span", "read-state",
-        { read: "Read", unread: "Unread", unknown: "Read state unknown" }[item.ref.readState],
-      ),
+      el("span", "read-state", readLabels[item.ref.readState]),
     );
     const messageActions = el("div", "message-actions");
     if (item.original) {
@@ -834,20 +873,7 @@ export function mountReview(root) {
     foot.append(retention, copy);
     draftBox.append(draftHead, editor, foot);
     const actions = el("div", "reader-actions");
-    if (note.status)
-      actions.append(
-        button("Reopen", "undo-2", "button outline", () => decide(item, "")),
-      );
-    else {
-      actions.append(
-        button("Mark done", "check", "button outline", () =>
-          decide(item, "done"),
-        ),
-        button("Dismiss", "archive", "button subtle", () =>
-          decide(item, "dismissed"),
-        ),
-      );
-    }
+    paintDisposition(item, top, actions);
     const hasAsk = (activeRequest(item.kind) || item.kind === "optional_reply") && item.headline;
     const source = el("section", "source-message");
     source.setAttribute("aria-label", "Source message");
@@ -914,11 +940,13 @@ export function mountReview(root) {
       if (!current()) return false;
       if (err.status === 401)
         return signedOut("Your review credential has expired or was revoked.");
-      ui.items.delete(item.key);
-      ui.notes.delete(item.key);
-      ui.fullText = null;
-      ui.selected = null;
       if ([403, 404].includes(err.status)) {
+        ui.items.delete(item.key);
+        clearMessageContext();
+        ui.notes.delete(item.key);
+        ui.fullText = null;
+        ui.selected = null;
+        paintReader();
         toast("The source is unavailable. Refreshing the queue.");
         await loadReview();
       } else {
@@ -939,13 +967,13 @@ export function mountReview(root) {
       $("workbench").classList.add("reading");
     }
     queueList.select(selectedThread());
-    $("reader").replaceChildren(
-      empty(
-        "Opening message",
-        "Checking current access to the source.",
-        "book-open",
-      ),
+    const opening = empty(
+      "Opening message",
+      "Checking current access to the source.",
+      "book-open",
     );
+    opening.classList.add("opening-message");
+    $("reader").replaceChildren(opening);
     await verified(item, () => {
       paintReader();
       if (reveal && (root === document ? matchMedia("(max-width:700px)").matches : root.host.clientWidth <= 700))
@@ -1057,15 +1085,16 @@ export function mountReview(root) {
   }
   // Hydrate saved assessments before displaying each page. Only the background
   // worker calls the models. A late reply can invalidate a result between polls.
-  async function loadThreadReviews(refs, token, ctrl, recheck = false) {
+  async function loadThreadReviews(refs, token, ctrl, {recheck = false, warm = false, signal = ctrl.signal} = {}) {
     if (!workspace) return;
-    const current = () => ctrl === ui.loading && !ctrl.signal.aborted && ui.token === token;
+    const current = () => ctrl === ui.loading && !signal.aborted && ui.token === token;
     const accounts = new Map();
     const changed = new Set();
     for (const ref of refs) {
       const thread = conversationKey(ref);
       if (!ref.threadId || (!ref.hasThreadSiblings && !threadStatus.has(thread))) continue;
-      if (!recheck && threadStatus.has(thread)) continue;
+      const applied = threadSnapshots.get(thread);
+      if (!recheck && applied && (warm || !applied.warm)) continue;
       if (!accounts.has(ref.accountId)) accounts.set(ref.accountId,new Map());
       accounts.get(ref.accountId).set(ref.threadId,ref);
     }
@@ -1074,7 +1103,7 @@ export function mountReview(root) {
       for (let start=0; start<ids.length; start+=100) {
         const threadIds = ids.slice(start,start+100);
         const response = await fetch("/api/workspace/actions",{method:"POST",credentials:"same-origin",cache:"no-store",
-          redirect:"error",signal:ctrl.signal,headers:{"content-type":"application/json","x-semality-workspace":"1"},
+          redirect:"error",signal,headers:{"content-type":"application/json","x-semality-workspace":"1"},
           body:JSON.stringify({action:"thread.reviews",accountId,threadIds})});
         if (!response.ok) throw new RequestError(response.status);
         const rows = await response.json();
@@ -1083,30 +1112,45 @@ export function mountReview(root) {
           if (!current()) return;
           const ref = group.get(id), thread = conversationKey(ref);
           const row = results.get(id);
-          const version = row && row.version + (row.result.pending ? "/pending" : "/ready");
-          const previousVersion = threadVersions.get(thread);
-          if (previousVersion === version) continue;
-          // Re-list membership if a source was added, removed or lost access.
-          if (recheck && previousVersion && previousVersion.split("/")[0] !== row?.version)
-            throw new RequestError(409);
+          const snapshot = {version:row?.version, pending:row?.result.pending === true, warm};
+          function shouldApply() {
+            const applied = threadSnapshots.get(thread);
+            if (!applied) return true;
+            if (applied.version === snapshot.version) {
+              // Remember that the chronological listing confirmed this revision,
+              // even if its response still showed a pending assessment.
+              if (!warm) applied.warm = false;
+              return applied.pending && !snapshot.pending;
+            }
+            if (recheck && applied.version) throw new RequestError(409);
+            return !warm || applied.warm;
+          }
+          if (!shouldApply()) continue;
           let result = row?.result;
           if (result?.envelope) result = await keyring.openThreadReview(unlockedVault,ref,result.envelope);
           if (!current()) return;
-          const previous = threadStatus.get(thread);
+          const older = [];
           if (result?.complete) {
             // An outstanding request may originate before the dashboard's date window.
             const missing = new Set(result.requests.map(r => r.messageId).filter(id =>
               !ui.items.has(accountId+"/"+id) && !refs.some(r => r.accountId===accountId && r.messageId===id)));
-            const older = [];
             if (missing.size) {
-              const page = await api("/v1/messages/list",token,ctrl.signal,{thread:{accountId,threadId:id},limit:100});
+              const page = await api("/v1/messages/list",token,signal,{thread:{accountId,threadId:id},limit:100});
               for (const messageId of missing) {
                 const sibling = page.messages.find(r => r.messageId===messageId);
                 if (!sibling) throw new RequestError(409);
-                older.push([sibling,await sourceFor(sibling,token,ctrl.signal)]);
+                older.push([sibling,await sourceFor(sibling,token,signal)]);
               }
             }
-            if (!current()) return;
+          }
+          // Decryption and older-message reads can finish after the other
+          // lookup. Compare again immediately before publishing any changes.
+          if (!current()) return;
+          if (!shouldApply()) continue;
+          snapshot.warm = warm && threadSnapshots.get(thread)?.warm !== false;
+          threadSnapshots.set(thread,snapshot);
+          const previous = threadStatus.get(thread);
+          if (result?.complete) {
             threadStatus.set(thread,"Assessed together");
             for (const messageId of result.members)
               threadRequests.set(accountId+"/"+messageId,result.requests.filter(r => r.messageId===messageId));
@@ -1116,10 +1160,8 @@ export function mountReview(root) {
           } else {
             threadStatus.set(thread,result.pending ? waitingForThread : "Thread review incomplete. Showing individual message assessments.");
           }
-          if (version) threadVersions.set(thread,version);
-          else threadVersions.delete(thread);
-          changed.add(thread);
           if (previous || result) {
+            changed.add(thread);
             for (const item of ui.items.values()) {
               if (conversationKey(item.ref)!==thread) continue;
               if (!result?.complete || !result.members.includes(item.ref.messageId)) threadRequests.delete(item.key);
@@ -1135,10 +1177,11 @@ export function mountReview(root) {
     return changed;
   }
   async function loadReview(retry = true) {
+    const keepRows = loadedScope === ui.scope && ui.items.size > 0;
     threadRequests.clear();
     threadStatus.clear();
-    threadVersions.clear();
-    clearMessageContext();
+    threadSnapshots.clear();
+    if (!keepRows) clearMessageContext();
     if (threadController) $("details").close();
     clearTimeout(pendingImportTimer);
     ui.loading?.abort();
@@ -1156,9 +1199,12 @@ export function mountReview(root) {
     ui.checked = 0;
     ui.failed = 0;
     ui.denied = 0;
-    ui.fullText = null;
-    ui.items.clear();
-    ui.selected = null;
+    loadedScope = ui.scope;
+    if (!keepRows) {
+      ui.items.clear();
+      ui.selected = null;
+      ui.fullText = null;
+    }
     ui.range = reviewWindow(ui.sampleAsOf ? new Date(ui.sampleAsOf) : new Date());
     $("login").hidden = true;
     $("workbench").hidden = false;
@@ -1171,9 +1217,32 @@ export function mountReview(root) {
     const current = () =>
       !ctrl.signal.aborted && ui.loading === ctrl && ui.token === token;
     paintQueue();
-    paintReader();
+    if (!keepRows) paintReader();
+    let readerItem = currentItem();
+    if (keepRows && readerItem) {
+      const oldPanel = conversation?.panel;
+      const extra = !ui.items.has(readerItem.key);
+      const opening = $("reader").querySelector(".opening-message");
+      clearConversation();
+      if (extra || opening) {
+        if (extra) {
+          conversationPanel(readerItem);
+          conversation.extra.set(readerItem.key, readerItem);
+        }
+        void openItem(readerItem, false);
+      } else if (oldPanel?.isConnected) {
+        oldPanel.replaceWith(conversationPanel(readerItem));
+      }
+    }
     const found = new Set();
+    const readable = new Set();
     const refreshReader = () => {
+      if (ui.selected && !currentItem()) {
+        clearMessageContext();
+        ui.fullText = null;
+        ui.selected = null;
+        paintReader();
+      }
       if (
         selected &&
         !ui.selected &&
@@ -1181,31 +1250,52 @@ export function mountReview(root) {
         (inView(ui.items.get(selected)) || (ui.pinned && sorted().some(i =>
           conversationKey(i.ref) === conversationKey(ui.items.get(selected).ref))))
       ) {
-        ui.selected = selected;
-        queueList.select(selectedThread());
-        paintReader();
+        void openItem(ui.items.get(selected),false);
       }
       if (selected && !ui.selected && ui.busy) return;
       chooseDefault();
+      const next = currentItem();
+      if (readerItem && next?.key === readerItem.key && readerContentChanged(readerItem, next)) {
+        clearMessageContext();
+        void openItem(next,false);
+      } else if (next && readerItem?.key === next.key) {
+        const pane = $("reader");
+        if (next.ref.readState !== readerItem.ref.readState) {
+          const label = pane.querySelector(".read-state");
+          if (label) setText(label, readLabels[next.ref.readState]);
+        }
+        const actions = pane.querySelector(".reader-actions");
+        if (actions) paintDisposition(next, pane.querySelector(".reader-top"), actions);
+        if (conversation?.key === conversationKey(next.ref)) conversation.select(next);
+      }
+      readerItem = next;
     };
     let store;
+    async function rememberRequest(item) {
+      if (!store || !activeRequest(item.kind) || storedFollowUps.has(item.key)) return;
+      try {
+        await store.save(item.ref, "", true);
+        if (current() && !storedFollowUps.has(item.key)) storedFollowUps.set(item.key, {ref:item.ref,status:""});
+      } catch {
+        if (current()) ui.problem = "This browser could not save follow-ups.";
+      }
+    }
     const read = async (ref, cards) => {
       try {
-        const source = cards ? cards.get(keyOf(ref)) : await sourceFor(ref, token, ctrl.signal);
+        const source = cards ? cards.get(keyOf(ref)) : await sourceFor(ref, token, ctrl.signal, true);
         if (!current()) return;
         if (!source) throw new RequestError(404);
-        const item = accept(ref, source);
-        if (activeRequest(item.kind) && !storedFollowUps.has(item.key) && store) {
-          try {
-            await store.save(ref, "", true);
-            if (current() && !storedFollowUps.has(item.key)) storedFollowUps.set(item.key, {ref,status:""});
-          } catch { if (current()) ui.problem = "This browser could not save follow-ups."; }
+        if (cards && ref.cacheKey && source.cacheKey === ref.cacheKey) {
+          const {cacheKey, ...card} = source;
+          await saveCard(ref, null, card).catch(() => {});
+          if (!current()) return;
         }
+        await rememberRequest(accept(ref, source));
       } catch (err) {
         if (!current() || err.name === "AbortError") return;
         if (err.status === 401) throw err;
-        ui.notes.delete(keyOf(ref));
         if ([403, 404].includes(err.status)) {
+          ui.notes.delete(keyOf(ref));
           ui.denied++;
           ui.items.delete(keyOf(ref));
           storedFollowUps.delete(keyOf(ref));
@@ -1231,7 +1321,7 @@ export function mountReview(root) {
       for (let n = 0; n < indexed.length && current(); n += 100) {
         const batch = indexed.slice(n, n + 100);
         const cards = await api("/v1/review/cards", token, ctrl.signal,
-          batch.map(({accountId,messageId}) => ({accountId,messageId})));
+          batch.map(({accountId,messageId}) => ({accountId,messageId})), true);
         const byKey = new Map(cards.map(card => [keyOf(card),card]));
         await Promise.all(batch.map(ref => read(ref, byKey)));
         paintProgress(batch.length);
@@ -1243,6 +1333,54 @@ export function mountReview(root) {
         paintProgress(batch.length);
       }
     };
+    const warmController = new AbortController();
+    const warmSignal = AbortSignal.any([ctrl.signal, warmController.signal]);
+    async function restorePage(refs, warm = false) {
+      const cached = await Promise.all(refs.map(ref => {
+        const item = ui.items.get(keyOf(ref));
+        if (ref.cacheKey && item?.ref.cacheKey === ref.cacheKey) return {item};
+        return cachedCard(ref, unlockedVault, keyring?.openReview).then(source => ({source}), () => ({}));
+      }));
+      if (!current() || (warm && warmSignal.aborted)) return [];
+      if (cached.some(hit => hit.item || hit.source))
+        await loadThreadReviews(refs,token,ctrl,{warm,signal:warm ? warmSignal : ctrl.signal});
+      if (!current() || (warm && warmSignal.aborted)) return [];
+      const missing = [];
+      const bookmarks = [];
+      let restored = 0, removed = false;
+      refs.forEach((ref,i) => {
+        const {item,source} = cached[i], key = keyOf(ref);
+        if (warm && found.has(key)) return;
+        if (ref.cacheKey) readable.add(key);
+        if (item) {
+          const note = ui.notes.get(key);
+          const live = ui.items.get(key);
+          if (live) {
+            const hasThreadReview = ref.hasThreadSiblings && threadStatus.has(conversationKey(ref));
+            const effective = live.base && !hasThreadReview ? live.base : live;
+            if (note) {
+              note.status = storedFollowUps.get(key)?.status || "";
+              note.carry = activeRequest(effective.kind) && !note.status;
+              note.ref = ref;
+            }
+            if (effective !== live || live.ref.readState !== ref.readState || live.ref.hasThreadSiblings !== ref.hasThreadSiblings)
+              ui.items.set(key,{...effective,ref});
+          }
+        } else if (source) accept(ref,source);
+        else {
+          if (!ref.cacheKey && ui.items.delete(key)) removed = true;
+          missing.push(ref);
+          return;
+        }
+        const restoredItem = ui.items.get(key);
+        if (restoredItem) bookmarks.push(rememberRequest(restoredItem));
+        restored++;
+      });
+      if (removed) { paintQueue(); refreshReader(); }
+      if (restored) paintProgress(warm ? 0 : restored);
+      await Promise.all(bookmarks);
+      return missing;
+    }
     // Recheck queued results while this view is open. Keep the user's selection
     // and draft intact while a different message finishes in the background.
     let pollOffset = 0;
@@ -1255,8 +1393,7 @@ export function mountReview(root) {
         if (pollOffset >= waiting.length) pollOffset = 0;
         const batch = [...new Set([...waiting.slice(0,32), ...waiting.slice(pollOffset,pollOffset+64)])];
         pollOffset += 64;
-        const selectedBefore = ui.selected;
-        const wasPending = ui.items.get(selectedBefore)?.assessmentPending;
+        readerItem = currentItem();
         try {
           const range = reviewWindow(ui.sampleAsOf ? new Date(ui.sampleAsOf) : new Date());
           const head = await api("/v1/messages/list", token, ctrl.signal, {
@@ -1270,18 +1407,16 @@ export function mountReview(root) {
             return;
           }
           if (workspace) {
-            const changed = await loadThreadReviews([...ui.items.values()].map(i => i.ref),token,ctrl,true);
+            const changed = await loadThreadReviews([...ui.items.values()].map(i => i.ref),token,ctrl,{recheck:true});
             if (!current()) return;
             if (changed?.size) {
               paintQueue();
-              if (currentItem() && changed.has(conversationKey(currentItem().ref)) && root.activeElement?.id!=="reply-draft") paintReader();
-              else if (!ui.selected) chooseDefault();
+              refreshReader();
             }
           }
           if (batch.length) await readBatch(batch.map(i => i.ref));
           if (!current()) return;
-          if (wasPending && selectedBefore === ui.selected && !ui.items.get(selectedBefore)?.assessmentPending)
-            paintReader();
+          if (batch.length) refreshReader();
         } catch (err) {
           if (!current()) return;
           if ([401,403,404,409].includes(err.status)) { await loadReview(); return; }
@@ -1289,7 +1424,7 @@ export function mountReview(root) {
         schedulePending();
       }, waiting.length || [...threadStatus.values()].includes(waitingForThread) ? 10000 : 30000);
     };
-    try {
+    const readFollowUps = async () => {
       try {
         followUps ??= import("/review/follow-ups.js").then(module =>
           module.openFollowUps(
@@ -1302,16 +1437,58 @@ export function mountReview(root) {
           ),
         );
         store = await followUps;
+        const beforeRead = new Map(storedFollowUps);
         const records = await store.records();
         if (!current()) return;
-        storedFollowUps = new Map(records.map(record => [keyOf(record.ref), record]));
+        const restored = new Map(records.map(record => [keyOf(record.ref), record]));
+        // Records are immutable. Keep writes and removals that committed in
+        // this tab while IndexedDB was reading or decrypting its snapshot.
+        for (const [key, record] of storedFollowUps)
+          if (record !== beforeRead.get(key)) restored.set(key, record);
+        for (const key of beforeRead.keys())
+          if (!storedFollowUps.has(key)) restored.delete(key);
+        storedFollowUps = restored;
       } catch {
         if (!current()) return;
         followUps = null;
         ui.problem = "Local follow-up storage is unavailable in this browser.";
       }
-      const args = { receivedRange: ui.range, limit: 100 };
-      const list = (body) => api("/v1/messages/list", token, ctrl.signal, body);
+    };
+    const list = (body, signal = ctrl.signal) => api("/v1/messages/list", token, signal, body);
+    const listBookmarks = (refs, signal) => list({
+      accountIds:[refs[0].accountId], messageIds:refs.map(ref => ref.messageId), limit:100, queueCache:true,
+    }, signal);
+    const bookmarksReady = readFollowUps();
+    async function restorePreviousQueue() {
+      await bookmarksReady;
+      if (!current() || ui.items.size) return;
+      // Restore known requests independently of chronological pagination. A new
+      // message or a slow first page must not hold up yesterday's open queue.
+      const saved = [...storedFollowUps.values()]
+        .filter(record => !record.status && (!ui.scope || ui.scope === record.ref.accountId))
+        .map(record => record.ref)
+        .sort((a,b) => b.receivedAt.localeCompare(a.receivedAt))
+        .slice(0,ui.rowLimit);
+      for (const refs of Map.groupBy(saved,ref => ref.accountId).values()) {
+        for (let offset=0; offset<refs.length; offset+=100) {
+          if (warmSignal.aborted || !current()) return;
+          let page;
+          try { page = await listBookmarks(refs.slice(offset,offset+100), warmSignal); }
+          catch (err) {
+            if (err.status === 401) throw err;
+            break; // The main listing still checks availability and coverage.
+          }
+          if (warmSignal.aborted || !current()) return;
+          await restorePage(page.messages,true);
+        }
+      }
+      if (current() && !warmSignal.aborted && ui.items.size) { paintQueue(); refreshReader(); }
+    }
+    const opening = restorePreviousQueue().catch(err => {
+      if (current() && err.status === 401) signedOut("Your review credential is invalid or has been revoked.");
+    });
+    try {
+      const args = { receivedRange: ui.range, limit: 100, queueCache:true };
       let page;
       if (ui.scope) {
         const catalog = await list({ ...args, limit: 1 });
@@ -1325,12 +1502,13 @@ export function mountReview(root) {
           throw new RequestError(404);
         args.accountIds = [ui.scope];
       }
-      // Complete the metadata snapshot before fetching cards. A sync can invalidate
-      // pagination cursors while the more expensive content reads are in progress.
+      // Restore authorized cache hits while listing. Fetch misses after pagination
+      // so a slow content read does not hold the next metadata request open.
       const pages = [];
       const cursors = new Set();
       do {
-        page = await list(page ? { ...args, cursor: page.nextCursor } : args);
+        page = await list(page ? { ...args,cursor:page.nextCursor } : args);
+        await bookmarksReady;
         if (!current()) return;
         if (!ui.scope) {
           ui.accounts = page.coverage;
@@ -1345,18 +1523,23 @@ export function mountReview(root) {
           return true;
         });
         ui.seen = found.size;
-        pages.push(batch);
+        pages.push(await restorePage(batch));
+        if (!current()) return;
         if (page.nextCursor && cursors.has(page.nextCursor))
           throw new RequestError(409);
         cursors.add(page.nextCursor);
       } while (page.nextCursor);
-      for (const refs of pages) {
-        await readBatch(refs);
-        if (!current()) return;
-      }
+      warmController.abort();
+      await opening;
+      if (!current()) return;
       const carry = [];
       for (const [key, saved] of storedFollowUps) {
-        if (!saved.status && !ui.notes.has(key)) ui.notes.set(key, {ref:saved.ref, carry:true});
+        if (found.has(key)) continue;
+        const note = ui.notes.get(key);
+        if (note) {
+          note.status = saved.status;
+          note.carry = !saved.status && (ui.items.has(key) ? activeRequest(ui.items.get(key).kind) : true);
+        } else if (!saved.status) ui.notes.set(key, {ref:saved.ref, carry:true});
       }
       for (const [key, note] of ui.notes) {
         if (!ui.accounts.some((a) => a.accountId === note.ref.accountId)) {
@@ -1372,8 +1555,42 @@ export function mountReview(root) {
           carry.push({ ...note.ref, readState: "unknown" });
         else ui.notes.delete(key);
       }
-      await readBatch(carry);
+      const carried = new Set(carry.map(keyOf));
+      let removed = false;
+      for (const key of ui.items.keys()) {
+        if (!found.has(key) && !carried.has(key)) { ui.items.delete(key); removed = true; }
+      }
+      if (removed) { paintQueue(); refreshReader(); }
+      removed = false;
+      for (const refs of pages) {
+        if (!current()) return;
+        await readBatch(refs);
+      }
+      // Bookmarks can outlive the seven-day window. Verify them in batches
+      // under the same current read grant before restoring their saved cards.
+      for (const refs of Map.groupBy(carry, ref => ref.accountId).values()) {
+        for (let offset=0; offset<refs.length; offset+=100) {
+          const bookmarks = refs.slice(offset,offset+100);
+          const result = await listBookmarks(bookmarks);
+          if (!current()) return;
+          await readBatch(await restorePage(result.messages));
+          if (!current()) return;
+          const allowed = new Set(result.messages.map(keyOf));
+          for (const ref of bookmarks) {
+            if (allowed.has(keyOf(ref))) continue;
+            if (ui.items.delete(keyOf(ref))) removed = true;
+            ui.notes.delete(keyOf(ref));
+            storedFollowUps.delete(keyOf(ref));
+            await store?.forget(ref).catch(() => {});
+            if (!current()) return;
+          }
+        }
+      }
+      if (!current()) return;
+      if (removed) { paintQueue(); refreshReader(); }
     } catch (err) {
+      if ([401,403,404,409].includes(err.status)) warmController.abort();
+      else await opening;
       if (!current() || err.name === "AbortError") return;
       if (err.status === 401) {
         signedOut("Your review credential is invalid or has been revoked.");
@@ -1383,10 +1600,15 @@ export function mountReview(root) {
         await loadReview(false);
         return;
       }
-      if (err.status === 409 || err.status === 404 || err.status === 403) {
+      if (err.status === 409) {
+        for (const key of ui.items.keys()) if (!readable.has(key)) ui.items.delete(key);
+      }
+      if (err.status === 404 || err.status === 403) {
+        clearMessageContext();
         ui.items.clear();
         ui.selected = null;
         ui.fullText = null;
+        paintReader();
       }
       ui.problem =
         err.status === 409
@@ -1623,10 +1845,11 @@ export function mountReview(root) {
     $("generated-passphrase").value = "";
     account = null;
     followUps = null;
+    loadedScope = undefined;
     storedFollowUps = new Map();
     threadRequests.clear();
     threadStatus.clear();
-    threadVersions.clear();
+    threadSnapshots.clear();
     ui.token = "";
     ui.scope = "";
     ui.accounts = [];
@@ -1766,14 +1989,14 @@ export function mountReview(root) {
     const members = new Map(), extra = new Map();
     function select(next) {
       selected = next;
-      reviewStatus.textContent = threadStatus.get(key) ?? "";
+      setText(reviewStatus, threadStatus.get(key) ?? "");
       for (const b of entries.children) {
         const isSelected = b.dataset.key === next.key;
-        b.setAttribute("aria-current", String(isSelected));
+        setAttribute(b, "aria-current", String(isSelected));
         const status = ui.notes.get(b.dataset.key)?.status;
         const label = currentItem(b.dataset.key)?.label;
-        b.querySelector("small").textContent = [isSelected ? "Selected" : "", status === "done" ? "Completed" :
-          status === "dismissed" ? "Dismissed" : label].filter(Boolean).join(" · ");
+        setText(b.querySelector("small"), [isSelected ? "Selected" : "", status === "done" ? "Completed" :
+          status === "dismissed" ? "Dismissed" : label].filter(Boolean).join(" · "));
       }
     }
     conversation = {key, panel, controller, extra, select};
@@ -1782,13 +2005,14 @@ export function mountReview(root) {
       more.hidden = true;
       try {
         const page = await api("/v1/messages/list", token, controller.signal, {
-          thread: {accountId:item.ref.accountId, threadId:item.ref.threadId}, limit:8, ...(cursor && {cursor}),
+          thread: {accountId:item.ref.accountId, threadId:item.ref.threadId}, limit:8, queueCache:true, ...(cursor && {cursor}),
         });
         if (!current()) return;
         for (const ref of page.messages) {
           const id = keyOf(ref);
           if (members.has(id)) continue;
-          let subject = ui.items.get(id)?.subject;
+          const known = ui.items.get(id);
+          let subject = ref.cacheKey && known?.ref.cacheKey === ref.cacheKey ? known.subject : null;
           if (!subject) {
             try { subject = (await sourceFor(ref,token,controller.signal)).subject || "(No subject)"; }
             catch (error) {
@@ -1836,6 +2060,12 @@ export function mountReview(root) {
           entries.replaceChildren();
           members.clear();
           extra.clear();
+          if (ui.selected && !currentItem()) {
+            ui.selected = null;
+            ui.fullText = null;
+            paintReader();
+            chooseDefault();
+          }
           cursor = null;
         }
         status.textContent = "Conversation history could not be loaded.";
@@ -2112,10 +2342,11 @@ export function mountReview(root) {
   }
   async function openVault(profile, key) {
     const attempt = unlockAttempt;
-    let hybrid;
+    let hybrid, portable;
     if (ui.managed && profile.portable) {
       const { managedHybrid } = await import("/review/hybrid.js");
-      hybrid = await managedHybrid(profile, key, (path, body) => startupRequest(path, MANAGED, body));
+      portable = await (await import("/review/portable-vault.js")).unlockedVaultKey(profile.portable.username);
+      hybrid = await managedHybrid(profile, key, (path, body) => startupRequest(path, MANAGED, body), () => portable);
     }
     if (attempt !== unlockAttempt) { hybrid?.clear(); return; }
     if (profile.hybrid && !hybrid) {
@@ -2128,6 +2359,7 @@ export function mountReview(root) {
     unlockedVault = {
       hybrid,
       hybridActive: !!(hybrid || profile.hybrid),
+      cacheKey: hybrid ? portable?.key : null,
       key,
       keyId: profile.key.keyId,
       tenant: profile.tenant,

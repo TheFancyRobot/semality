@@ -51,7 +51,14 @@ test("the sample review opens the selected fictional original in another tab", {
   const passphrase = randomBytes(18).toString("hex");
   await page.getByLabel("Review passphrase", { exact: true }).fill(passphrase);
   await page.getByLabel("Confirm passphrase").fill(passphrase);
+  const firstListing = page.waitForResponse(async response =>
+    new URL(response.url()).pathname === "/v1/messages/list" &&
+    response.request().postDataJSON()?.queueCache === true &&
+    response.request().postDataJSON()?.receivedRange &&
+    response.ok() && (await response.json()).messages.length >= 2);
   await page.getByRole("button", { name: "Create encryption key" }).click();
+  const missing = (await (await firstListing).json()).messages[1];
+  const missedId = missing.messageId;
   await page.getByRole("button", { name: "Uncertain 1", exact: true }).waitFor();
   await page.setViewportSize({ width: 320, height: 640 });
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
@@ -116,13 +123,189 @@ test("the sample review opens the selected fictional original in another tab", {
   await page.getByRole("button", { name: /^All mail/ }).click();
   await page.getByRole("button", { name: new RegExp("No action needed.*" + subject) }).click();
   assert.equal(await draft.inputValue(), "A draft for this browser tab.");
+  // Evict one private cache entry to model a partially saved earlier visit.
+  // Verify the lookup uses a digest and that the stored legacy card is still encrypted.
+  await page.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
+  await page.evaluate(async key => {
+    const address = new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode("queue-slot/v1/" + key)));
+    await new Promise<void>((resolve,reject) => {
+      const open = indexedDB.open("semality-review-queue");
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result, tx = db.transaction("cards","readwrite"), cards = tx.objectStore("cards");
+        const read = cards.get(address);
+        read.onsuccess = () => {
+          if (typeof read.result?.envelope !== "string" || read.result.subject) { tx.abort(); return; }
+          cards.delete(address);
+        };
+        tx.onabort = () => {db.close(); reject(new Error("Expected an encrypted saved review"));};
+        tx.oncomplete = () => {db.close(); resolve();};
+      };
+    });
+  },missing.cacheKey);
+  const release = Promise.withResolvers<void>(), held = Promise.withResolvers<void>();
+  const listing = Promise.withResolvers<void>();
+  await page.route("**/v1/messages/list", async route => {
+    if (route.request().postDataJSON().receivedRange) await listing.promise;
+    await route.continue();
+  });
+  const fetched: string[] = [];
+  await page.route("**/v1/review/items/**", async route => {
+    if (route.request().headers()["x-semality-queue-cache"] === "1") {
+      const id = new URL(route.request().url()).pathname.split("/").at(-1)!;
+      fetched.push(id);
+      if (id === missedId) { held.resolve(); await release.promise; }
+    }
+    await route.continue();
+  });
   await page.reload();
   await page.getByLabel("Review passphrase", { exact: true }).fill(passphrase);
   await page.getByRole("button", { name: "Unlock Action Items" }).click();
+  const mounted = page.locator("#rows").getByRole("button", {name:new RegExp(subject)});
+  try {
+    await mounted.waitFor();
+    // A slow chronological query must not conceal the previously saved queue.
+    listing.resolve();
+    await held.promise;
+    assert.equal(await page.locator("#rows").getAttribute("aria-busy"),"true");
+    const previous = await mounted.evaluateHandle(row => ({row,icon:row.querySelector(".type-icon svg")}));
+    release.resolve();
+    await page.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
+    assert(await previous.evaluate(({row,icon}) => row.isConnected && row.querySelector(".type-icon svg") === icon));
+    await previous.dispose();
+    assert.deepEqual(fetched,[missedId]);
+  } finally { listing.resolve(); release.resolve(); }
+  await page.unroute("**/v1/review/items/**");
+  await page.unroute("**/v1/messages/list");
+  // The inverse ordering must also work. A stalled bookmark lookup cannot
+  // prevent a chronological cache hit from mounting in a new document.
+  const bookmarkLookup = Promise.withResolvers<void>(), releaseBookmarks = Promise.withResolvers<void>();
+  await page.route("**/v1/messages/list", async route => {
+    if (route.request().postDataJSON().messageIds) {
+      bookmarkLookup.resolve();
+      await releaseBookmarks.promise;
+    }
+    await route.continue();
+  });
+  try {
+    await page.reload();
+    await page.getByLabel("Review passphrase", { exact:true }).fill(passphrase);
+    await page.getByRole("button", {name:"Unlock Action Items"}).click();
+    await bookmarkLookup.promise;
+    await mounted.waitFor({timeout:5000});
+  } finally { releaseBookmarks.resolve(); }
+  await page.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
+  await page.unroute("**/v1/messages/list");
+  const refreshStarted = Promise.withResolvers<void>(), refreshDone = Promise.withResolvers<void>();
+  await page.route("**/v1/messages/list", async route => {
+    refreshStarted.resolve();
+    await refreshDone.promise;
+    await route.continue();
+  });
+  const existing = await mounted.evaluateHandle(row => ({row,icon:row.querySelector(".type-icon svg")}));
+  try {
+    await page.locator("#refresh").click();
+    await refreshStarted.promise;
+    assert.equal(await page.locator("#rows").getAttribute("aria-busy"),"true");
+    assert(await existing.evaluate(({row,icon}) => row.isConnected && row.querySelector(".type-icon svg") === icon));
+  } finally { refreshDone.resolve(); }
+  await page.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
+  assert(await existing.evaluate(({row,icon}) => row.isConnected && row.querySelector(".type-icon svg") === icon));
+  await existing.dispose();
+  await page.unroute("**/v1/messages/list");
   await page.getByRole("button", { name: new RegExp("Decision.*" + subject) }).click();
   assert.equal(await draft.inputValue(), initial);
-  await page.getByRole("button", {name:"Mark done",exact:true}).click();
-  await page.getByText("Marked done.", {exact:true}).waitFor();
+  await draft.fill("Keep this draft through a metadata update.");
+  const editor = await draft.elementHandle();
+  const readState = page.locator("#reader .read-state");
+  const state = (await readState.innerText()) === "Read" ? "unread" : "read";
+  await page.route("**/v1/messages/list", async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (route.request().postDataJSON().receivedRange) {
+      for (const ref of body.messages) ref.readState = state;
+    }
+    await route.fulfill({response,json:body});
+  });
+  await page.locator("#refresh").click();
+  await readState.filter({hasText:state === "read" ? /^Read$/ : /^Unread$/}).waitFor();
+  await page.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
+  assert.equal(await draft.inputValue(),"Keep this draft through a metadata update.");
+  assert.ok(await editor!.evaluate(node => node.isConnected));
+  await editor!.dispose();
+  await page.unroute("**/v1/messages/list");
+  await page.setViewportSize({width:1280,height:900});
+  // Model an earlier visit that cached its cards but failed to save bookmarks.
+  const enableWrites = await page.evaluateHandle(async () => {
+    await new Promise<void>((resolve,reject) => {
+      const request = indexedDB.open("semality-follow-ups");
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result, tx = db.transaction("items","readwrite");
+        tx.objectStore("items").clear();
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => { db.close(); reject(tx.error); };
+      };
+    });
+    const transaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (...args) {
+      if (this.name === "semality-follow-ups" && args[1] === "readwrite") throw Error("Storage full");
+      return transaction.apply(this,args);
+    };
+    return () => { IDBDatabase.prototype.transaction = transaction; };
+  });
+  try {
+    await page.locator("#refresh").click();
+    await page.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
+    await page.getByText("This browser could not save follow-ups.",{exact:false}).waitFor();
+  } finally {
+    await enableWrites.evaluate(restore => restore());
+    await enableWrites.dispose();
+  }
+  await page.getByRole("button",{name:"Retry",exact:true}).click();
+  await page.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
+  assert.equal(await page.getByRole("button",{name:"Retry",exact:true}).count(),0);
+  const savedCount = await page.evaluate(() => new Promise<number>((resolve,reject) => {
+    const request = indexedDB.open("semality-follow-ups");
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result, tx = db.transaction("items");
+      const count = tx.objectStore("items").count();
+      tx.oncomplete = () => { db.close(); resolve(count.result); };
+      tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  }));
+  assert.ok(savedCount > 0);
+  // Hold delivery of a completed bookmark snapshot while the owner saves a
+  // decision. The underlying IndexedDB transaction has already released its lock.
+  const bookmarkRead = await page.evaluateHandle(() => {
+    const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const getAll = IDBObjectStore.prototype.getAll;
+    IDBObjectStore.prototype.getAll = function (...args) {
+      const tx = this.transaction;
+      if (tx.db.name === "semality-follow-ups" && this.name === "items") {
+        IDBObjectStore.prototype.getAll = getAll;
+        tx.addEventListener("complete", event => {
+          event.stopImmediatePropagation();
+          started.resolve();
+          void resume.promise.then(() => tx.dispatchEvent(new Event("complete")));
+        }, {once:true});
+      }
+      return getAll.apply(this,args);
+    };
+    return {started:started.promise, resume:() => { IDBObjectStore.prototype.getAll = getAll; resume.resolve(); }};
+  });
+  try {
+    await page.locator("#refresh").click();
+    await bookmarkRead.evaluate(gate => gate.started);
+    await page.getByRole("button", {name:"Mark done",exact:true}).click();
+    await page.getByText("Marked done.", {exact:true}).waitFor();
+  } finally {
+    await bookmarkRead.evaluate(gate => gate.resume());
+    await bookmarkRead.dispose();
+  }
+  await page.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
+  await page.getByRole("button",{name:"Reviewed 1",exact:true}).waitFor({timeout:5000});
   const reopened = await page.context().newPage();
   await page.close();
   await reopened.goto(address);
@@ -135,7 +318,7 @@ test("the sample review opens the selected fictional original in another tab", {
   assert.equal((await fetch(new URL("sample-original/unknown", address))).status, 404);
 });
 
-test("Action Items exercises real paged reads, drafts, mobile navigation and loss of access", async (t) => {
+test("Action Items exercises real paged reads, drafts, mobile navigation and loss of access", {timeout:120_000}, async (t) => {
   const { db, services } = await openEmbeddedDemo({ fixtureAttention: true }),
     runtime = ManagedRuntime.make(services);
   const key = randomBytes(32),
@@ -153,8 +336,18 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
     receivedAt,
     isRead: true,
   };
+  const olderSibling = randomUUID();
   const rows: SyntheticMessage[] = [
     primary,
+    {
+      id: olderSibling,
+      thread: fixture.thread,
+      approved: true,
+      subject: "Archived print reference",
+      body: "For reference, the archived edition used blue ink.",
+      receivedAt: new Date(+reviewTime - 10 * 86400000).toISOString(),
+      isRead: true,
+    },
     {
       id: fixture.other,
       thread: fixture.thread,
@@ -272,6 +465,106 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   assert.match(await page.locator("#reader .source-subject").innerText(), /Studio visit invitation/);
   await page.getByRole("button", {name:"Attention 1",exact:true}).click();
   assert.equal(await page.locator("#rows .row[data-kind=optional_reply]").count(), 0);
+  // Keep the real gateway cards unchanged and replace only the saved thread
+  // assessment. Its condition can change independently of the card and title.
+  const assessed = await browser.newPage();
+  await assessed.clock.setFixedTime(reviewTime);
+  let condition = "Before the first printing.";
+  let secondPassage = "Check the paper stock.";
+  await assessed.route("**/review/session", route => route.fulfill({json:{workspace:true,credential:token}}));
+  await assessed.route("**/api/workspace/actions", route => {
+    const body = route.request().postDataJSON();
+    if (body.action === "message.preview") return route.fulfill({json:{subject:primary.subject,text:primary.body}});
+    assert.equal(body.action,"thread.reviews");
+    const requests = [
+      {kind:"decision", headline:"Approve the cover", messageId:fixture.receipt, condition, field:"Message", passage:primary.body},
+      {kind:"action", headline:"Check paper stock", messageId:fixture.receipt, condition:"", field:"Message", passage:secondPassage},
+    ];
+    const result = {complete:true, members:[fixture.receipt,fixture.other], requests};
+    return route.fulfill({json:condition && body.threadIds.includes(fixture.thread)
+      ? [{threadId:fixture.thread, version:"fixture-thread", result}] : []});
+  });
+  await assessed.goto(base + "/review/");
+  const assessedRows = assessed.locator('#rows[aria-busy="false"]');
+  await assessedRows.getByRole("button",{name:/Approve the cover/}).click();
+  const applies = assessed.locator("#reader .ask-condition dd");
+  await applies.filter({hasText:condition}).waitFor({timeout:5000});
+  const assessedDraft = assessed.getByLabel("Reply draft");
+  await assessedDraft.fill("Keep my draft.");
+  const originalEditor = await assessedDraft.elementHandle();
+  const refreshAssessment = async () => {
+    await assessed.locator("#refresh").click();
+    await assessedRows.waitFor({state:"attached"});
+  };
+  await refreshAssessment();
+  assert.ok(await originalEditor!.evaluate(editor => editor.isConnected));
+  await originalEditor!.dispose();
+  condition = "After checking the revised proof.";
+  await refreshAssessment();
+  await applies.filter({hasText:condition}).waitFor({timeout:5000});
+  assert.equal(await assessedDraft.inputValue(),"Keep my draft.");
+  secondPassage = "Check the paper stock against the proof.";
+  await refreshAssessment();
+  await assessed.locator("#reader blockquote").filter({hasText:secondPassage}).waitFor({timeout:5000});
+  condition = "";
+  await refreshAssessment();
+  await assessed.locator("#reader .source-subject").filter({hasText:primary.subject}).waitFor();
+  await applies.filter({hasText:"After checking the revised proof."}).waitFor({state:"hidden",timeout:5000});
+  // Let the chronological lookup publish a ready assessment while the older
+  // bookmark lookup is in flight. Keep pagination open until both replies arrive.
+  condition = "Ready for the printer.";
+  const warmStarted = Promise.withResolvers<void>(), releaseWarm = Promise.withResolvers<void>();
+  const lastPageStarted = Promise.withResolvers<void>(), finishListing = Promise.withResolvers<void>();
+  const pendingThread = [{threadId:fixture.thread,version:"fixture-thread",result:{pending:true}}];
+  let holdWarm = true;
+  await assessed.route("**/api/workspace/actions", async route => {
+    const body = route.request().postDataJSON();
+    if (!holdWarm || body.action !== "thread.reviews") return route.fallback();
+    holdWarm = false;
+    warmStarted.resolve();
+    await releaseWarm.promise;
+    await route.fulfill({headers:{"x-fixture-snapshot":"bookmark"},json:pendingThread});
+  });
+  await assessed.route("**/v1/messages/list", async route => {
+    const body = route.request().postDataJSON();
+    if (!body.receivedRange) return route.continue();
+    if (body.cursor) { lastPageStarted.resolve(); await finishListing.promise; }
+    else await warmStarted.promise;
+    await route.continue({postData:JSON.stringify({...body,limit:33})});
+  });
+  try {
+    await assessed.reload();
+    await lastPageStarted.promise;
+    await applies.filter({hasText:condition}).waitFor({timeout:5000});
+    const warmResponse = assessed.waitForResponse(r => r.headers()["x-fixture-snapshot"] === "bookmark");
+    releaseWarm.resolve();
+    await (await warmResponse).finished();
+  } finally { releaseWarm.resolve(); finishListing.resolve(); }
+  await assessedRows.waitFor({state:"attached"});
+  await assessedRows.getByRole("button",{name:/Approve the cover/}).waitFor({timeout:5000});
+  await applies.filter({hasText:condition}).waitFor({timeout:5000});
+  // A ready bookmark result also survives a pending chronological response
+  // for the same fingerprint.
+  const releaseChronology = Promise.withResolvers<void>();
+  let chronologicallyPending = false, sentPending = false;
+  await assessed.route("**/v1/messages/list", async route => {
+    if (route.request().postDataJSON().receivedRange) await releaseChronology.promise;
+    await route.fallback();
+  });
+  await assessed.route("**/api/workspace/actions", route => {
+    if (!chronologicallyPending || route.request().postDataJSON().action !== "thread.reviews") return route.fallback();
+    sentPending = true;
+    return route.fulfill({json:pendingThread});
+  });
+  try {
+    await assessed.reload();
+    await applies.filter({hasText:condition}).waitFor({timeout:5000});
+    chronologicallyPending = true;
+  } finally { releaseChronology.resolve(); }
+  await assessedRows.waitFor({state:"attached"});
+  assert.ok(sentPending);
+  await applies.filter({hasText:condition}).waitFor({timeout:5000});
+  await assessed.close();
   // Replay two individual review cards for the same underlying email. This
   // exercises the per-message fallback through the actual header, tab and row.
   const copies = await browser.newPage();
@@ -345,7 +638,93 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   assert.ok(
     await page.getByRole("button", { name: "Attention 1" }).isVisible(),
   );
+  const secondTab = await context.newPage();
+  await secondTab.clock.setFixedTime(reviewTime);
+  await secondTab.goto(base + "/review/");
+  await secondTab.getByLabel("Review credential").fill(token);
+  await secondTab.getByRole("button",{name:"Open Action Items",exact:true}).click();
+  await secondTab.getByRole("button",{name:"Mark done",exact:true}).waitFor();
+  await page.bringToFront();
+  await page.getByRole("button", {name:"All mail 34"}).click();
+  await page.locator("#rows .row").filter({hasText:"2 messages"}).click();
   const timeline = page.locator("#reader .conversation-panel");
+  await timeline.getByRole("button",{name:/Choose the cover/}).click();
+  const pinnedDraft = page.getByLabel("Reply draft");
+  await pinnedDraft.fill("Cross-tab draft.");
+  const pinnedEditor = await pinnedDraft.elementHandle();
+  await secondTab.getByRole("button",{name:"Mark done",exact:true}).click();
+  await secondTab.getByText("Marked done.",{exact:true}).waitFor();
+  const listingStarted = Promise.withResolvers<void>(), delayedListing = Promise.withResolvers<void>();
+  const listPattern = "**/v1/messages/list";
+  const holdChronology = async (route: import("playwright").Route) => {
+    if (route.request().postDataJSON().receivedRange) {
+      listingStarted.resolve();
+      await delayedListing.promise;
+    }
+    await route.fallback();
+  };
+  await page.route(listPattern, holdChronology);
+  const member = timeline.getByRole("button",{name:/Choose the cover/}).locator("small");
+  try {
+    await page.locator("#refresh").click();
+    await listingStarted.promise;
+    await member.waitFor();
+    assert.doesNotMatch(await member.innerText(), /Completed/);
+  } finally { delayedListing.resolve(); }
+  await page.unroute(listPattern, holdChronology);
+  await page.locator("#reader .reader-top").getByText("Completed",{exact:true}).waitFor();
+  await member.filter({hasText:"Selected · Completed"}).waitFor();
+  await page.getByRole("button",{name:"Reopen",exact:true}).waitFor();
+  assert.equal(await pinnedDraft.inputValue(),"Cross-tab draft.");
+  assert.ok(await pinnedEditor!.evaluate(node => node.isConnected));
+  await secondTab.getByRole("button",{name:"Reviewed 1"}).click();
+  await secondTab.getByRole("button",{name:"Reopen",exact:true}).click();
+  await secondTab.getByText("Item reopened.",{exact:true}).waitFor();
+  await secondTab.close();
+  await page.bringToFront();
+  await page.clock.setFixedTime(new Date(+reviewTime + 8 * 86400000));
+  await page.locator("#refresh").click();
+  await page.getByRole("button",{name:"Attention 1",exact:true}).waitFor();
+  await selected();
+  await page.getByRole("button",{name:"Mark done",exact:true}).waitFor();
+  await member.waitFor();
+  assert.doesNotMatch(await member.innerText(),/Completed/);
+  assert.ok(await pinnedEditor!.evaluate(node => node.isConnected));
+  await pinnedEditor!.dispose();
+  await page.getByRole("button",{name:"Attention 1",exact:true}).click();
+  await page.clock.setFixedTime(reviewTime);
+  await page.locator("#refresh").click();
+  await ready();
+  await timeline.getByRole("button", {name:/Archived print reference/}).click();
+  await page.getByRole("heading", {name:"Archived print reference",exact:true}).waitFor();
+  await db.transaction(async tx => {
+    await tx.exec("SET LOCAL ROLE gateway_writer");
+    await tx.query("DELETE FROM members WHERE message_id=$1", [olderSibling]);
+  });
+  await page.locator("#refresh").click();
+  await selected();
+  await timeline.getByRole("button", {name:/Earlier cover details/}).waitFor();
+  assert.doesNotMatch(await page.locator("#reader").innerText(), /Archived print reference|blue ink/);
+
+  const pending = Promise.withResolvers<void>(), releaseOpening = Promise.withResolvers<void>();
+  const sourcePattern = "**/messages/" + fixture.receipt + "?*";
+  let holdOpening = true;
+  await page.route(sourcePattern,async route => {
+    if (holdOpening) {
+      holdOpening = false;
+      pending.resolve();
+      await releaseOpening.promise;
+    }
+    await route.continue();
+  });
+  try {
+    await page.locator("#rows").getByRole("button",{name:/Choose the cover/}).click();
+    await pending.promise;
+    await page.getByRole("heading",{name:"Opening message"}).waitFor();
+    await page.locator("#refresh").click();
+    await selected();
+  } finally { releaseOpening.resolve(); }
+  await page.unroute(sourcePattern);
   await timeline.getByRole("button", {name:/Earlier cover details/}).click();
   await page.getByRole("heading", {name:"Earlier cover details",exact:true}).waitFor();
   assert.doesNotMatch(await timeline.innerText(), /Invisible reply|Withheld fixture/);

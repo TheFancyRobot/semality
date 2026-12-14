@@ -1,3 +1,4 @@
+import { queueCacheKey, queueRevision } from "./queue-cache-key.ts";
 import { reviewCategories } from "./regex-rules.ts";
 import { createHmac } from "node:crypto";
 import { Effect, Schema } from "effect";
@@ -100,6 +101,7 @@ const ReviewBatch = Schema.Array(MessageRequest).check(
   Schema.isBetweenLength(1, 100),
 );
 type StoredMessage = {
+  cache_revision: string | null;
   account_id: string;
   id: string;
   thread_id: string;
@@ -119,6 +121,7 @@ const readMessages = (
   refs: typeof ReviewBatch.Type,
   review: boolean,
   expected?: { tenant: string; sealed: string },
+  cache = false,
 ) =>
   Effect.gen(function* () {
     const db = yield* SqlClient.SqlClient;
@@ -128,7 +131,7 @@ const readMessages = (
         const { actor, canRead } = yield* messageAccess(token, review);
         if (!canRead) return yield* failure(403, "missing_capability");
         const rows = yield* db<StoredMessage>`
-        SELECT m.account_id,m.id,m.thread_id,m.received_at::text AS received,m.revision,m.payload,m.category_labels,
+        SELECT ${cache ? queueRevision(db,false) : db`NULL`} AS cache_revision,m.account_id,m.id,m.thread_id,m.received_at::text AS received,m.revision,m.payload,m.category_labels,
           m.attention_box,m.attention_policy,CASE WHEN m.label_principal=${actor.principal_id} THEN m.reviewed_labels END AS reviewed_labels
         FROM messages m WHERE m.tenant_id=${actor.tenant_id} AND (m.account_id,m.id) IN
           (SELECT (r->>'accountId')::uuid,(r->>'messageId')::uuid FROM jsonb_array_elements(${JSON.stringify(refs)}::jsonb) r)
@@ -213,6 +216,7 @@ const readMessages = (
             message,
             payload,
             sealed: row.payload,
+            cacheKey: row.cache_revision && queueCacheKey(key,token,row.account_id,row.id,row.cache_revision),
             tenant: actor.tenant_id,
             sourceVersion,
             review: assessment,
@@ -262,14 +266,14 @@ const reviewSource = ({
 export const getReviewSource = (token: string, input: unknown) =>
   readMessage(token, input, true).pipe(Effect.flatMap(reviewSource));
 
-export const getReviewCards = (token: string, input: unknown) =>
+export const getReviewCards = (token: string, input: unknown, cache = false) =>
   Effect.gen(function* () {
     const refs = yield* Schema.decodeUnknownEffect(ReviewBatch)(input, {
       onExcessProperty: "error",
     }).pipe(Effect.mapError(() => failure(400, "invalid_request")));
-    const sources = yield* readMessages(token, refs, true);
+    const sources = yield* readMessages(token, refs, true, undefined, cache);
     return yield* Effect.forEach(sources, (s) =>
-      reviewSource(s).pipe(Effect.map(({ body: _body, ...card }) => card)),
+      reviewSource(s).pipe(Effect.map(({ body: _body, ...card }) => s.cacheKey ? { ...card, cacheKey:s.cacheKey } : card)),
     );
   });
 
