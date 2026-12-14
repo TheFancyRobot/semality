@@ -60,6 +60,17 @@ export function mountReview(root) {
   function currentItem(key = ui.selected) {
     return ui.items.get(key) ?? conversation?.extra.get(key);
   }
+  function readerContentChanged(before, after) {
+    if (before === after) return false;
+    if (before.ref.cacheKey !== after.ref.cacheKey) return true;
+    const fields = ["version","kind","label","headline","field","passage","applicability","deadline",
+      "hint","assessmentPending","subject","original","emailType","humanLabeled","marketing"];
+    if (fields.some(field => before[field] !== after[field])) return true;
+    if (before.asks === after.asks) return false;
+    if (before.asks?.length !== after.asks?.length) return true;
+    return after.asks.some((ask, i) => ["messageId","kind","headline","field","passage","condition"]
+      .some(field => ask[field] !== before.asks[i][field]));
+  }
   const readLabels = {read:"Read", unread:"Unread", unknown:"Read state unknown"};
   function quoteDisclosure() {
     const details = el("details", "quoted-history");
@@ -1230,10 +1241,7 @@ export function mountReview(root) {
       if (selected && !ui.selected && ui.busy) return;
       chooseDefault();
       const next = currentItem();
-      if (readerItem && next?.key === readerItem.key && (
-        next.version !== readerItem.version || next.ref.cacheKey !== readerItem.ref.cacheKey ||
-        next.kind !== readerItem.kind || next.headline !== readerItem.headline
-      )) {
+      if (readerItem && next?.key === readerItem.key && readerContentChanged(readerItem, next)) {
         clearMessageContext();
         void openItem(next,false);
       } else if (next && readerItem?.key === next.key) {
@@ -1334,7 +1342,8 @@ export function mountReview(root) {
           const note = ui.notes.get(key);
           const live = ui.items.get(key);
           if (live) {
-            const effective = live.base && !ref.hasThreadSiblings ? applyThreadRequests(live.base) : live;
+            const hasThreadReview = ref.hasThreadSiblings && threadStatus.has(conversationKey(ref));
+            const effective = live.base && !hasThreadReview ? live.base : live;
             if (note) {
               note.status = storedFollowUps.get(key)?.status || "";
               note.carry = activeRequest(effective.kind) && !note.status;
@@ -1370,8 +1379,7 @@ export function mountReview(root) {
         if (pollOffset >= waiting.length) pollOffset = 0;
         const batch = [...new Set([...waiting.slice(0,32), ...waiting.slice(pollOffset,pollOffset+64)])];
         pollOffset += 64;
-        const selectedBefore = ui.selected;
-        const wasPending = ui.items.get(selectedBefore)?.assessmentPending;
+        readerItem = currentItem();
         try {
           const range = reviewWindow(ui.sampleAsOf ? new Date(ui.sampleAsOf) : new Date());
           const head = await api("/v1/messages/list", token, ctrl.signal, {
@@ -1389,14 +1397,12 @@ export function mountReview(root) {
             if (!current()) return;
             if (changed?.size) {
               paintQueue();
-              if (currentItem() && changed.has(conversationKey(currentItem().ref)) && root.activeElement?.id!=="reply-draft") paintReader();
-              else if (!ui.selected) chooseDefault();
+              refreshReader();
             }
           }
           if (batch.length) await readBatch(batch.map(i => i.ref));
           if (!current()) return;
-          if (wasPending && selectedBefore === ui.selected && !ui.items.get(selectedBefore)?.assessmentPending)
-            paintReader();
+          if (batch.length) refreshReader();
         } catch (err) {
           if (!current()) return;
           if ([401,403,404,409].includes(err.status)) { await loadReview(); return; }
@@ -1417,9 +1423,17 @@ export function mountReview(root) {
           ),
         );
         store = await followUps;
+        const beforeRead = new Map(storedFollowUps);
         const records = await store.records();
         if (!current()) return;
-        storedFollowUps = new Map(records.map(record => [keyOf(record.ref), record]));
+        const restored = new Map(records.map(record => [keyOf(record.ref), record]));
+        // Records are immutable. Keep writes and removals that committed in
+        // this tab while IndexedDB was reading or decrypting its snapshot.
+        for (const [key, record] of storedFollowUps)
+          if (record !== beforeRead.get(key)) restored.set(key, record);
+        for (const key of beforeRead.keys())
+          if (!storedFollowUps.has(key)) restored.delete(key);
+        storedFollowUps = restored;
       } catch {
         if (!current()) return;
         followUps = null;

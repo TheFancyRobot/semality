@@ -276,8 +276,36 @@ test("the sample review opens the selected fictional original in another tab", {
     };
   }));
   assert.ok(savedCount > 0);
-  await page.getByRole("button", {name:"Mark done",exact:true}).click();
-  await page.getByText("Marked done.", {exact:true}).waitFor();
+  // Hold delivery of a completed bookmark snapshot while the owner saves a
+  // decision. The underlying IndexedDB transaction has already released its lock.
+  const bookmarkRead = await page.evaluateHandle(() => {
+    const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const getAll = IDBObjectStore.prototype.getAll;
+    IDBObjectStore.prototype.getAll = function (...args) {
+      const tx = this.transaction;
+      if (tx.db.name === "semality-follow-ups" && this.name === "items") {
+        IDBObjectStore.prototype.getAll = getAll;
+        tx.addEventListener("complete", event => {
+          event.stopImmediatePropagation();
+          started.resolve();
+          void resume.promise.then(() => tx.dispatchEvent(new Event("complete")));
+        }, {once:true});
+      }
+      return getAll.apply(this,args);
+    };
+    return {started:started.promise, resume:() => { IDBObjectStore.prototype.getAll = getAll; resume.resolve(); }};
+  });
+  try {
+    await page.locator("#refresh").click();
+    await bookmarkRead.evaluate(gate => gate.started);
+    await page.getByRole("button", {name:"Mark done",exact:true}).click();
+    await page.getByText("Marked done.", {exact:true}).waitFor();
+  } finally {
+    await bookmarkRead.evaluate(gate => gate.resume());
+    await bookmarkRead.dispose();
+  }
+  await page.locator('#rows[aria-busy="false"]').waitFor({state:"attached"});
+  await page.getByRole("button",{name:"Reviewed 1",exact:true}).waitFor({timeout:5000});
   const reopened = await page.context().newPage();
   await page.close();
   await reopened.goto(address);
@@ -437,6 +465,52 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   assert.match(await page.locator("#reader .source-subject").innerText(), /Studio visit invitation/);
   await page.getByRole("button", {name:"Attention 1",exact:true}).click();
   assert.equal(await page.locator("#rows .row[data-kind=optional_reply]").count(), 0);
+  // Keep the real gateway cards unchanged and replace only the saved thread
+  // assessment. Its condition can change independently of the card and title.
+  const assessed = await browser.newPage();
+  await assessed.clock.setFixedTime(reviewTime);
+  let condition = "Before the first printing.";
+  let secondPassage = "Check the paper stock.";
+  await assessed.route("**/review/session", route => route.fulfill({json:{workspace:true,credential:token}}));
+  await assessed.route("**/api/workspace/actions", route => {
+    const body = route.request().postDataJSON();
+    if (body.action === "message.preview") return route.fulfill({json:{subject:primary.subject,text:primary.body}});
+    assert.equal(body.action,"thread.reviews");
+    const requests = [
+      {kind:"decision", headline:"Approve the cover", messageId:fixture.receipt, condition, field:"Message", passage:primary.body},
+      {kind:"action", headline:"Check paper stock", messageId:fixture.receipt, condition:"", field:"Message", passage:secondPassage},
+    ];
+    const result = {complete:true, members:[fixture.receipt,fixture.other], requests};
+    return route.fulfill({json:condition && body.threadIds.includes(fixture.thread)
+      ? [{threadId:fixture.thread, version:"fixture-thread", result}] : []});
+  });
+  await assessed.goto(base + "/review/");
+  const assessedRows = assessed.locator('#rows[aria-busy="false"]');
+  await assessedRows.getByRole("button",{name:/Approve the cover/}).click();
+  const applies = assessed.locator("#reader .ask-condition dd");
+  await applies.filter({hasText:condition}).waitFor({timeout:5000});
+  const assessedDraft = assessed.getByLabel("Reply draft");
+  await assessedDraft.fill("Keep my draft.");
+  const originalEditor = await assessedDraft.elementHandle();
+  const refreshAssessment = async () => {
+    await assessed.locator("#refresh").click();
+    await assessedRows.waitFor({state:"attached"});
+  };
+  await refreshAssessment();
+  assert.ok(await originalEditor!.evaluate(editor => editor.isConnected));
+  await originalEditor!.dispose();
+  condition = "After checking the revised proof.";
+  await refreshAssessment();
+  await applies.filter({hasText:condition}).waitFor({timeout:5000});
+  assert.equal(await assessedDraft.inputValue(),"Keep my draft.");
+  secondPassage = "Check the paper stock against the proof.";
+  await refreshAssessment();
+  await assessed.locator("#reader blockquote").filter({hasText:secondPassage}).waitFor({timeout:5000});
+  condition = "";
+  await refreshAssessment();
+  await assessed.locator("#reader .source-subject").filter({hasText:primary.subject}).waitFor();
+  await applies.filter({hasText:"After checking the revised proof."}).waitFor({state:"hidden",timeout:5000});
+  await assessed.close();
   // Replay two individual review cards for the same underlying email. This
   // exercises the per-message fallback through the actual header, tab and row.
   const copies = await browser.newPage();
