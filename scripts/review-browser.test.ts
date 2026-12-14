@@ -318,7 +318,7 @@ test("the sample review opens the selected fictional original in another tab", {
   assert.equal((await fetch(new URL("sample-original/unknown", address))).status, 404);
 });
 
-test("Action Items exercises real paged reads, drafts, mobile navigation and loss of access", async (t) => {
+test("Action Items exercises real paged reads, drafts, mobile navigation and loss of access", {timeout:120_000}, async (t) => {
   const { db, services } = await openEmbeddedDemo({ fixtureAttention: true }),
     runtime = ManagedRuntime.make(services);
   const key = randomBytes(32),
@@ -510,6 +510,60 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   await refreshAssessment();
   await assessed.locator("#reader .source-subject").filter({hasText:primary.subject}).waitFor();
   await applies.filter({hasText:"After checking the revised proof."}).waitFor({state:"hidden",timeout:5000});
+  // Let the chronological lookup publish a ready assessment while the older
+  // bookmark lookup is in flight. Keep pagination open until both replies arrive.
+  condition = "Ready for the printer.";
+  const warmStarted = Promise.withResolvers<void>(), releaseWarm = Promise.withResolvers<void>();
+  const lastPageStarted = Promise.withResolvers<void>(), finishListing = Promise.withResolvers<void>();
+  const pendingThread = [{threadId:fixture.thread,version:"fixture-thread",result:{pending:true}}];
+  let holdWarm = true;
+  await assessed.route("**/api/workspace/actions", async route => {
+    const body = route.request().postDataJSON();
+    if (!holdWarm || body.action !== "thread.reviews") return route.fallback();
+    holdWarm = false;
+    warmStarted.resolve();
+    await releaseWarm.promise;
+    await route.fulfill({headers:{"x-fixture-snapshot":"bookmark"},json:pendingThread});
+  });
+  await assessed.route("**/v1/messages/list", async route => {
+    const body = route.request().postDataJSON();
+    if (!body.receivedRange) return route.continue();
+    if (body.cursor) { lastPageStarted.resolve(); await finishListing.promise; }
+    else await warmStarted.promise;
+    await route.continue({postData:JSON.stringify({...body,limit:33})});
+  });
+  try {
+    await assessed.reload();
+    await lastPageStarted.promise;
+    await applies.filter({hasText:condition}).waitFor({timeout:5000});
+    const warmResponse = assessed.waitForResponse(r => r.headers()["x-fixture-snapshot"] === "bookmark");
+    releaseWarm.resolve();
+    await (await warmResponse).finished();
+  } finally { releaseWarm.resolve(); finishListing.resolve(); }
+  await assessedRows.waitFor({state:"attached"});
+  await assessedRows.getByRole("button",{name:/Approve the cover/}).waitFor({timeout:5000});
+  await applies.filter({hasText:condition}).waitFor({timeout:5000});
+  // A ready bookmark result also survives a pending chronological response
+  // for the same fingerprint.
+  const releaseChronology = Promise.withResolvers<void>();
+  let chronologicallyPending = false, sentPending = false;
+  await assessed.route("**/v1/messages/list", async route => {
+    if (route.request().postDataJSON().receivedRange) await releaseChronology.promise;
+    await route.fallback();
+  });
+  await assessed.route("**/api/workspace/actions", route => {
+    if (!chronologicallyPending || route.request().postDataJSON().action !== "thread.reviews") return route.fallback();
+    sentPending = true;
+    return route.fulfill({json:pendingThread});
+  });
+  try {
+    await assessed.reload();
+    await applies.filter({hasText:condition}).waitFor({timeout:5000});
+    chronologicallyPending = true;
+  } finally { releaseChronology.resolve(); }
+  await assessedRows.waitFor({state:"attached"});
+  assert.ok(sentPending);
+  await applies.filter({hasText:condition}).waitFor({timeout:5000});
   await assessed.close();
   // Replay two individual review cards for the same underlying email. This
   // exercises the per-message fallback through the actual header, tab and row.
@@ -600,17 +654,22 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   const pinnedEditor = await pinnedDraft.elementHandle();
   await secondTab.getByRole("button",{name:"Mark done",exact:true}).click();
   await secondTab.getByText("Marked done.",{exact:true}).waitFor();
-  const delayedListing = Promise.withResolvers<void>();
+  const listingStarted = Promise.withResolvers<void>(), delayedListing = Promise.withResolvers<void>();
   const listPattern = "**/v1/messages/list";
   const holdChronology = async (route: import("playwright").Route) => {
-    if (route.request().postDataJSON().receivedRange) await delayedListing.promise;
+    if (route.request().postDataJSON().receivedRange) {
+      listingStarted.resolve();
+      await delayedListing.promise;
+    }
     await route.fallback();
   };
   await page.route(listPattern, holdChronology);
   const member = timeline.getByRole("button",{name:/Choose the cover/}).locator("small");
   try {
     await page.locator("#refresh").click();
+    await listingStarted.promise;
     await member.waitFor();
+    assert.doesNotMatch(await member.innerText(), /Completed/);
   } finally { delayedListing.resolve(); }
   await page.unroute(listPattern, holdChronology);
   await page.locator("#reader .reader-top").getByText("Completed",{exact:true}).waitFor();

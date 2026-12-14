@@ -38,7 +38,7 @@ export function mountReview(root) {
   let threadRequests = new Map();
   const waitingForThread = "Assessing this conversation in the background.";
   const threadStatus = new Map();
-  const threadVersions = new Map();
+  const threadSnapshots = new Map();
 
   function applyThreadRequests(item) {
     item = item.base ?? item;
@@ -1085,7 +1085,7 @@ export function mountReview(root) {
   }
   // Hydrate saved assessments before displaying each page. Only the background
   // worker calls the models. A late reply can invalidate a result between polls.
-  async function loadThreadReviews(refs, token, ctrl, recheck = false, signal = ctrl.signal) {
+  async function loadThreadReviews(refs, token, ctrl, {recheck = false, warm = false, signal = ctrl.signal} = {}) {
     if (!workspace) return;
     const current = () => ctrl === ui.loading && !signal.aborted && ui.token === token;
     const accounts = new Map();
@@ -1093,7 +1093,8 @@ export function mountReview(root) {
     for (const ref of refs) {
       const thread = conversationKey(ref);
       if (!ref.threadId || (!ref.hasThreadSiblings && !threadStatus.has(thread))) continue;
-      if (!recheck && threadStatus.has(thread)) continue;
+      const applied = threadSnapshots.get(thread);
+      if (!recheck && applied && (warm || !applied.warm)) continue;
       if (!accounts.has(ref.accountId)) accounts.set(ref.accountId,new Map());
       accounts.get(ref.accountId).set(ref.threadId,ref);
     }
@@ -1111,21 +1112,28 @@ export function mountReview(root) {
           if (!current()) return;
           const ref = group.get(id), thread = conversationKey(ref);
           const row = results.get(id);
-          const version = row && row.version + (row.result.pending ? "/pending" : "/ready");
-          const previousVersion = threadVersions.get(thread);
-          if (previousVersion === version) continue;
-          // Re-list membership if a source was added, removed or lost access.
-          if (recheck && previousVersion && previousVersion.split("/")[0] !== row?.version)
-            throw new RequestError(409);
+          const snapshot = {version:row?.version, pending:row?.result.pending === true, warm};
+          function shouldApply() {
+            const applied = threadSnapshots.get(thread);
+            if (!applied) return true;
+            if (applied.version === snapshot.version) {
+              // Remember that the chronological listing confirmed this revision,
+              // even if its response still showed a pending assessment.
+              if (!warm) applied.warm = false;
+              return applied.pending && !snapshot.pending;
+            }
+            if (recheck && applied.version) throw new RequestError(409);
+            return !warm || applied.warm;
+          }
+          if (!shouldApply()) continue;
           let result = row?.result;
           if (result?.envelope) result = await keyring.openThreadReview(unlockedVault,ref,result.envelope);
           if (!current()) return;
-          const previous = threadStatus.get(thread);
+          const older = [];
           if (result?.complete) {
             // An outstanding request may originate before the dashboard's date window.
             const missing = new Set(result.requests.map(r => r.messageId).filter(id =>
               !ui.items.has(accountId+"/"+id) && !refs.some(r => r.accountId===accountId && r.messageId===id)));
-            const older = [];
             if (missing.size) {
               const page = await api("/v1/messages/list",token,signal,{thread:{accountId,threadId:id},limit:100});
               for (const messageId of missing) {
@@ -1134,7 +1142,15 @@ export function mountReview(root) {
                 older.push([sibling,await sourceFor(sibling,token,signal)]);
               }
             }
-            if (!current()) return;
+          }
+          // Decryption and older-message reads can finish after the other
+          // lookup. Compare again immediately before publishing any changes.
+          if (!current()) return;
+          if (!shouldApply()) continue;
+          snapshot.warm = warm && threadSnapshots.get(thread)?.warm !== false;
+          threadSnapshots.set(thread,snapshot);
+          const previous = threadStatus.get(thread);
+          if (result?.complete) {
             threadStatus.set(thread,"Assessed together");
             for (const messageId of result.members)
               threadRequests.set(accountId+"/"+messageId,result.requests.filter(r => r.messageId===messageId));
@@ -1144,10 +1160,8 @@ export function mountReview(root) {
           } else {
             threadStatus.set(thread,result.pending ? waitingForThread : "Thread review incomplete. Showing individual message assessments.");
           }
-          if (version) threadVersions.set(thread,version);
-          else threadVersions.delete(thread);
-          changed.add(thread);
           if (previous || result) {
+            changed.add(thread);
             for (const item of ui.items.values()) {
               if (conversationKey(item.ref)!==thread) continue;
               if (!result?.complete || !result.members.includes(item.ref.messageId)) threadRequests.delete(item.key);
@@ -1166,7 +1180,7 @@ export function mountReview(root) {
     const keepRows = loadedScope === ui.scope && ui.items.size > 0;
     threadRequests.clear();
     threadStatus.clear();
-    threadVersions.clear();
+    threadSnapshots.clear();
     if (!keepRows) clearMessageContext();
     if (threadController) $("details").close();
     clearTimeout(pendingImportTimer);
@@ -1329,7 +1343,7 @@ export function mountReview(root) {
       }));
       if (!current() || (warm && warmSignal.aborted)) return [];
       if (cached.some(hit => hit.item || hit.source))
-        await loadThreadReviews(refs,token,ctrl,false,warm ? warmSignal : ctrl.signal);
+        await loadThreadReviews(refs,token,ctrl,{warm,signal:warm ? warmSignal : ctrl.signal});
       if (!current() || (warm && warmSignal.aborted)) return [];
       const missing = [];
       const bookmarks = [];
@@ -1393,7 +1407,7 @@ export function mountReview(root) {
             return;
           }
           if (workspace) {
-            const changed = await loadThreadReviews([...ui.items.values()].map(i => i.ref),token,ctrl,true);
+            const changed = await loadThreadReviews([...ui.items.values()].map(i => i.ref),token,ctrl,{recheck:true});
             if (!current()) return;
             if (changed?.size) {
               paintQueue();
@@ -1835,7 +1849,7 @@ export function mountReview(root) {
     storedFollowUps = new Map();
     threadRequests.clear();
     threadStatus.clear();
-    threadVersions.clear();
+    threadSnapshots.clear();
     ui.token = "";
     ui.scope = "";
     ui.accounts = [];
