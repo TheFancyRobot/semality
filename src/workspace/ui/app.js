@@ -200,16 +200,18 @@ function syncFailureDetail(err) {
     (admin ? "If it happens again, check the chat and second review models." : "If it happens again, ask your administrator to check the review models.");
   return detail;
 }
+function syncSettingsLink(code) {
+  if (session?.user?.role !== "superadmin" || !["chat_model_unconfigured", "attention_model_unavailable"].includes(code)) return "";
+  return link("inference-models", "Model selections", "notice-link");
+}
 function syncFailureNotice(provider, err) {
   const notice = $("notice");
   clearTimeout(noticeTimer);
   const detail = syncFailureDetail(err);
-  const showSettings = session?.user?.role === "superadmin" &&
-    ["chat_model_unconfigured", "attention_model_unavailable"].includes(err.code);
   notice.innerHTML = `<div class="sync-notice">
     <span class="notice-icon">${icon("mail")}</span>
     <div><strong>${escape(providers[provider])} sync didn’t finish</strong><p>${escape(detail)}</p>
-      ${showSettings ? link("inference-models", "Model selections", "notice-link") : ""}</div>
+      ${syncSettingsLink(err.code)}</div>
     <button type="button" class="notice-dismiss" aria-label="Dismiss notification">${icon("x")}</button></div>`;
   notice.querySelector("button").onclick = () => notice.replaceChildren();
 }
@@ -575,7 +577,7 @@ function integrations() {
             ${m.storage === "indexed" ? button("private", "Switch to private reviews", p, "btn quiet") : ""}
             ${button("disconnect", "Disconnect", p, "btn quiet")}
           </div>${error}${m.last_sync_error
-            ? `<p class="error">Previous sync failed. ${escape(syncFailureDetail({code:m.last_sync_error}))}</p>` : ""}</article>`;
+            ? `<p class="error">Previous sync failed. ${escape(syncFailureDetail({code:m.last_sync_error}))} ${syncSettingsLink(m.last_sync_error)}</p>` : ""}</article>`;
       })
       .join("")}</div>`
   );
