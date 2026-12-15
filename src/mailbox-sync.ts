@@ -630,7 +630,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
                 yield* db`UPDATE accounts SET synced_at=CASE WHEN ${page.complete} THEN
                   (SELECT round_started_at FROM mailbox_connections WHERE ${where}) ELSE synced_at END,
                   index_epoch=index_epoch+1 WHERE tenant_id=${op.tenant} AND id=${account}`;
-                yield* db`UPDATE mailbox_connections SET cursor_box=${next},lease_until=now()+interval '15 minutes',
+                yield* db`UPDATE mailbox_connections SET cursor_box=${next},last_sync_error=NULL,lease_until=now()+interval '15 minutes',
                   folder_reconciling=CASE WHEN ${page.complete} THEN false ELSE folder_reconciling END,
                   round_started_at=CASE WHEN ${page.complete} THEN NULL ELSE round_started_at END
                   WHERE ${where} AND lease_id=${lease}`;
@@ -654,23 +654,41 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
     );
   });
 
-export async function startMailboxSync(
-  provider: Provider,
-  run: <A, E>(effect: Effect.Effect<A, E, Content | SqlClient.SqlClient | MailSource>) => Promise<A>,
-) {
-  const started = Promise.withResolvers<void>();
-  try {
-    return await Promise.race([
-      started.promise.then(() => ({ status: "syncing" })),
-      run(syncMailbox(provider, false, started.resolve)).then(() => ({ status: "completed" })),
-    ]);
-  } catch (error) {
-    if (error instanceof GatewayError && error.code === "not_connected_or_sync_busy") {
-      const active = (await run(mailboxStatus)).find(mailbox => mailbox.provider === provider);
-      if (active?.sync_state === "syncing") return { status: "syncing" };
+export function mailboxSyncJobs() {
+  const pending = new Set<Promise<unknown>>();
+  async function start(
+    provider: Provider,
+    run: <A, E>(effect: Effect.Effect<A, E, Content | SqlClient.SqlClient | MailSource>) => Promise<A>,
+  ) {
+    for (let attempt = 0; ; attempt++) {
+      const started = Promise.withResolvers<void>();
+      const job = run(syncMailbox(provider, false, started.resolve));
+      pending.add(job);
+      const forget = () => { pending.delete(job); };
+      void job.then(forget, forget);
+      try {
+        return await Promise.race([
+          started.promise.then(() => ({ status: "syncing" })),
+          job.then(({ pages }) => ({ status: pages ? "completed" : "paused" })),
+        ]);
+      } catch (error) {
+        if (!(error instanceof GatewayError) || error.code !== "not_connected_or_sync_busy") throw error;
+        const mailbox = (await run(mailboxStatus)).find(row => row.provider === provider);
+        if (!mailbox) throw error;
+        if (mailbox.sync_state === "syncing" || mailbox.sync_state === "paused") return { status: mailbox.sync_state };
+        // The prior claimant finished between our claim and status check.
+        if (attempt > 0) return { status: "retry" };
+      }
     }
-    throw error;
   }
+  async function drain() {
+    if (!pending.size) return;
+    const timeout = Promise.withResolvers<void>();
+    const timer = setTimeout(timeout.resolve, 5_000);
+    try { await Promise.race([Promise.allSettled(pending), timeout.promise]); }
+    finally { clearTimeout(timer); }
+  }
+  return { start, drain };
 }
 
 export const mailboxStatus = Effect.gen(function* () {

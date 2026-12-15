@@ -8,7 +8,8 @@ import {
   disconnectMailbox,
   MailSource,
   mailboxStatus,
-  startMailboxSync,
+  mailboxSyncJobs,
+  editMailboxFolders,
   syncMailbox,
 } from "../src/mailbox-sync.ts";
 import { MailboxError, type MailboxPage } from "../src/providers/mailbox.ts";
@@ -220,7 +221,8 @@ test("personal mail resumes after a failed page, enforces owner grants, reconcil
   );
   withhold = true;
   let syncing: Promise<unknown> | undefined;
-  const accepted = await startMailboxSync("hotmail", effect => {
+  const jobs = mailboxSyncJobs();
+  const accepted = await jobs.start("hotmail", effect => {
     const result = runtime.runPromise(effect);
     syncing = result;
     return result;
@@ -238,20 +240,36 @@ test("personal mail resumes after a failed page, enforces owner grants, reconcil
       ["hotmail", "syncing"],
     ],
   );
-  assert.deepEqual(await startMailboxSync("hotmail", effect => runtime.runPromise(effect)), { status: "syncing" });
+  assert.deepEqual(await jobs.start("hotmail", effect => runtime.runPromise(effect)), { status: "syncing" });
   await assert.rejects(runtime.runPromise(syncMailbox("hotmail")), {
     code: "not_connected_or_sync_busy",
   });
+  let drained = false;
+  const draining = jobs.drain().then(() => { drained = true; });
   await runtime.runPromise(disconnectMailbox("hotmail"));
+  assert.equal(drained, false);
   withhold = false;
   pending.resolve();
   await assert.rejects(syncing, { code: "sync_lease_expired" });
+  await draining;
+  assert.equal(drained, true);
+  await assert.rejects(jobs.start("hotmail", effect => runtime.runPromise(effect)), { code: "not_connected_or_sync_busy" });
   assert.ok(
     !(await runtime.runPromise(mailboxStatus)).some(
       (x) => x.account_id === hotmail,
     ),
   );
 
+  await runtime.runPromise(editMailboxFolders("gmail", () => Effect.succeed([]), []));
+  assert.deepEqual(await jobs.start("gmail", effect => runtime.runPromise(effect)), { status: "paused" });
+  await runtime.runPromise(editMailboxFolders("gmail", () => Effect.succeed(null), null));
+  let attempts = 0;
+  assert.deepEqual(await jobs.start("gmail", effect => {
+    if (++attempts === 1) return Promise.reject(failure(409, "not_connected_or_sync_busy"));
+    return runtime.runPromise(effect);
+  }), { status: "syncing" });
+  await jobs.drain();
+  assert.equal(attempts, 3);
   tokenRevoked = true;
   await assert.rejects(runtime.runPromise(syncMailbox("gmail")), {
     code: "oauth_grant_invalid",

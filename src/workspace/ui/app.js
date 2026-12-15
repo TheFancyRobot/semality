@@ -2993,7 +2993,13 @@ async function perform(name, id) {
     case "sync":
       try {
         const sync = await act("mailbox.sync.start", { provider: id });
-        tell(providers[id] + (sync.status === "completed" ? " sync completed." : " sync is running."));
+        const message = {
+          completed: " sync completed.",
+          syncing: " sync is running.",
+          paused: " sync is paused. Select a folder in Configure to resume.",
+          retry: " sync finished while you were starting it. Choose Sync now to run it again.",
+        };
+        tell(providers[id] + message[sync.status]);
       } catch (err) {
         if (err.status === 401 || err.status === 403 || !state) throw err;
         syncFailureNotice(id, err);

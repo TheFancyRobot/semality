@@ -8,7 +8,7 @@ import {
   disconnectMailbox,
   MailSource,
   mailboxPreview,
-  startMailboxSync,
+  type mailboxSyncJobs,
   syncMailbox,
   updateMailboxScope,
   workspaceMailboxScope,
@@ -57,6 +57,7 @@ export function personalActions(deps: {
   collector: Collector | null;
   connects: Map<string, ConnectAttempt>;
   signal: AbortSignal;
+  syncJobs: ReturnType<typeof mailboxSyncJobs>;
   extra?: (f: store.Fields, signal: AbortSignal) => Promise<unknown> | undefined;
 }) {
   const { o, run, owner, collector, connects, signal } = deps;
@@ -156,7 +157,7 @@ export function personalActions(deps: {
       case "mailbox.connect":
         return connect(provider());
       case "mailbox.sync.start":
-        return startMailboxSync(provider(), own);
+        return deps.syncJobs.start(provider(), own);
       case "mailbox.sync":
         return own(syncMailbox(provider()));
       case "mailbox.disconnect":

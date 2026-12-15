@@ -9,7 +9,7 @@ import { SqlClient } from "effect/sql";
 import { failure, GatewayError } from "../errors.ts";
 import { readBody } from "../http.ts";
 import { Content, Services } from "../services.ts";
-import { MailSource } from "../mailbox-sync.ts";
+import { MailSource, mailboxSyncJobs } from "../mailbox-sync.ts";
 import { serveReview } from "../review-assets.ts";
 import { passkeyRoutes } from "../identity/passkeys.ts";
 import { createRecoveryRoutes } from "../identity/recovery-routes.ts";
@@ -187,6 +187,7 @@ export function createManagedDashboard(opts: ManagedOptions) {
   // Per workspace and provider, so one shared dashboard serves every account.
   const connects = new Map<string, { url?: string; error?: string; active: boolean }>();
   const stop = new AbortController();
+  const syncJobs = mailboxSyncJobs();
   const routes = createIdentityRoutes(run, config, {
     storageKey: opts.storageKey,
     ...opts.identityDeps,
@@ -293,6 +294,7 @@ export function createManagedDashboard(opts: ManagedOptions) {
         owner: scope,
         collector,
         connects,
+        syncJobs,
         signal: stop.signal,
         extra: opts.extraActions,
       });
@@ -667,6 +669,7 @@ export function createManagedDashboard(opts: ManagedOptions) {
         server.closeAllConnections();
         await promise;
       }
+      await syncJobs.drain();
       await threadJobs.close();
       await ticking?.catch(() => {});
     },
