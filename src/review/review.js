@@ -261,7 +261,9 @@ export function mountReview(root) {
     notes: new Map(),
     selected: null,
     pinned: false,
-    ...savedQueueView(),
+    view: "attention",
+    rowLimit: 100,
+    marketingOnly: false,
     busy: false,
     denied: 0,
     failed: 0,
@@ -1208,6 +1210,7 @@ export function mountReview(root) {
       selected = ui.selected;
     ui.loading = ctrl;
     if (!token) return;
+    if (loadedScope === undefined) Object.assign(ui, savedQueueView());
     ui.busy = true;
     ui.problem = "";
     ui.complete = false;
@@ -2304,9 +2307,7 @@ export function mountReview(root) {
   }, 120000);
   window.addEventListener("pagehide", () => lock(), { signal: lifetime.signal });
   window.addEventListener("pageshow", (event) => {
-    if (!event.persisted) return;
-    Object.assign(ui, savedQueueView());
-    if (active()) boot();
+    if (event.persisted && active()) boot();
   }, { signal: lifetime.signal });
   const hasRecoveryUnlock = () => !!vaultProfile.recoveryWrap || !!(vaultProfile.passwordUnlock && vaultProfile.portable);
   function showUnlock(usePhrase = false, showBackup = false) {
