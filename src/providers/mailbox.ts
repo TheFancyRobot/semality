@@ -1066,6 +1066,7 @@ export const readPage = (
   saved: string | null,
   selection: readonly string[] | null = null,
   since: string | null = null,
+  batchSize: 2 | 8 = 8,
 ): Effect.Effect<MailboxPage, MailboxError> =>
   Effect.gen(function* () {
     if (
@@ -1110,8 +1111,8 @@ export const readPage = (
     if ((provider === "hotmail") !== (selected !== undefined))
       return yield* issue("reset_required");
     if (work.ids.length > 10000) return yield* issue("message_too_large");
-    const batch = work.ids.slice(0, 8);
-    const remaining = work.ids.slice(8);
+    const batch = work.ids.slice(0, batchSize);
+    const remaining = work.ids.slice(batchSize);
     const following = remaining.length
       ? prefix + JSON.stringify({ ...work, ids: remaining })
       : work.cursor;

@@ -8,6 +8,7 @@ import {
   disconnectMailbox,
   MailSource,
   mailboxPreview,
+  startMailboxSync,
   syncMailbox,
   updateMailboxScope,
   workspaceMailboxScope,
@@ -154,6 +155,8 @@ export function personalActions(deps: {
       }
       case "mailbox.connect":
         return connect(provider());
+      case "mailbox.sync.start":
+        return startMailboxSync(provider(), own);
       case "mailbox.sync":
         return own(syncMailbox(provider()));
       case "mailbox.disconnect":

@@ -71,6 +71,8 @@ Use row-level security with transaction-local tenant context on pooled connectio
 
 The first private mailbox sync records the attention classifier and increments the folder version. Scope edits made with an earlier version are rejected. Dashboard tests that exercise a successful scope edit should wait for the initial sync to finish before opening the folder selector.
 
+The Integrations page requests a background sync and reads progress from the mailbox status on subsequent dashboard polls. A slow provider or review model can take longer than the HTTPS proxy allows for one request. The import owns its database lease independently of the browser connection. Repeated requests for an active mailbox share the running import. PostgreSQL records the last operational failure code on the affected mailbox and clears it after a successful pass. Private imports checkpoint two messages at a time so slow inference or a later failure cannot discard a whole provider page of completed reviews.
+
 The foundation implements embedding jobs in PostgreSQL. A message write and its missing-vector job commit together. An opaque lease fences competing workers and a revision check prevents stale publication. Successful indexing removes the job in the same transaction. Queue records contain IDs, revision, retry state and an error code. The worker reads encrypted message content from the message row. Personal Gmail and Hotmail synchronization now persists an encrypted cursor with each committed page. The local owner can search partial imports. Coverage records a completed poll or unresolved message gaps. A per-account lease prevents competing writers. [Personal deployment](personal-mail.md)
 
 

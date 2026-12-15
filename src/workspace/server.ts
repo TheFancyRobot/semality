@@ -37,6 +37,7 @@ import {
   connectMailbox,
   convertToPrivateReview,
   disconnectMailbox,
+  startMailboxSync,
   syncMailbox,
   workspaceMailboxScope,
   updateMailboxScope,
@@ -333,6 +334,8 @@ export function createWorkspace(
         return run(store.grantReview(o, f.providers));
       case "mailbox.connect":
         return connect(provider());
+      case "mailbox.sync.start":
+        return startMailboxSync(provider(), effect => run(effect, stop.signal));
       case "mailbox.sync":
         return run(syncMailbox(provider()));
       case "mailbox.disconnect":
