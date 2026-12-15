@@ -121,13 +121,8 @@ export async function accountSession() {
 export async function accountInvite(token) {
   return call("/api/account/invite", { token });
 }
-export async function accountLogin(username, password, legacy = false) {
+export async function accountLogin(username, password) {
   const pending = beginVaultUnlock();
-  if (legacy) {
-    const signed = await rawCall("/api/account/login", { username, password });
-    await (await portable()).forgetPortableVault();
-    return signed;
-  }
   const { proof, exportKey } = await prove(rawCall, username, password, "login");
   const signed = await rawCall("/api/account/login", { username, loginProof: proof });
   const profile = await vaultProfile();

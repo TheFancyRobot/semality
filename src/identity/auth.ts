@@ -23,8 +23,6 @@ export type IdentityConfig = {
   // literal loopback http.
   cookie: string;
   secure: boolean;
-  // Random PHC initialized at startup so an unknown account costs real work.
-  dummyHash: string;
 };
 const flag = (value: string | undefined, name: string, fallback: boolean) => {
   if (value === undefined || value === "") return fallback;
@@ -36,7 +34,7 @@ const flag = (value: string | undefined, name: string, fallback: boolean) => {
 // process instead of silently downgrading authentication.
 export function parseIdentityConfig(
   env: NodeJS.ProcessEnv = process.env,
-): Omit<IdentityConfig, "dummyHash"> {
+): IdentityConfig {
   const mode = env.DASHBOARD_MODE ?? "accounts";
   if (mode !== "accounts" && mode !== "legacy-local")
     throw Error("Invalid DASHBOARD_MODE");
@@ -213,8 +211,7 @@ export const clearedSessionCookie = (
   config: Pick<IdentityConfig, "cookie" | "secure">,
 ) => sessionCookie(config, "", 0);
 
-// One Argon2id policy. Stored PHC strings keep verifying after a policy change
-// and are upgraded only through needsRehash following a successful login.
+// Argon2id remains available for historical credentials during account recovery and transfer.
 const passwordLayer = Password.layer({
   algorithm: Kdf.argon2id({ memory: 65536, passes: 3, parallelism: 1 }),
 }).pipe(Layer.provide([NodeCrypto.layerKdf, NodeCrypto.layerSecureRandom]));
@@ -237,27 +234,10 @@ export const verifyPassword = (password: string, stored: string) =>
   gated(
     Effect.flatMap(Password.Password, (service) => service.verify(password, stored)),
   );
-export const needsRehash = (stored: string) =>
-  gated(Effect.flatMap(Password.Password, (service) => service.needsRehash(stored)));
-// Startup probe: fails when native Argon2id is unavailable and returns one
-// random dummy PHC used for unknown or disabled accounts.
+// Verify that native Argon2id is available at startup.
 export const identityReady = () =>
-  Effect.flatMap(
-    Effect.provide(
-      Effect.gen(function* () {
-        const service = yield* Password.Password;
-        const dummy = yield* service.hash(opaqueToken());
-        const wrong = yield* service.verify("probe-only", dummy);
-        return { dummy, wrong };
-      }),
-      passwordLayer,
-    ),
-    ({ dummy, wrong }) =>
-      wrong ? failure(500, "kdf_unavailable") : Effect.succeed(dummy),
-  );
-export function identityConfig(
-  base: Omit<IdentityConfig, "dummyHash">,
-  dummyHash: string,
-): IdentityConfig {
-  return { ...base, dummyHash };
-}
+  Effect.gen(function* () {
+    const service = yield* Password.Password;
+    const hash = yield* service.hash(opaqueToken());
+    if (yield* service.verify("probe-only", hash)) return yield* failure(500, "kdf_unavailable");
+  }).pipe(Effect.provide(passwordLayer));

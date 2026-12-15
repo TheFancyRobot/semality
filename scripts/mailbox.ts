@@ -17,7 +17,7 @@ import {
   syncMailbox,
 } from "../src/mailbox-sync.ts";
 import type { Provider } from "../src/providers/oauth.ts";
-import { identityConfig, parseIdentityConfig } from "../src/identity/auth.ts";
+import { parseIdentityConfig } from "../src/identity/auth.ts";
 import * as identity from "../src/identity/store.ts";
 import { MailboxOwner } from "../src/workspace/owner.ts";
 import {
@@ -56,7 +56,6 @@ const accountsMode = (() => {
     return false;
   }
 })();
-void identityConfig;
 const option = options[0];
 const known = (p: unknown): p is Provider => p === "gmail" || p === "hotmail";
 const safeError = (error: unknown) => {

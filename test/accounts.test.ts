@@ -14,6 +14,8 @@ import { ensureOwner } from "../src/mailbox-sync.ts";
 import { MailboxOwner } from "../src/workspace/owner.ts";
 import * as identity from "../src/identity/store.ts";
 import { parseIdentityConfig } from "../src/identity/auth.ts";
+import { accountProofs } from "./fixtures/account-proofs.ts";
+import { verifyPassword } from "../src/identity/auth.ts";
 import { request } from "node:http";
 import { Agent } from "node:http";
 import { portOf } from "../src/workspace/server.ts";
@@ -164,7 +166,7 @@ test("password policy is input-specific and never discloses accounts", async (t)
   assert.equal(sameAsName.status, 400);
   assert.equal((await sameAsName.json()).code, "weak_password");
   // NFC-normalized secrets are the contract: decomposition enrolls, the
-  // composed form logs in.
+  // composed form verifies against the historical hash.
   const decomposed = "cafe\u0301".repeat(5) + "tailpad";
   const composed = decomposed.normalize("NFC");
   assert.notEqual(decomposed, composed);
@@ -189,36 +191,34 @@ test("password policy is input-specific and never discloses accounts", async (t)
   assert.equal(ghost.status, 401);
   assert.equal(wrongPassword.status, 401);
   assert.deepEqual(await ghost.json(), await wrongPassword.json());
-  assert.equal(
-    (
-      await demo.call("POST", "/api/account/login", {
-        username: "owner.two",
-        password: composed,
-      })
-    ).status,
-    200,
-  );
+  const oldAccount = (await demo.run(identity.lookupAccount("owner.two")))!;
+  assert.ok(await verifyPassword(composed, oldAccount.password_hash));
+  const retired = await demo.call("POST", "/api/account/login", { username: "owner.two", password: composed });
+  assert.equal(retired.status, 401);
+  assert.equal(retired.headers.has("set-cookie"), false);
 });
 
 test("sessions: no fixation, idle and absolute expiry, revocation, reset ordering", async (t) => {
   const demo = await openAccountsDemo();
   t.after(demo.close);
   await unmetered(demo);
-  const minted = await demo.mintBootstrap("session.owner");
-  const signup = await demo.call("POST", "/api/account/signup", {
-    username: "session.owner",
-    password: PASSWORD,
-    inviteToken: minted.token,
-    ...kit(),
+  const username = "session.owner";
+  const client = accountProofs(demo, username, PASSWORD);
+  const next = accountProofs(demo, username, "another good passphrase");
+  const vaultId = randomUUID();
+  const frame = () => randomBytes(60).toString("base64url");
+  const signupPath = "/api/account/signup";
+  const registrationRecord = await client.registrationRecord();
+  const signup = await demo.call("POST", signupPath, {
+    username, inviteToken: (await demo.mintBootstrap(username)).token, ...kit(),
+    vault: { vaultId, passwordWrap: frame(), recoveryWrap: frame() },
+    registrationProof: await client.proof("register", { registrationRecord, target: signupPath }),
   });
   assert.equal(signup.status, 201);
   const first = demo.cookieOf(signup);
-  const login = await demo.call(
-    "POST",
-    "/api/account/login",
-    { username: "session.owner", password: PASSWORD },
-    first,
-  );
+  const signIn = async (credential: typeof client, cookie = "") =>
+    demo.call("POST", "/api/account/login", { username, loginProof: await credential.proof("login") }, cookie);
+  const login = await signIn(client, first);
   assert.equal(login.status, 200);
   const issued = login.headers.get("set-cookie")!;
   const cookie = demo.cookieOf(login);
@@ -267,10 +267,7 @@ test("sessions: no fixation, idle and absolute expiry, revocation, reset orderin
     (await demo.call("GET", "/api/workspace/state", undefined, cookie)).status,
     401,
   );
-  const second = await demo.call("POST", "/api/account/login", {
-    username: "session.owner",
-    password: PASSWORD,
-  });
+  const second = await signIn(client);
   const fresh = demo.cookieOf(second);
   // A polling read leaves last_seen_at alone; a deliberate action moves it.
   await demo.run(identity.forceIdle(id, 3));
@@ -303,10 +300,7 @@ test("sessions: no fixation, idle and absolute expiry, revocation, reset orderin
     401,
   );
   // Absolute expiry wins over recent activity.
-  const third = await demo.call("POST", "/api/account/login", {
-    username: "session.owner",
-    password: PASSWORD,
-  });
+  const third = await signIn(client);
   const doomed = demo.cookieOf(third);
   await demo.run(identity.forceAbsolute(token(doomed), 9));
   assert.equal(
@@ -314,19 +308,19 @@ test("sessions: no fixation, idle and absolute expiry, revocation, reset orderin
     401,
   );
   // A password change revokes every session and issues none.
-  const survivor = await demo.call("POST", "/api/account/login", {
-    username: "session.owner",
-    password: PASSWORD,
-  });
+  const survivor = await signIn(client);
   const admin = demo.cookieOf(survivor);
-  const other = await demo.call("POST", "/api/account/login", {
-    username: "session.owner",
-    password: PASSWORD,
-  });
+  const other = await signIn(client);
+  const oldProof = await client.proof("login");
+  const target = "/api/account/password/change";
   const changed = await demo.call(
     "POST",
     "/api/account/password/change",
-    { currentPassword: PASSWORD, newPassword: "another good passphrase" },
+    {
+      currentPassword: await client.proof("step", { target }, admin),
+      registrationProof: await next.proof("register", { target, registrationRecord: await next.registrationRecord() }, admin),
+      vaultId, revision: "1", passwordWrap: frame(),
+    },
     admin,
   );
   assert.equal(changed.status, 200);
@@ -349,19 +343,13 @@ test("sessions: no fixation, idle and absolute expiry, revocation, reset orderin
   // Old credentials stop working, the new one logs in.
   assert.equal(
     (
-      await demo.call("POST", "/api/account/login", {
-        username: "session.owner",
-        password: PASSWORD,
-      })
+      await demo.call("POST", "/api/account/login", { username, loginProof: oldProof })
     ).status,
     401,
   );
   assert.equal(
     (
-      await demo.call("POST", "/api/account/login", {
-        username: "session.owner",
-        password: "another good passphrase",
-      })
+      await signIn(next)
     ).status,
     200,
   );
@@ -372,10 +360,7 @@ test("sessions: no fixation, idle and absolute expiry, revocation, reset orderin
   assert.equal(logout.status, 200);
   assert.match(logout.headers.get("set-cookie")!, /Max-Age=0/);
   // A restart keeps sessions durable: identity lives in PostgreSQL only.
-  const durable = await demo.call("POST", "/api/account/login", {
-    username: "session.owner",
-    password: "another good passphrase",
-  });
+  const durable = await signIn(next);
   const held = demo.cookieOf(durable);
   assert.equal(
     await demo.run(identity.sessionAlive(sessionDigest(demo, held))),
@@ -713,48 +698,19 @@ test("account admins manage only their own billing contact and password", async 
   }, cookie);
   assert.equal(change.status, 200);
   assert.equal((await read(cookie)).status, 401);
-  assert.equal((await demo.call("POST", "/api/account/login", { username: "billing.owner", password: PASSWORD })).status, 200);
+  assert.equal((await read(rootCookie)).status, 200);
+  assert.ok(await verifyPassword(PASSWORD, (await demo.run(identity.lookupAccount("billing.owner")))!.password_hash));
 });
-test("credential metering is charged before any Argon2 work", async (t) => {
+test("login proof submissions share the per-peer proof budget", async (t) => {
   const demo = await openAccountsDemo();
   t.after(demo.close);
-  await unmetered(demo);
-  const minted = await demo.mintBootstrap("meter.owner");
-  await demo.call("POST", "/api/account/signup", {
-    username: "meter.owner",
-    password: PASSWORD,
-    inviteToken: minted.token,
-    ...kit(),
-  });
   let last: Response | undefined;
-  for (let n = 0; n < 12; n++)
-    last = await demo.call("POST", "/api/account/login", {
-      username: "meter.owner",
-      password: "definitely the wrong password",
-    });
+  for (let n = 0; n < 51; n++)
+    last = await demo.call("POST", "/api/account/login", { username: "meter.owner" });
   assert.equal(last!.status, 429);
   assert.equal((await last!.json()).code, "rate_limited");
   assert.match(last!.headers.get("retry-after")!, /^\d+$/);
-  // The answer is generic: it never says whether an account exists.
-  assert.equal(
-    (
-      await demo.call("POST", "/api/account/login", {
-        username: "meter.owner",
-        password: PASSWORD,
-      })
-    ).status,
-    429,
-  );
-  // A different identity on the same peer is unaffected by that bucket.
-  assert.equal(
-    (
-      await demo.call("POST", "/api/account/login", {
-        username: "other.name",
-        password: PASSWORD,
-      })
-    ).status,
-    401,
-  );
+  assert.equal((await demo.call("POST", "/api/account/login", { username: "other.name" })).status, 429);
   // Metering survives a restart because it lives in PostgreSQL.
   const hits = await demo.run(identity.meterHits());
   assert.ok(hits > 0, "windows persist across processes");

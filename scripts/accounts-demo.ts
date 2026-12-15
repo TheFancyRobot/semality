@@ -15,7 +15,6 @@ import { MailboxOwner } from "../src/workspace/owner.ts";
 import { encrypt } from "../src/privacy.ts";
 import type { Provider } from "../src/providers/oauth.ts";
 import {
-  identityConfig,
   identityReady,
   parseIdentityConfig,
   sha256Digest,
@@ -66,10 +65,8 @@ export async function openAccountsDemo(
     ...options.env,
   };
   // Native Argon2id must be available or this fails the way startup does.
-  const config = identityConfig(
-    parseIdentityConfig(env),
-    await Effect.runPromise(identityReady()),
-  );
+  const config = parseIdentityConfig(env);
+  await Effect.runPromise(identityReady());
   const { db, services } = await openEmbeddedDemo(options.embedded);
   // The loopback gateway must run as gateway_api so its `current_user` check
   // and RLS apply, exactly like the legacy browser fixtures. The dashboard's

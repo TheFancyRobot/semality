@@ -17,7 +17,6 @@ import { SqlClient } from "effect/sql";
 import { Content, Services } from "../services.ts";
 import {
   clearedSessionCookie,
-  identityConfig,
   parseIdentityConfig,
   sessionCookie,
   validDashboardHost as managedHost,
@@ -562,14 +561,13 @@ export function createWorkspace(
   };
 }
 export async function startPersonalDashboard() {
-  const startup = parseIdentityConfig();
+  const config = parseIdentityConfig();
   // The default dashboard startup is accounts; legacy-local remains explicit.
-  if (startup.mode === "accounts") {
+  if (config.mode === "accounts") {
     const { openDashboardRuntime, createManagedDashboard } = await import(
       "./managed.ts"
     );
-    const { runtime, run, dummyHash } = await openDashboardRuntime();
-    const config = identityConfig(startup, dummyHash);
+    const { runtime, run } = await openDashboardRuntime();
     const { identityReadyCheck } = await import("../identity/store.ts");
     await run(identityReadyCheck(config.superadminIds));
     const storage = process.env.OAUTH_STORAGE_KEY ?? "";
@@ -626,7 +624,7 @@ export async function startPersonalDashboard() {
     run = makeRunner(runtime);
   const app = createWorkspace(o, run, {
     gatewayPort: Number(process.env.PORT ?? 3472),
-    secure: startup.secure,
+    secure: config.secure,
   });
   try {
     await run(store.initialize(o));
