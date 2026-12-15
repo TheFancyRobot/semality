@@ -1066,7 +1066,7 @@ export const readPage = (
   saved: string | null,
   selection: readonly string[] | null = null,
   since: string | null = null,
-  batchSize: 2 | 8 = 8,
+  batchSize: 1 | 2 | 8 = 8,
 ): Effect.Effect<MailboxPage, MailboxError> =>
   Effect.gen(function* () {
     if (

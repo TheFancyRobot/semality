@@ -466,6 +466,9 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
               yield* db`SELECT account_id FROM mailbox_connections WHERE ${mine} FOR UPDATE`;
             if (!held.length) return yield* failure(409, "sync_lease_expired");
           });
+          const renewLease = db`UPDATE mailbox_connections SET lease_until=now()+interval '15 minutes'
+            WHERE ${mine} RETURNING lease_id`.pipe(Effect.flatMap(renewed =>
+              renewed.length ? Effect.void : Effect.fail(failure(409, "sync_lease_expired"))));
           const aad = (field: string) => [op.tenant, account, field].join("/");
           const ids = unpackSelection(
             op.key,
@@ -515,7 +518,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
             reset = false,
             quotaFailures = 0;
           while (true) {
-            const readPage = () => source.readPage(provider, access, cursor, ids, row.since, recipient ? 2 : 8);
+            const readPage = () => source.readPage(provider, access, cursor, ids, row.since, recipient ? 1 : 8);
             const read = readPage().pipe(
               Effect.catchIf(
                 error => error.code === "reauthorize",
@@ -551,9 +554,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
               // Keep a single claimant through cooldown, without holding a DB
               // transaction or extending a crashed worker's lease for hours.
               while (remaining > 0) {
-                const renewed = yield* db`UPDATE mailbox_connections SET lease_until=now()+interval '15 minutes'
-                  WHERE ${mine} RETURNING lease_id`;
-                if (!renewed.length) return yield* failure(409, "sync_lease_expired");
+                yield* renewLease;
                 const seconds = Math.min(remaining, 300);
                 yield* Effect.sleep(seconds * 1000);
                 remaining -= seconds;
@@ -565,7 +566,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
             const page = pageResult.success;
             if (!page.complete && page.cursor === cursor)
               return yield* failure(502, "stalled_provider_cursor");
-            const changes = yield* Effect.forEach(
+            const prepare = Effect.forEach(
               page.changes,
               (change) =>
                 prepareChange(
@@ -584,6 +585,9 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
                 }))),
               { concurrency: 2 },
             );
+            // Multiple model passes can outlast a lease even for a single message.
+            const changes = yield* recipient ? Effect.raceFirst(prepare,
+              Effect.forever(Effect.sleep("1 minute").pipe(Effect.andThen(renewLease)))) : prepare;
             yield* db.withTransaction(
               Effect.gen(function* () {
                 yield* lock;
