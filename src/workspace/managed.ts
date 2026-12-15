@@ -90,8 +90,8 @@ export async function openDashboardRuntime(embedded = false) {
     effect: Effect.Effect<A, E, Content | MailSource | SqlClient.SqlClient>,
     signal?: AbortSignal,
   ) => runDashboard(runtime, embedded, effect, signal);
-  const dummyHash: string = await runtime.runPromise(identityReady());
-  return { runtime, run, dummyHash };
+  await runtime.runPromise(identityReady());
+  return { runtime, run };
 }
 async function runDashboard<A, E>(
   runtime: ManagedRuntime.ManagedRuntime<

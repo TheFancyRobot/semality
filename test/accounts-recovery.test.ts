@@ -6,6 +6,7 @@ import {
   openAccountsDemo,
   randomKitSecrets,
 } from "../scripts/accounts-demo.ts";
+import { verifyPassword } from "../src/identity/auth.ts";
 import * as identity from "../src/identity/store.ts";
 
 const PASSWORD = "correct horse battery staple";
@@ -28,6 +29,14 @@ const kit = () => {
   };
 };
 const clear = (demo: Demo) => demo.run(identity.clearMetering());
+
+// Model an existing session from before the legacy login endpoint was retired.
+async function historicalSession(demo: Demo, username: string, password: string) {
+  const account = (await demo.run(identity.lookupAccount(username)))!;
+  assert.ok(await verifyPassword(password, account.password_hash));
+  const { token } = await demo.run(identity.loginSession(account.id, account.password_hash));
+  return demo.config.cookie + "=" + token;
+}
 
 async function enroll(demo: Demo, username = "recover.owner") {
   const secrets = kit();
@@ -108,22 +117,9 @@ test("a phrase reset changes only the password and consumes only that factor", a
     (await demo.call("GET", "/api/workspace/state", undefined, user.cookie)).status,
     401,
   );
-  // The old password is dead; the new one signs in.
-  assert.equal(
-    (
-      await demo.call("POST", "/api/account/login", {
-        username: "recover.owner",
-        password: PASSWORD,
-      })
-    ).status,
-    401,
-  );
-  const after = await demo.call("POST", "/api/account/login", {
-    username: "recover.owner",
-    password: "a different strong passphrase",
-  });
-  assert.equal(after.status, 200);
-  const cookie = demo.cookieOf(after);
+  const account = (await demo.run(identity.lookupAccount("recover.owner")))!;
+  assert.equal(await verifyPassword(PASSWORD, account.password_hash), false);
+  const cookie = await historicalSession(demo, "recover.owner", "a different strong passphrase");
   // Only the used method is gone: the reset code survives, and the same phrase
   // still opens local data recovery.
   const next = await (
@@ -177,12 +173,7 @@ test("a code reset says reviews stay locked and leaves the phrase usable", async
       "GET",
       "/api/account/recovery",
       undefined,
-      demo.cookieOf(
-        await demo.call("POST", "/api/account/login", {
-          username: "code.owner",
-          password: "rotated by the reset code",
-        }),
-      ),
+      await historicalSession(demo, "code.owner", "rotated by the reset code"),
     )
   ).json();
   assert.equal(status.phraseResetAvailable, true, "the phrase is untouched");
@@ -260,11 +251,7 @@ test("kit rotation CASes the version and never partially applies", async (t) => 
   const newBody = await newProof.json();
   assert.equal(newProof.status, 200, JSON.stringify(newBody));
   // Replacing only the reset code leaves the phrase and the kit version alone.
-  const signed = await demo.call("POST", "/api/account/login", {
-    username: "kit.owner",
-    password: "using the rotated phrase",
-  });
-  const cookie = demo.cookieOf(signed);
+  const cookie = await historicalSession(demo, "kit.owner", "using the rotated phrase");
   const second = kit();
   const coded = await demo.call(
     "POST",
@@ -359,21 +346,9 @@ test("consuming the last recovery factor is refused, and either factor works fir
   assert.equal(last.status, 409, String(last.status));
   assert.equal((await last.json()).code, "recovery_method_required");
   // The password and the remaining factor are untouched.
-  assert.equal(
-    (
-      await demo.call("POST", "/api/account/login", {
-        username: "last.factor",
-        password: "after consuming the code",
-      })
-    ).status,
-    200,
-  );
-  const signed = await demo.call("POST", "/api/account/login", {
-    username: "last.factor",
-    password: "after consuming the code",
-  });
+  const cookie = await historicalSession(demo, "last.factor", "after consuming the code");
   const status = await (
-    await demo.call("GET", "/api/account/recovery", undefined, demo.cookieOf(signed))
+    await demo.call("GET", "/api/account/recovery", undefined, cookie)
   ).json();
   assert.equal(status.phraseResetAvailable, true, "the phrase survived");
   assert.equal(status.passwordCodeAvailable, false);
@@ -387,7 +362,7 @@ test("consuming the last recovery factor is refused, and either factor works fir
       version: "1",
       resetCodeDigest: digestOf(NS.code, fresh.resetCode),
     },
-    demo.cookieOf(signed),
+    cookie,
   );
   assert.equal(rotated.status, 200, JSON.stringify(await rotated.json()));
   await clear(demo);
@@ -405,11 +380,6 @@ test("an account credential alone can never reach key material or another accoun
   t.after(demo.close);
   await clear(demo);
   const owner = await enroll(demo, "vault.owner");
-  const boot = await demo.call("POST", "/api/account/login", {
-    username: "vault.owner",
-    password: PASSWORD,
-  });
-  assert.equal(boot.status, 200);
   const other = await demo.call("POST", "/api/account/signup", {
     username: "curious.neighbor",
     password: PASSWORD,

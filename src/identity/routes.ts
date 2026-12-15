@@ -10,7 +10,6 @@ import {
   clearedSessionCookie,
   hashPassword,
   isOpaqueToken,
-  needsRehash,
   opaqueToken,
   parseSessionCookie,
   peerAddress,
@@ -355,33 +354,21 @@ export function createIdentityRoutes(
   async function login(req: IncomingMessage, res: ServerResponse) {
     const body = await bodyFields(req);
     const username = identity.usernameFor(body.username);
-    const budget =
-      body.loginProof === undefined ? await meter(req, username) : await meter(req, undefined, "proof");
+    const budget = await meter(req, undefined, "proof");
     if (!budget.allowed) return throttled(res, budget.retryAfter);
     const account = await run(identity.lookupAccount(username));
-    const stored = account?.password_hash ?? config.dummyHash;
-    const proved = body.loginProof !== undefined;
-    const password = proved ? "" : identity.normalizePassword(body.password);
-    const matches = proved
-      ? (await exchange.finish(username, body.loginProof, "login", "").catch(error => {
-          if (error instanceof GatewayError && error.code === "invalid_credentials") return null;
-          throw error;
-        })) === stored
-      : (await verifyPassword(password, isOpaqueCredential(stored) ? config.dummyHash : stored).catch(
-          () => false,
-        )) && !isOpaqueCredential(stored);
+    const credential = await exchange.finish(username, body.loginProof, "login", "").catch(error => {
+      if (error instanceof GatewayError && error.code === "invalid_credentials") return null;
+      throw error;
+    });
     // Every authentication failure is the same answer, so existence never leaks.
-    if (!account || !matches || account.disabled_at) {
+    if (!account || credential !== account.password_hash || account.disabled_at) {
       await run(identity.audit("login.failure"));
       throw failure(401, "invalid_credentials");
     }
     // Lock and recheck the account before issuing the session, so a concurrent
     // reset cannot be resurrected into a live cookie.
-    const created = await run(identity.loginSession(account.id, stored));
-    if (!proved && (await needsRehash(stored).catch(() => false))) {
-      const upgraded = await hashPassword(password);
-      await run(identity.casPassword(account.id, stored, upgraded));
-    }
+    const created = await run(identity.loginSession(account.id, credential));
     // Login never fixates an incoming credential: it revokes that session first.
     const previous = parseSessionCookie(req, config);
     if (previous) await run(identity.deleteSession(previous));

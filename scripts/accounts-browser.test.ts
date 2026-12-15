@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { chromium, type Locator, type Page } from "playwright";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import { enrollmentDigests, openAccountsDemo, randomKitSecrets } from "./accounts-demo.ts";
+import { openAccountsDemo } from "./accounts-demo.ts";
 import * as identity from "../src/identity/store.ts";
 import { activeRecipient, importRecipient, sealReview } from "../src/private-review.ts";
 import { pack } from "../src/workspace/store.ts";
@@ -56,11 +56,11 @@ async function signUp(page: Page, username: string, password = PASSWORD) {
   await page.getByRole("link", { name: "Overview", exact: true }).waitFor();
   return kit;
 }
-async function signIn(page: Page, username: string, password: string, legacy = false) {
+async function signIn(page: Page, username: string, password: string) {
   const form = signin(page);
   await form.getByLabel("Username").fill(username);
   await form.getByLabel("Password", { exact: true }).fill(password);
-  await form.locator(legacy ? "#legacy-signin-button" : "#account-signin-button").click();
+  await form.getByRole("button", { name: "Sign in", exact: true }).click();
   const error = page.locator("#signin-error:not(:empty)");
   await Promise.race([
     page.locator("#shell").waitFor(),
@@ -115,17 +115,16 @@ test("dashboard login and review gates work behind an HTTPS reverse proxy", { ti
   assert.equal(navigation?.status(), 200, await navigation?.text());
 
   const username = "https.owner";
-  const { phraseProof, resetCode } = randomKitSecrets();
   const headers = { origin, "x-semality-workspace": "1", "content-type": "application/json; charset=utf-8" };
-  const signup = await page.request.post(`${origin}/api/account/signup`, {
-    headers,
-    data: { username, password: PASSWORD, inviteToken: (await demo.mintBootstrap(username)).token,
-      ...enrollmentDigests(phraseProof, resetCode) },
-  });
-  assert.equal(signup.status(), 201, await signup.text());
+  const { user } = await page.evaluate(async ({ username, password, inviteToken }) => {
+    const sdk = await import(String("/dashboard/account.js"));
+    const { phrase, phraseDigest, resetCodeDigest } = await sdk.recoveryKitFor(username);
+    return sdk.accountSignup({ username, password, inviteToken, phraseDigest, resetCodeDigest }, phrase);
+  }, { username, password: PASSWORD, inviteToken: (await demo.mintBootstrap(username)).token });
   await context.clearCookies();
   const login = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/account/login");
-  await signIn(page, username, PASSWORD, true);
+  assert.equal(await signin(page).getByRole("button", { name: /pre-migration/i }).count(), 0);
+  await signIn(page, username, PASSWORD);
   const issued = (await (await login).headerValue("set-cookie")) ?? "";
   assert.match(issued, /^__Host-semality_session=[A-Za-z0-9_-]{43};/);
   for (const attribute of ["Path=/", "HttpOnly", "SameSite=Strict", "Max-Age=28800", "Secure"])
@@ -134,7 +133,6 @@ test("dashboard login and review gates work behind an HTTPS reverse proxy", { ti
   await page.reload();
   await page.getByRole("link", { name: "Overview", exact: true }).waitFor();
 
-  const { user } = await signup.json();
   await demo.seedMailbox(user.id, "gmail", { indexed: true });
   const grant = await page.request.post(`${origin}/api/workspace/actions`, {
     headers, data: { action: "review.grant", providers: ["gmail"] },
@@ -1558,14 +1556,13 @@ test("a verified passkey signs in and opens the original review key after local 
   await modal.getByLabel("Sign-in password").fill(PASSWORD);
   await modal.getByRole("button",{name:"Remove passkey"}).click();
   await page.getByText("Passkey removed.",{exact:true}).waitFor();
+  const existingSession = await context.cookies(demo.origin);
   await context.clearCookies();
   await page.goto(demo.origin + "/dashboard/");
   await login.click();
   await page.getByText("This passkey could not be verified. Try again or use your password.").waitFor();
-  await signin(page).getByLabel("Username").fill(username);
-  await signin(page).getByLabel("Password",{exact:true}).fill(PASSWORD);
-  await page.getByRole("button",{name:"Sign in with a pre-migration account"}).click();
-  await page.getByRole("link",{name:"Overview",exact:true}).waitFor();
+  // Resume the still-valid historical session to exercise replacement enrollment.
+  await context.addCookies(existingSession);
   await page.goto(demo.origin + "/dashboard/security");
   await page.getByRole("button",{name:"Add a passkey"}).click();
   await modal.getByLabel("Sign-in password").fill(PASSWORD);

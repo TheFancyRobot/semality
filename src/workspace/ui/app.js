@@ -3450,7 +3450,6 @@ $("account-signin").addEventListener("submit", async (event) => {
     session = await accountLogin(
       canonical(form.elements.username.value),
       form.elements.password.value,
-      event.submitter?.id === "legacy-signin-button",
     );
     clearFields(form, ["username", "password"]);
     await showShell();

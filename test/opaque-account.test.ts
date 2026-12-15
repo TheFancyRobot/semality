@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { client, ready } from "@serenity-kit/opaque";
 import { enrollmentDigests, openAccountsDemo, randomKitSecrets } from "../scripts/accounts-demo.ts";
+import { accountProofs } from "./fixtures/account-proofs.ts";
 
 const startPath = "/api/account/opaque/start";
 const loginPath = "/api/account/login";
@@ -10,44 +11,15 @@ const signupPath = "/api/account/signup";
 const unlockPath = "/api/account/vault/unlock";
 const password = "a dedicated synthetic password";
 const username = "protocol.owner";
-const identifiers = { client: username, server: "Semality managed credential v1" };
 const frame = () => randomBytes(60).toString("base64url");
 
 test("OPAQUE challenges bind the operation and session, expire and can be used once", async (t) => {
   const demo = await openAccountsDemo();
   t.after(demo.close);
-  await ready;
   const post = (path: string, body: unknown, cookie?: string) => demo.call("POST", path, body, cookie);
-  async function proof(
-    purpose: "register" | "login" | "step",
-    extra: Record<string, unknown> = {},
-    cookie = "",
-  ) {
-    const { clientLoginState, startLoginRequest } = client.startLogin({ password });
-    const response = await post(startPath, { username, purpose, startLoginRequest, ...extra }, cookie);
-    assert.equal(response.status, 200);
-    const { challenge, loginResponse } = await response.json();
-    const result = client.finishLogin({
-      password,
-      clientLoginState,
-      loginResponse,
-      identifiers,
-      keyStretching: "memory-constrained",
-    });
-    assert.ok(result);
-    return { challenge, finishLoginRequest: result.finishLoginRequest };
-  }
-  const { clientRegistrationState, registrationRequest } = client.startRegistration({ password });
-  const response = await post(startPath, { username, purpose: "registration", registrationRequest });
-  assert.equal(response.status, 200);
-  const { registrationResponse } = await response.json();
-  const { registrationRecord } = client.finishRegistration({
-    password,
-    clientRegistrationState,
-    registrationResponse,
-    identifiers,
-    keyStretching: "memory-constrained",
-  });
+  const credentialsClient = accountProofs(demo, username, password);
+  const { proof } = credentialsClient;
+  const registrationRecord = await credentialsClient.registrationRecord();
   const { phraseProof, resetCode } = randomKitSecrets();
   const credentials = {
     username,
