@@ -60,7 +60,7 @@ async function signIn(page: Page, username: string, password: string) {
   const form = signin(page);
   await form.getByLabel("Username").fill(username);
   await form.getByLabel("Password", { exact: true }).fill(password);
-  await form.getByRole("button", { name: "Sign in", exact: true }).click();
+  await form.locator("#account-signin-button").click();
   const error = page.locator("#signin-error:not(:empty)");
   await Promise.race([
     page.locator("#shell").waitFor(),
