@@ -448,6 +448,13 @@ for (const mode of ["shared", "personal"]) test(mode + " collector accepts an ap
   await page.mouse.click(approvalBox.x / 2, approvalBox.y + approvalBox.height / 2);
   await approval.waitFor({state:"hidden",timeout:3000});
   await page.setViewportSize({width:1280,height:800});
+  // A back-forward cache return resumes the same document after pagehide locked it.
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted:true}));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted:true}));
+  });
+  await frame.locator('[data-view="all"][aria-pressed="true"]').waitFor();
+  await frame.locator("#rows .row").first().waitFor();
   // Prime both current revisions, then change just the older card. The next
   // document must render the cached proof even while the changed card is held.
   await page.reload();

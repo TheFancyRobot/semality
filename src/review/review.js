@@ -235,7 +235,14 @@ export function mountReview(root) {
     { id: "all", label: "All mail" },
     { id: "reviewed", label: "Reviewed" },
   ];
-  const savedQueue = history.state?.reviewQueue;
+  function savedQueueView() {
+    const saved = history.state?.reviewQueue;
+    return {
+      view: views.some(v => v.id === saved?.view) ? saved.view : "attention",
+      rowLimit: Number.isSafeInteger(saved?.rowLimit) && saved.rowLimit >= 100 ? saved.rowLimit : 100,
+      marketingOnly: saved?.marketingOnly === true,
+    };
+  }
   let indexedSeed = "";
   let account = null;
   let device;
@@ -254,9 +261,7 @@ export function mountReview(root) {
     notes: new Map(),
     selected: null,
     pinned: false,
-    view: views.some(v => v.id === savedQueue?.view) ? savedQueue.view : "attention",
-    rowLimit: Number.isSafeInteger(savedQueue?.rowLimit) && savedQueue.rowLimit >= 100 ? savedQueue.rowLimit : 100,
-    marketingOnly: savedQueue?.marketingOnly === true,
+    ...savedQueueView(),
     busy: false,
     denied: 0,
     failed: 0,
@@ -2299,7 +2304,9 @@ export function mountReview(root) {
   }, 120000);
   window.addEventListener("pagehide", () => lock(), { signal: lifetime.signal });
   window.addEventListener("pageshow", (event) => {
-    if (event.persisted && active()) boot();
+    if (!event.persisted) return;
+    Object.assign(ui, savedQueueView());
+    if (active()) boot();
   }, { signal: lifetime.signal });
   const hasRecoveryUnlock = () => !!vaultProfile.recoveryWrap || !!(vaultProfile.passwordUnlock && vaultProfile.portable);
   function showUnlock(usePhrase = false, showBackup = false) {
