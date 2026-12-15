@@ -235,6 +235,7 @@ export function mountReview(root) {
     { id: "all", label: "All mail" },
     { id: "reviewed", label: "Reviewed" },
   ];
+  const savedQueue = history.state?.reviewQueue;
   let indexedSeed = "";
   let account = null;
   let device;
@@ -253,9 +254,9 @@ export function mountReview(root) {
     notes: new Map(),
     selected: null,
     pinned: false,
-    view: "attention",
-    rowLimit: 100,
-    marketingOnly:false,
+    view: views.some(v => v.id === savedQueue?.view) ? savedQueue.view : "attention",
+    rowLimit: Number.isSafeInteger(savedQueue?.rowLimit) && savedQueue.rowLimit >= 100 ? savedQueue.rowLimit : 100,
+    marketingOnly: savedQueue?.marketingOnly === true,
     busy: false,
     denied: 0,
     failed: 0,
@@ -546,9 +547,18 @@ export function mountReview(root) {
     ui.marketingOnly = !ui.marketingOnly;
     pickView("all");
   });
+  function rememberQueueView() {
+    const {view, marketingOnly, rowLimit} = ui;
+    try {
+      history.replaceState({...history.state, reviewQueue: {view, marketingOnly, rowLimit}}, "");
+    } catch {
+      // Browsers may rate-limit history writes. The current view still works.
+    }
+  }
   function pickView(view) {
     ui.view = view;
     ui.rowLimit = 100;
+    rememberQueueView();
     ui.selected = null;
     ui.pinned = false;
     ui.fullText = null;
@@ -562,6 +572,7 @@ export function mountReview(root) {
     if (item) openItem(item);
   }, nextKey => {
     ui.rowLimit += 100;
+    rememberQueueView();
     paintQueue();
     $("rows").querySelector('[data-key="' + CSS.escape(nextKey) + '"]')?.focus();
   });
@@ -603,6 +614,7 @@ export function mountReview(root) {
       }
       setText(b.lastChild, String(count));
     }
+    $("rows").toggleAttribute("hidden", ui.busy && !rows.length);
     setAttribute($("rows"), "aria-busy", String(ui.busy));
     const visible = rows.slice(0, ui.rowLimit).map(({item, requests}) => {
       const thread = conversationKey(item.ref);

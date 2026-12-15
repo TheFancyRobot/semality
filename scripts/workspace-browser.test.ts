@@ -477,7 +477,7 @@ for (const mode of ["shared", "personal"]) test(mode + " collector accepts an ap
     await route.continue();
   });
   await page.reload();
-  await frame.getByRole("button",{name:/All mail/}).click();
+  await frame.locator('[data-view="all"][aria-pressed="true"]').waitFor();
   const rows = frame.locator("#rows");
   const proof = rows.getByRole("button",{name:/Fictional proof/});
   await proof.waitFor();
