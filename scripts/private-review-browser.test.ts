@@ -192,6 +192,12 @@ test("private review enrolls only a wrapped key, imports without body storage, a
   await page.getByRole("button", { name: "Attention 1", exact: true }).waitFor();
   assert.equal(await page.locator("#rows .row").filter({ hasText: sale }).count(), 0);
   await page.getByRole("button", { name: "All mail 2", exact: true }).click();
+  await page.reload();
+  await page.getByLabel("Review credential", { exact: true }).fill(credential);
+  await page.getByRole("button", { name: "Open Action Items" }).click();
+  await page.getByLabel("Review passphrase").fill(passphrase);
+  await page.getByRole("button", { name: "Unlock Action Items" }).click();
+  await page.locator('[data-view="all"][aria-pressed="true"]').waitFor();
   await page.getByRole("button", { name: /Marketing.*30% off lab tests/ }).click();
   await page.locator("#reader .tag").filter({ hasText: /^Marketing$/ }).waitFor();
   assert.equal(await page.getByText(/Timing in source/).count(), 0);

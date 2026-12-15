@@ -37,6 +37,7 @@ import {
   connectMailbox,
   convertToPrivateReview,
   disconnectMailbox,
+  mailboxSyncJobs,
   syncMailbox,
   workspaceMailboxScope,
   updateMailboxScope,
@@ -213,6 +214,7 @@ export function createWorkspace(
     throw Error("Invalid local gateway port");
   const sessions = new Map<string, number>(),
     stop = new AbortController();
+  const syncJobs = mailboxSyncJobs();
   const connects = new Map<
     Provider,
     { url?: string; error?: string; active: boolean }
@@ -333,6 +335,8 @@ export function createWorkspace(
         return run(store.grantReview(o, f.providers));
       case "mailbox.connect":
         return connect(provider());
+      case "mailbox.sync.start":
+        return syncJobs.start(provider(), effect => run(effect, stop.signal));
       case "mailbox.sync":
         return run(syncMailbox(provider()));
       case "mailbox.disconnect":
@@ -555,6 +559,7 @@ export function createWorkspace(
       stop.abort();
       if (server.listening)
         await new Promise<void>((resolve) => server.close(() => resolve()));
+      await syncJobs.drain();
       await threadJobs.close();
       await ticking?.catch(() => {});
     },

@@ -443,8 +443,9 @@ test("message hydration is bounded and restartable even when a change record con
     history: "100",
   });
   const seen: string[] = [];
-  for (const count of [8, 8, 3]) {
-    const page = await read("gmail", cursor);
+  // A private sync can resume an existing larger checkpoint one message at a time.
+  for (const [batch, count] of [[8, 8], [2, 2], [1, 1], [8, 8]] as const) {
+    const page = await Effect.runPromise(readPage("gmail", token, cursor, null, null, batch));
     assert.equal(page.changes.length, count);
     seen.push(...page.changes.map((m) => m.id));
     assert.equal(page.complete, seen.length === ids.length);

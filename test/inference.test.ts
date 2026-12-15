@@ -419,8 +419,11 @@ test("saving one system provider changes live review, classification, and embedd
 
   const active = await runtime.runPromise(classifier.current!);
   assert.deepEqual((await runtime.runPromise(active.classify(mail, "llm", tenants))).labels, ["order"]);
+  const timeout = t.mock.method(AbortSignal, "timeout");
   const review = await runtime.runPromise(Attention.use(assess => assess(mail)));
   assert.equal(review.model, "lan-chat");
+  assert.ok(timeout.mock.calls.some(call => call.arguments[0] === 300_000));
+  timeout.mock.restore();
   const summary = await runtime.runPromise(summarize("message", [{ ...mail, messageId: "fixture", receivedAt: "2026-01-01" }]));
   assert.equal(summary.points[0]?.quote, mail.body);
   const receivedAt = "2026-01-01T12:00:00Z";

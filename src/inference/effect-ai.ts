@@ -29,7 +29,8 @@ export const clientOptions = (connection: ProviderEndpoint) => ({
   ...(connection.apiKey && { apiKey: Redacted.make(connection.apiKey) }),
 });
 
-export function systemBackend(connection: Connection, model: string, task: "chat" | "embedding"): Backend {
+export function systemBackend(connection: Connection, model: string, task: "chat" | "embedding",
+  timeoutMs = task === "chat" ? 120_000 : 10_000): Backend {
   const options = clientOptions(connection);
   const client = OpenAiClient.layer(options).pipe(Layer.provide(FetchHttpClient.layer));
   const identity = JSON.stringify([connection.protocol, createHash("sha256").update(connection.baseUrl).digest("hex"), model]);
@@ -66,7 +67,7 @@ export function systemBackend(connection: Connection, model: string, task: "chat
   return {
     provider: connection.protocol, model, identity, legacy: false, local: false, native,
     startRequest(_tenant, signal) {
-      return AbortSignal.any([signal, AbortSignal.timeout(task === "chat" ? 120000 : 10000)]);
+      return AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
     },
   };
 }

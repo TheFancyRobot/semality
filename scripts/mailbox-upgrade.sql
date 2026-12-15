@@ -149,4 +149,9 @@ SELECT to_regprocedure('public.serialize_hybrid_registration()') IS NULL AS need
 \if :needs_hybrid_fence
 \i /docker-entrypoint-initdb.d/042-hybrid-registration-fence.sql
 \endif
+SELECT NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public'
+  AND table_name='mailbox_connections' AND column_name='last_sync_error') AS needs_mailbox_sync_error \gset
+\if :needs_mailbox_sync_error
+\i /docker-entrypoint-initdb.d/043-mailbox-sync-error.sql
+\endif
 SELECT pg_advisory_unlock(861275413);

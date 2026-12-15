@@ -184,7 +184,7 @@ export const reviewProvider = Effect.gen(function* () {
   return {
     primary: connection?.chatModel ?? attentionModel,
     reviewer: connection?.reviewerModel ?? attentionReviewer,
-    backend: (model: string) => connection ? systemBackend(connection, model, "chat") : undefined,
+    backend: (model: string) => connection ? systemBackend(connection, model, "chat", 5 * 60_000) : undefined,
   };
 });
 

@@ -2,9 +2,9 @@ import { loadRegexRules } from "./regex-rules.ts";
 import { Attention, attentionPolicy } from "./attention.ts";
 import { modelReviewVersion } from "./review/triage.js";
 import { createHash, randomUUID } from "node:crypto";
-import { Config, Context, Effect, Layer, Redacted, Schema } from "effect";
+import { Cause, Config, Context, Effect, Exit, Layer, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { failure, type GatewayError } from "./services.ts";
+import { type Content, failure, GatewayError } from "./services.ts";
 import { encrypt, decrypt } from "./privacy.ts";
 import {
   authorize,
@@ -405,7 +405,7 @@ const saveScope = (
     );
   });
 
-export const syncMailbox = (provider: Provider, rebuild = false) =>
+export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () => void) =>
   Effect.gen(function* () {
     const redactionEnabled = yield* mailboxRedactionEnabled;
     const db = yield* SqlClient.SqlClient,
@@ -466,6 +466,9 @@ export const syncMailbox = (provider: Provider, rebuild = false) =>
               yield* db`SELECT account_id FROM mailbox_connections WHERE ${mine} FOR UPDATE`;
             if (!held.length) return yield* failure(409, "sync_lease_expired");
           });
+          const renewLease = db`UPDATE mailbox_connections SET lease_until=now()+interval '15 minutes'
+            WHERE ${mine} RETURNING lease_id`.pipe(Effect.flatMap(renewed =>
+              renewed.length ? Effect.void : Effect.fail(failure(409, "sync_lease_expired"))));
           const aad = (field: string) => [op.tenant, account, field].join("/");
           const ids = unpackSelection(
             op.key,
@@ -490,6 +493,7 @@ export const syncMailbox = (provider: Provider, rebuild = false) =>
           }
           const regexRules = recipient ? undefined : yield* loadRegexRules;
           const selection = ids === null ? null : new Set(ids);
+          onStarted?.();
           const getAccess = connectedAccess(provider, account, lease);
           let access = yield* getAccess;
           let cursor = row.cursor_box
@@ -514,7 +518,7 @@ export const syncMailbox = (provider: Provider, rebuild = false) =>
             reset = false,
             quotaFailures = 0;
           while (true) {
-            const readPage = () => source.readPage(provider, access, cursor, ids, row.since);
+            const readPage = () => source.readPage(provider, access, cursor, ids, row.since, recipient ? 1 : 8);
             const read = readPage().pipe(
               Effect.catchIf(
                 error => error.code === "reauthorize",
@@ -550,9 +554,7 @@ export const syncMailbox = (provider: Provider, rebuild = false) =>
               // Keep a single claimant through cooldown, without holding a DB
               // transaction or extending a crashed worker's lease for hours.
               while (remaining > 0) {
-                const renewed = yield* db`UPDATE mailbox_connections SET lease_until=now()+interval '15 minutes'
-                  WHERE ${mine} RETURNING lease_id`;
-                if (!renewed.length) return yield* failure(409, "sync_lease_expired");
+                yield* renewLease;
                 const seconds = Math.min(remaining, 300);
                 yield* Effect.sleep(seconds * 1000);
                 remaining -= seconds;
@@ -564,7 +566,7 @@ export const syncMailbox = (provider: Provider, rebuild = false) =>
             const page = pageResult.success;
             if (!page.complete && page.cursor === cursor)
               return yield* failure(502, "stalled_provider_cursor");
-            const changes = yield* Effect.forEach(
+            const prepare = Effect.forEach(
               page.changes,
               (change) =>
                 prepareChange(
@@ -583,6 +585,9 @@ export const syncMailbox = (provider: Provider, rebuild = false) =>
                 }))),
               { concurrency: 2 },
             );
+            // Multiple model passes can outlast a lease even for a single message.
+            const changes = yield* recipient ? Effect.raceFirst(prepare,
+              Effect.forever(Effect.sleep("1 minute").pipe(Effect.andThen(renewLease)))) : prepare;
             yield* db.withTransaction(
               Effect.gen(function* () {
                 yield* lock;
@@ -625,7 +630,7 @@ export const syncMailbox = (provider: Provider, rebuild = false) =>
                 yield* db`UPDATE accounts SET synced_at=CASE WHEN ${page.complete} THEN
                   (SELECT round_started_at FROM mailbox_connections WHERE ${where}) ELSE synced_at END,
                   index_epoch=index_epoch+1 WHERE tenant_id=${op.tenant} AND id=${account}`;
-                yield* db`UPDATE mailbox_connections SET cursor_box=${next},lease_until=now()+interval '15 minutes',
+                yield* db`UPDATE mailbox_connections SET cursor_box=${next},last_sync_error=NULL,lease_until=now()+interval '15 minutes',
                   folder_reconciling=CASE WHEN ${page.complete} THEN false ELSE folder_reconciling END,
                   round_started_at=CASE WHEN ${page.complete} THEN NULL ELSE round_started_at END
                   WHERE ${where} AND lease_id=${lease}`;
@@ -636,12 +641,55 @@ export const syncMailbox = (provider: Provider, rebuild = false) =>
             cursor = page.cursor;
           }
         }),
-      () =>
-        db`UPDATE mailbox_connections SET lease_id=NULL,lease_until=NULL WHERE ${scoped} AND lease_id=${lease}`.pipe(
-          Effect.ignore,
-        ),
+      (_, exit) => {
+        const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
+        const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined;
+        // Never persist an exception message, provider response or email text.
+        const code = error instanceof MailboxError || error instanceof GatewayError
+          ? error.code : Exit.isFailure(exit) ? "mailbox_sync_failed" : null;
+        return db`UPDATE mailbox_connections SET lease_id=NULL, lease_until=NULL,
+          last_sync_error=CASE WHEN ${interrupted} THEN last_sync_error ELSE ${code} END
+          WHERE ${scoped} AND lease_id=${lease}`.pipe(Effect.ignore);
+      },
     );
   });
+
+export function mailboxSyncJobs() {
+  const pending = new Set<Promise<unknown>>();
+  async function start(
+    provider: Provider,
+    run: <A, E>(effect: Effect.Effect<A, E, Content | SqlClient.SqlClient | MailSource>) => Promise<A>,
+  ) {
+    for (let attempt = 0; ; attempt++) {
+      const started = Promise.withResolvers<void>();
+      const job = run(syncMailbox(provider, false, started.resolve));
+      pending.add(job);
+      const forget = () => { pending.delete(job); };
+      void job.then(forget, forget);
+      try {
+        return await Promise.race([
+          started.promise.then(() => ({ status: "syncing" })),
+          job.then(({ pages }) => ({ status: pages ? "completed" : "paused" })),
+        ]);
+      } catch (error) {
+        if (!(error instanceof GatewayError) || error.code !== "not_connected_or_sync_busy") throw error;
+        const mailbox = (await run(mailboxStatus)).find(row => row.provider === provider);
+        if (!mailbox) throw error;
+        if (mailbox.sync_state === "syncing" || mailbox.sync_state === "paused") return { status: mailbox.sync_state };
+        // The prior claimant finished between our claim and status check.
+        if (attempt > 0) return { status: "retry" };
+      }
+    }
+  }
+  async function drain() {
+    if (!pending.size) return;
+    const timeout = Promise.withResolvers<void>();
+    const timer = setTimeout(timeout.resolve, 5_000);
+    try { await Promise.race([Promise.allSettled(pending), timeout.promise]); }
+    finally { clearTimeout(timer); }
+  }
+  return { start, drain };
+}
 
 export const mailboxStatus = Effect.gen(function* () {
   const db = yield* SqlClient.SqlClient,
@@ -652,6 +700,7 @@ export const mailboxStatus = Effect.gen(function* () {
     folder_selection_box: string | null;
     sync_state: "syncing" | "pending" | "idle" | "awaiting_key";
     lease_expires_at: string | null;
+    last_sync_error: string | null;
     synced_at: string | null;
     history_since: string | null;
     storage: "private" | "indexed";
@@ -660,7 +709,7 @@ export const mailboxStatus = Effect.gen(function* () {
     classified: number;
     unavailable: number;
   }>`
-    SELECT c.provider,c.account_id,c.folder_selection_box,to_char(a.history_since,'YYYY-MM-DD') AS history_since,a.synced_at::text,
+    SELECT c.provider,c.account_id,c.folder_selection_box,c.last_sync_error,to_char(a.history_since,'YYYY-MM-DD') AS history_since,a.synced_at::text,
       CASE WHEN c.lease_until > now() THEN c.lease_until::text END AS lease_expires_at,
       CASE WHEN a.review_principal IS NOT NULL AND NOT EXISTS (SELECT FROM review_keys k WHERE k.tenant_id=c.tenant_id
              AND k.principal_id=a.review_principal) THEN 'awaiting_key'

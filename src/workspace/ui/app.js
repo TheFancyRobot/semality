@@ -189,9 +189,7 @@ function tell(text) {
     $("notice").textContent = "";
   }, 5500);
 }
-function syncFailureNotice(provider, err) {
-  const notice = $("notice");
-  clearTimeout(noticeTimer);
+function syncFailureDetail(err) {
   const admin = session?.user?.role === "superadmin";
   const needsModel = err.code === "chat_model_unconfigured";
   const reviewFailed = err.code === "attention_model_unavailable";
@@ -200,10 +198,20 @@ function syncFailureNotice(provider, err) {
     (admin ? "Select one, then retry sync." : "Ask your superadmin to select one, then retry sync.");
   if (reviewFailed) detail = "The model couldn’t finish reviewing mail for Action Items. Retry sync. " +
     (admin ? "If it happens again, check the chat and second review models." : "If it happens again, ask your administrator to check the review models.");
+  return detail;
+}
+function syncSettingsLink(code) {
+  if (session?.user?.role !== "superadmin" || !["chat_model_unconfigured", "attention_model_unavailable"].includes(code)) return "";
+  return link("inference-models", "Model selections", "notice-link");
+}
+function syncFailureNotice(provider, err) {
+  const notice = $("notice");
+  clearTimeout(noticeTimer);
+  const detail = syncFailureDetail(err);
   notice.innerHTML = `<div class="sync-notice">
     <span class="notice-icon">${icon("mail")}</span>
     <div><strong>${escape(providers[provider])} sync didn’t finish</strong><p>${escape(detail)}</p>
-      ${admin && (needsModel || reviewFailed) ? link("inference-models", "Model selections", "notice-link") : ""}</div>
+      ${syncSettingsLink(err.code)}</div>
     <button type="button" class="notice-dismiss" aria-label="Dismiss notification">${icon("x")}</button></div>`;
   notice.querySelector("button").onclick = () => notice.replaceChildren();
 }
@@ -568,7 +576,8 @@ function integrations() {
             ${button("scope", "Configure", p)}
             ${m.storage === "indexed" ? button("private", "Switch to private reviews", p, "btn quiet") : ""}
             ${button("disconnect", "Disconnect", p, "btn quiet")}
-          </div>${error}</article>`;
+          </div>${error}${m.last_sync_error
+            ? `<p class="error">Previous sync failed. ${escape(syncFailureDetail({code:m.last_sync_error}))} ${syncSettingsLink(m.last_sync_error)}</p>` : ""}</article>`;
       })
       .join("")}</div>`
   );
@@ -2985,13 +2994,19 @@ async function perform(name, id) {
     }
     case "sync":
       try {
-        await act("mailbox.sync", { provider: id });
+        const sync = await act("mailbox.sync.start", { provider: id });
+        const message = {
+          completed: " sync completed.",
+          syncing: " sync is running.",
+          paused: " sync is paused. Select a folder in Configure to resume.",
+          retry: " sync finished while you were starting it. Choose Sync now to run it again.",
+        };
+        tell(providers[id] + message[sync.status]);
       } catch (err) {
         if (err.status === 401 || err.status === 403 || !state) throw err;
         syncFailureNotice(id, err);
         return;
       }
-      tell(providers[id] + " sync completed.");
       break;
     case "run": {
       const r = await act("task.run", { id });
