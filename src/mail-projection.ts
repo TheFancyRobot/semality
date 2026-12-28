@@ -3,7 +3,9 @@ import { createHmac } from "node:crypto";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { Content } from "./services.ts";
-import { encrypt, decrypt, type Payload } from "./privacy.ts";
+import { encrypt, decrypt, open, seal, type Payload } from "./privacy.ts";
+import { originalURL, providerOriginal } from "./review/original.js";
+import type { Provider } from "./providers/oauth.ts";
 import type { MailboxChange } from "./providers/mailbox.ts";
 import { preserveMailbox, type sanitizeMailbox } from "./mail-privacy.ts";
 
@@ -99,6 +101,16 @@ export const prepareChange = (
   });
 export type LocalChange = Effect.Success<ReturnType<typeof prepareChange>>;
 
+export function openOriginal(key: Buffer, provider: string, identity: string, box: string | null) {
+  if (!box) return null;
+  try {
+    return originalURL(provider, open(key, "original/" + identity, box).toString());
+  } catch {
+    // Never disclose a damaged link. The next provider update can repair it.
+    return null;
+  }
+}
+
 /**
  * Persist a prepared change while the caller holds the account lease. The caller
  * commits the page and its cursor in one transaction so a failed page can be replayed.
@@ -107,6 +119,7 @@ export const storeChange = (
   tenant: string,
   account: string,
   collection: string,
+  provider: Provider,
   change: LocalChange,
   version: string,
 ) =>
@@ -129,14 +142,17 @@ export const storeChange = (
     const [old] = yield* db<{
       revision: number;
       payload: string;
+      original_box: string | null;
       thread_id: string;
       received: string;
-    }>`SELECT revision,payload,thread_id,received_at::text AS received FROM messages WHERE ${where} AND id=${change.id} FOR UPDATE`;
+    }>`SELECT revision,payload,original_box,thread_id,received_at::text AS received FROM messages WHERE ${where} AND id=${change.id} FOR UPDATE`;
     const updateFolders = db`INSERT INTO mailbox_message_folders
       (tenant_id,account_id,message_id,folder_keys,seen_version)
       VALUES (${tenant},${account},${change.id},ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(change.folders)}::jsonb)::uuid),${version})
       ON CONFLICT (tenant_id,account_id,message_id) DO UPDATE SET folder_keys=excluded.folder_keys,seen_version=excluded.seen_version`;
     const identity = [tenant, account, change.id].join("/") + "/";
+    const link = change.clean.redacted ? providerOriginal(provider, change.providerMessage, change.webLink) : null;
+    const linkBox = (revision: number) => link && seal(content.key, "original/" + identity + revision, Buffer.from(link));
     if (
       old &&
       old.thread_id === change.thread &&
@@ -152,6 +168,9 @@ export const storeChange = (
         previous.subject === change.clean.subject &&
         previous.redacted === change.clean.redacted
       ) {
+        const previousLink = openOriginal(content.key, provider, identity + old.revision, old.original_box);
+        if (previousLink !== link)
+          yield* db`UPDATE messages SET original_box=${linkBox(old.revision)} WHERE ${where} AND id=${change.id}`;
         const rulesChanged = previous.addressVersion !== change.clean.addressVersion;
         const promotionChanged = previous.providerPromotion !== change.clean.providerPromotion;
         if (
@@ -190,11 +209,11 @@ export const storeChange = (
     const rev = (old?.revision ?? 0) + 1;
     const payload = encrypt(content.key, identity + rev, change.clean);
     const text = change.clean.subject + "\n" + change.clean.body;
-    yield* db`INSERT INTO messages (tenant_id,account_id,id,thread_id,received_at,revision,payload,terms,is_read,projection_revision,projection_redacted)
-            VALUES (${tenant},${account},${change.id},${change.thread},${change.received},${rev},${payload},to_tsvector('english',${text}),${change.isRead},${rev},${change.clean.redacted === true})
+    yield* db`INSERT INTO messages (tenant_id,account_id,id,thread_id,received_at,revision,payload,original_box,terms,is_read,projection_revision,projection_redacted)
+            VALUES (${tenant},${account},${change.id},${change.thread},${change.received},${rev},${payload},${linkBox(rev)},to_tsvector('english',${text}),${change.isRead},${rev},${change.clean.redacted === true})
             ON CONFLICT (tenant_id,account_id,id) DO UPDATE SET thread_id=excluded.thread_id,received_at=excluded.received_at,
             is_read=excluded.is_read,projection_revision=excluded.projection_revision,projection_redacted=excluded.projection_redacted,
-            revision=excluded.revision,payload=excluded.payload,terms=excluded.terms,embedding=NULL,model=NULL`;
+            revision=excluded.revision,payload=excluded.payload,original_box=excluded.original_box,terms=excluded.terms,embedding=NULL,model=NULL`;
     yield* updateFolders;
     yield* db`INSERT INTO members VALUES (${tenant},${account},${collection},${change.id}) ON CONFLICT DO NOTHING`;
   });

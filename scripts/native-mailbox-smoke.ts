@@ -315,6 +315,7 @@ function fixture(url: URL, init?: RequestInit) {
       return json({
         id: "old-hotmail",
         conversationId: "thread",
+        webLink: "https://outlook.live.com/owa/?ItemID=old-hotmail&viewmodel=ReadMessageItem",
         isRead: !readStatesChanged,
         parentFolderId: folder,
         receivedDateTime: "2011-01-01T00:00:00Z",
@@ -712,6 +713,8 @@ gateway_writer = pool_size=2
       assert.equal(res.status, 200);
       const msg = await res.json();
       await assertMcpMatches("get_email", args, msg);
+      assert.deepEqual(msg.citation, { provider: "gmail", url: "https://mail.google.com/mail/#all/old-gmail" });
+      assert.equal("citation" in hit, false);
       assert.deepEqual(msg.provenance, provenance);
       assert.equal(hit.excerpt, msg.body);
       assert.match(msg.body, /sprocket/);
@@ -778,6 +781,12 @@ gateway_writer = pool_size=2
       assert.equal(hit.provenance.projection, "redacted");
       assert.doesNotMatch(hit.excerpt, /951753|buyer@example|John Smith/i);
     }
+    const outlook = await realFetch(base + `/v1/accounts/${raw.accountId}/messages/${raw.messageId}`, { headers });
+    const outlookMessage = await outlook.json();
+    assert.deepEqual(outlookMessage.citation, {
+      provider: "hotmail", url: "https://outlook.live.com/owa/?ItemID=old-hotmail&viewmodel=ReadMessageItem",
+    });
+    await assertMcpMatches("get_email", raw, outlookMessage);
     assert.deepEqual(await search("buyer@example.invalid"), []);
     const readStates = async () =>
       new Map((await listFixtureMail()).map((m) => [m.accountId, m.readState]));

@@ -609,6 +609,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
                     op.tenant,
                     account,
                     row.collection_id,
+                    provider,
                     change,
                     row.folder_version,
                   );

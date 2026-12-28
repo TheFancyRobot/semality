@@ -110,6 +110,7 @@ test("a background pass saves outstanding asks, retries a failed update, and rem
       d.o.tenant,
       account_id,
       collection_id,
+      "gmail",
       {
         kind: "upsert",
         id: randomUUID(),

@@ -154,4 +154,9 @@ SELECT NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='pu
 \if :needs_mailbox_sync_error
 \i /docker-entrypoint-initdb.d/043-mailbox-sync-error.sql
 \endif
+SELECT NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public'
+  AND table_name='messages' AND column_name='original_box') AS needs_indexed_citations \gset
+\if :needs_indexed_citations
+\i /docker-entrypoint-initdb.d/044-indexed-citations.sql
+\endif
 SELECT pg_advisory_unlock(861275413);

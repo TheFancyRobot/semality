@@ -1,4 +1,5 @@
 import { previewTree } from "./preview-format.ts";
+import { providerOriginal } from "../review/original.js";
 import { validHistoryDate } from "../mail-history.ts";
 import { createHash } from "node:crypto";
 import { Clock, Context, Data, Effect, Schema, Semaphore } from "effect";
@@ -1201,6 +1202,5 @@ export const readOriginalPreview = (provider: Provider, token: string, received:
     yield* graphMessage(folder => allowedFolder(folder) && (selection === null || selection.includes(folder)),id,token,cutoff,true);
   if (m.kind !== "upsert") return yield* issue("not_found");
   return { subject:m.subject, sender:m.from ?? "", ...(m.names.length && {participantNames:m.names}), formatted: m.html ? yield* normalize(() => previewTree(m.html!)).pipe(Effect.catch(() => Effect.succeed(null))) : null,
-    text:m.body, original: provider === "gmail" ? "https://mail.google.com/mail/#all/"+encodeURIComponent(id) :
-      ("webLink" in m ? m.webLink : null) };
+    text:m.body, original: providerOriginal(provider, id, "webLink" in m ? m.webLink : undefined) };
 });

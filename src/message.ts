@@ -10,6 +10,7 @@ import {
 } from "./classifier.ts";
 import { authenticate } from "./search.ts";
 import { decrypt, open } from "./privacy.ts";
+import { openOriginal } from "./mail-projection.ts";
 import { Content, failure } from "./services.ts";
 import {
   attentionIdentity,
@@ -27,6 +28,10 @@ export const MessageResult = Schema.Struct({
   receivedAt: Schema.String,
   subject: Schema.String,
   body: Schema.String,
+  citation: Schema.optionalKey(Schema.Struct({
+    provider: Schema.Literals(["gmail", "hotmail"]),
+    url: Schema.String,
+  })),
   provenance: Schema.Struct({
     source: Schema.Literal("message"),
     projection: Schema.Literal("redacted"),
@@ -108,6 +113,8 @@ type StoredMessage = {
   received: string;
   revision: number;
   payload: string;
+  provider: string;
+  original_box: string | null;
   category_labels: string[] | null;
   reviewed_labels: string | null;
   attention_box: string | null;
@@ -132,8 +139,9 @@ const readMessages = (
         if (!canRead) return yield* failure(403, "missing_capability");
         const rows = yield* db<StoredMessage>`
         SELECT ${cache ? queueRevision(db,false) : db`NULL`} AS cache_revision,m.account_id,m.id,m.thread_id,m.received_at::text AS received,m.revision,m.payload,m.category_labels,
-          m.attention_box,m.attention_policy,CASE WHEN m.label_principal=${actor.principal_id} THEN m.reviewed_labels END AS reviewed_labels
-        FROM messages m WHERE m.tenant_id=${actor.tenant_id} AND (m.account_id,m.id) IN
+          a.provider,m.original_box,m.attention_box,m.attention_policy,CASE WHEN m.label_principal=${actor.principal_id} THEN m.reviewed_labels END AS reviewed_labels
+        FROM messages m JOIN accounts a ON (a.tenant_id,a.id)=(m.tenant_id,m.account_id)
+        WHERE m.tenant_id=${actor.tenant_id} AND (m.account_id,m.id) IN
           (SELECT (r->>'accountId')::uuid,(r->>'messageId')::uuid FROM jsonb_array_elements(${JSON.stringify(refs)}::jsonb) r)
           AND EXISTS (SELECT FROM members x JOIN access_grants g USING (tenant_id,account_id,collection_id)
             WHERE (x.tenant_id,x.account_id,x.message_id)=(m.tenant_id,m.account_id,m.id)
@@ -214,6 +222,9 @@ const readMessages = (
                 };
           sources.push({
             message,
+            provider: row.provider,
+            original: row.original_box,
+            identity,
             payload,
             sealed: row.payload,
             cacheKey: row.cache_revision && queueCacheKey(key,token,row.account_id,row.id,row.cache_revision),
@@ -243,7 +254,13 @@ const readMessage = (token: string, input: unknown, review = false) =>
   });
 
 export const getMessage = (token: string, input: unknown) =>
-  readMessage(token, input).pipe(Effect.map(({ message }) => message));
+  Effect.gen(function* () {
+    const { message, provider, original, identity } = yield* readMessage(token, input);
+    if (!original || (provider !== "gmail" && provider !== "hotmail")) return message;
+    const { key } = yield* Content;
+    const url = openOriginal(key, provider, identity, original);
+    return url ? { ...message, citation: { provider, url } } : message;
+  });
 
 const reviewSource = ({
   message,

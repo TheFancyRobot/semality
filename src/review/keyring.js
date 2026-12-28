@@ -191,30 +191,4 @@ export async function openReview(vault, ref, envelope, labelEnvelope) {
   return { ...record, sourceVersion: Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("") };
 }
 
-export function originalURL(provider, value) {
-  if (typeof value !== "string") return null;
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password || url.port)
-      return null;
-    if (
-      provider === "gmail" &&
-      url.hostname === "mail.google.com" &&
-      url.pathname.startsWith("/mail/")
-    )
-      return url.href;
-    if (
-      provider === "hotmail" &&
-      [
-        "outlook.live.com",
-        "outlook.office.com",
-        "outlook.office365.com",
-      ].includes(url.hostname) &&
-      /^\/(?:owa|mail)(?:\/|$)/i.test(url.pathname)
-    )
-      return url.href;
-    return null;
-  } catch {
-    return null;
-  }
-}
+export { originalURL } from "./original.js";
