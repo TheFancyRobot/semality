@@ -434,7 +434,7 @@ test("saving one system provider changes live review, classification, and embedd
   const evidence = [{ receivedAt, subject: mail.subject, text: mail.body, clipped: false,
     source: { id: email.messageId, revision: 1, digest: "fixture" } }];
   const bills = await runtime.runPromise(BillSelector.use(select =>
-    select("find", "Find bills for person@example.org", calendar, evidence, [])));
+    select("find", "Find bills for person@example.org", calendar, evidence, [], Effect.void)));
   assert.deepEqual(bills, []);
   assert.equal(calls.length, 6);
   assert.equal(await runtime.runPromise(content.embed("another workspace", "query", fixture.account)), "[1,0]");

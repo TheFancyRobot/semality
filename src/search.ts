@@ -110,6 +110,9 @@ export type ReportSearchScope = {
   folderKeys: readonly string[] | null;
   historyStart: string | null;
 };
+export type ReportExecution = ReportSearchScope & {
+  beforeInference: Effect.Effect<void, unknown, SqlClient.SqlClient>;
+};
 
 // The worker role has broader database privileges than the API role. Build
 // both candidate sets and their coverage from the explicit report grant.
@@ -127,7 +130,7 @@ export const reportMessageScope = (db: SqlClient.SqlClient, scope: ReportSearchS
       AND f.folder_keys && ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(scope.folderKeys)}::jsonb)::uuid)
   )`}`;
 
-export const searchForReport = (scope: ReportSearchScope, input: Omit<typeof SearchRequest.Type, "cursor" | "accountIds">) =>
+export const searchForReport = (scope: ReportExecution, input: Omit<typeof SearchRequest.Type, "cursor" | "accountIds">) =>
   scopedSearch(
     Effect.succeed({ tenant_id: scope.tenantId, principal_id: scope.ownerId }),
     { ...input, accountIds: [scope.accountId] },
@@ -140,7 +143,7 @@ const scopedSearch = <E>(
     principal_id: string;
   }, E, SqlClient.SqlClient>,
   input: unknown,
-  access?: "owner" | ReportSearchScope,
+  access?: "owner" | ReportExecution,
 ) =>
   Effect.gen(function* () {
     yield* resolveActor;
@@ -169,6 +172,9 @@ const scopedSearch = <E>(
     let vector: string | null = null;
     if (embeddingQuery !== null) {
       const actor = yield* resolveActor;
+      if (report) yield* report.beforeInference;
+      if (content !== (yield* currentContent))
+        return yield* failure(409, "inference_destination_changed");
       vector = yield* content.embed(embeddingQuery, "query", actor.tenant_id).pipe(
         Effect.catchTag("GatewayError", () => Effect.succeed(null)),
       );

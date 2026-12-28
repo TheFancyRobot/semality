@@ -36,6 +36,7 @@ const knownFailures = new Set([
   "report_grant_changed", "report_source_changed", "report_scope_unavailable",
   "review_key_required", "invalid_recipient_key", "review_encryption_failed",
   "report_model_unavailable", "report_model_invalid", "local_embedding_endpoint_required",
+  "local_privacy_analysis_failed", "inference_destination_changed",
   "unavailable_account", "report_deadline_exceeded", "report_lease_lost", "report_attempt_defect",
 ]);
 
@@ -71,7 +72,16 @@ const executeReportRun = (o: Owner, run: ReportRun) =>
       const live = yield* liveReportTask(o, run);
       if (live.task.config_version !== run.config_version || !live.task.enabled)
         return yield* failure(409, "report_grant_changed");
-      const { report, snapshot: sources } = yield* buildBillsReport(searchScope(o, live), live.definition, run.calendar);
+      const beforeInference = Effect.gen(function* () {
+        const current = yield* liveReportTask(o, run);
+        if (!current.task.enabled || current.task.config_version !== run.config_version || current.key.key_id !== live.key.key_id)
+          return yield* failure(409, "report_grant_changed");
+        if (!(yield* db`SELECT id FROM report_runs WHERE ${claimed}`).length)
+          return yield* failure(409, "report_lease_lost");
+      });
+      const { report, snapshot: sources } = yield* buildBillsReport(
+        { ...searchScope(o, live), beforeInference }, live.definition, run.calendar,
+      );
       const snapshot = {
         sources,
         cited: [...new Set(report.bills.flatMap((bill) =>
@@ -111,7 +121,7 @@ const executeReportRun = (o: Owner, run: ReportRun) =>
           : "report_unavailable";
       const retry = run.attempts < reportMaxAttempts && [
         "report_model_unavailable", "report_model_invalid", "report_unavailable", "review_encryption_failed",
-        "report_deadline_exceeded",
+        "report_deadline_exceeded", "local_privacy_analysis_failed", "inference_destination_changed",
       ].includes(code);
       // A dead or superseded lease leaves the row to its next owner. The job
       // deadline may expire before its cleanup, so fence by token as well.

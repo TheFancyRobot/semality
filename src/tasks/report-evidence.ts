@@ -4,7 +4,7 @@ import { SqlClient } from "effect/sql";
 import { failure } from "../errors.ts";
 import { Content } from "../services.ts";
 import { decrypt } from "../privacy.ts";
-import { reportMessageScope, searchForReport, type ReportSearchScope } from "../search.ts";
+import { reportMessageScope, searchForReport, type ReportExecution, type ReportSearchScope } from "../search.ts";
 import type { ReportCalendar } from "./report-definition.ts";
 
 export type SourceVersion = { id: string; revision: number; digest: string };
@@ -76,7 +76,7 @@ export const reportEvidence = (scope: ReportSearchScope, calendar: ReportCalenda
   });
 
 export const reportSearch = (
-  scope: ReportSearchScope,
+  scope: ReportExecution,
   calendar: ReportCalendar,
   query: string,
   mode: "keyword" | "hybrid",

@@ -9,6 +9,8 @@ import { classifyAttention } from "../src/attention.ts";
 import { inferenceBackend, requestEmbedding } from "../src/inference.ts";
 import { BillSelector } from "../src/tasks/bills-report.ts";
 import { summarize } from "../src/tasks/summarize.ts";
+import { detector } from "./fixtures/privacy-detector.ts";
+import { failure } from "../src/errors.ts";
 
 async function listen(t, server) {
   server.listen(0, "127.0.0.1");
@@ -18,12 +20,18 @@ async function listen(t, server) {
 }
 
 test("only authenticated local inference crosses the proxy", async (t) => {
+  let available = true;
+  const privacy = await detector(t, () => available ? [] : new Response(null, { status: 503 }));
   const seen = [];
   const upstream = await listen(t, createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     seen.push({ path: request.url, auth: request.headers.authorization });
     const body = JSON.parse(Buffer.concat(chunks));
+    if (body.model === "bills") {
+      assert.match(JSON.stringify(body.messages), /Find bills for \[EMAIL\]/);
+      assert.doesNotMatch(JSON.stringify(body.messages), /example\.org|674829/);
+    }
     let data;
     if (request.url === "/v1/embeddings") data = { data: [{ embedding: [1, 0] }] };
     else if (request.url === "/api/chat") data = { message: { content: JSON.stringify({
@@ -60,10 +68,18 @@ test("only authenticated local inference crosses the proxy", async (t) => {
   const email = { subject: "Synthetic status", body: "The fixture is ready.", receivedAt: "2026-12-09T12:00:00Z", messageId: "fixture" };
   assert.equal((await Effect.runPromise(classifyAttention(email, "review"))).kind, "information");
   assert.equal((await Effect.runPromise(summarize("message", [email]))).points.length, 1);
-  assert.deepEqual(await Effect.runPromise(Effect.flatMap(BillSelector, (select) =>
-    select("find", "Find bills", { week: { monday: "2026-12-07", sunday: "2026-12-13" } }, [
-      { subject: email.subject, text: email.body, receivedAt: email.receivedAt },
-    ], []))), []);
+  let checks = 0;
+  const report = () => Effect.runPromise(Effect.flatMap(BillSelector, (select) =>
+    select("find", "Find bills for someone@example.org. Verification code 674829",
+      { week: { monday: "2026-12-07", sunday: "2026-12-13" } },
+      Array(5).fill({ subject: email.subject, text: email.body, receivedAt: email.receivedAt }),
+      [], Effect.suspend(() => ++checks === 1 ? Effect.void : failure(409, "report_grant_changed")))));
+  await assert.rejects(report(), { code: "report_grant_changed" });
+  assert.equal(checks, 2);
+  available = false;
+  await assert.rejects(report(), { code: "local_privacy_analysis_failed" });
+  assert.equal(checks, 2);
+  assert.doesNotMatch(privacy.requested.join(" "), /example\.org|674829/);
   const loadEmbedding = (extra = {}) => Effect.runPromise(inferenceBackend("EMBEDDING").pipe(Effect.provideService(
     ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({ ...vars, EMBEDDING_MODEL: "embed", ...extra }),
   )));

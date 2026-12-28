@@ -327,6 +327,7 @@ const messages = {
   report_source_changed: "A source changed since this report was prepared.",
   report_model_unavailable: "The report model is unavailable. Ask your superadmin to check the inference provider and model.",
   report_model_invalid: "The report model returned an unreadable result.",
+  local_privacy_analysis_failed: "The local privacy check failed. Check the analyzer before retrying.",
   report_deadline_exceeded: "The report run timed out.",
   report_worker_interrupted: "The report worker stopped before finishing this attempt.",
   report_attempt_defect: "The report could not finish processing its sources.",

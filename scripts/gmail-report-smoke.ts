@@ -133,7 +133,7 @@ export async function verifyGmailReport(
   const excluded = await run(searchForReport({
     tenantId: o.tenant, ownerId: grant.mailbox.owner, accountId,
     collectionId: grant.mailbox.collection_id, historyStart: grant.mailbox.history_start,
-    folderKeys: grant.folderKeys,
+    folderKeys: grant.folderKeys, beforeInference: Effect.void,
   }, { mode: "keyword", query: "dentist OR gym", receivedRange: preview.calendar.received }));
   assert.deepEqual(excluded.hits, []);
   assert.equal(excluded.coverage[0].missingEmbeddings, 0);
@@ -221,6 +221,20 @@ export async function verifyGmailReport(
   await invalidateSource(false);
   await assert.rejects(open(firstClaim!.id), { code: "report_source_changed" });
   await invalidateSource(true);
+
+  // Pausing after the first selection must stop even the next derived query.
+  const paused = await run(queueReportRun(o, task.id, "2026-12-03T19:30:00Z"));
+  let selections = 0;
+  const pauseAfterFind: typeof exactSelector = (stage, ...parameters) => Effect.gen(function* () {
+    selections++;
+    const rows = yield* exactSelector(stage, ...parameters);
+    yield* saveReportTask(o, task.id, { ...definition, enabled: false }, false);
+    return rows;
+  });
+  await run(execute(pauseAfterFind));
+  assert.equal(selections, 1);
+  assert.equal((await run(reportTasksState(o))).runs.find(r => r.id === paused!.id)?.error_code, "report_grant_changed");
+  await run(saveReportTask(o, task.id, definition, false));
 
   // The same inference call can finish after an authorized folder change, but
   // neither it nor a historical report can disclose mail under the old grant.
