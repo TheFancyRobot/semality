@@ -28,6 +28,16 @@ As review pages arrive, the browser should keep one mounted row per visible acco
 
 ## Applications on the gateway
 
+### Planned self-hosted release checks
+
+Every report step should mask secrets and run the rendered instruction through the same local detector before dispatch to any model, including loopback. Recheck the run lease, task version, mailbox grant and contributing revisions before sending each batch or derived query. Keep provider calls outside database transactions. A failed detector should block the affected request and leave only an operational error code for retry. Measure missed synthetic secrets and retained task facts with the configured local detector.
+
+An owner should be able to name an application, choose indexed mailbox collections, set an expiry and grant search alone or search plus message reads. Each application gets a distinct principal. Show a new bearer once and retain only its verifier. Rotate it on scope replacement, revoke it independently, and preserve its disclosure history. The gateway should reject expired credentials and disabled owners. A change to a mailbox's sharing scope must withdraw that collection until the owner explicitly approves it again. The personal dashboard should use the authenticated workspace for changes, with no management operations on the bearer API.
+
+For an indexed mailbox, keep a validated provider link encrypted separately from the searchable projection. Bind it to the message revision and disclose it only on an audited, authorized redacted message read through REST or MCP. Reconcile older messages on their next provider update without changing the content revision or invalidating reports. A missing or invalid link leaves the message readable without a link. Search, listings and reads stay local. Exercise two independent clients, including rotation, expiry, scope changes, revocation during inference and mixed-access conversations.
+
+### Application responsibilities
+
 The gateway owns provider consent, synchronization, privacy processing, search, generic categories, scoped reads and disclosure audits. A consuming application owns triage, summarization, action extraction, drafting and the review interface. The first-party Action Items queue now consumes the listing and redacted source-read operations. Its first implementation uses extractive rules and editable draft templates in the browser. On-demand questions, model-assisted summaries and the inbox integration remain planned.
 
 1. **Resolve the scope.** A small local application opens beside the user's existing inbox. It uses its own revocable credential and the existing REST/MCP search and message-read services. Full text requires a read grant. A later inbox panel uses the same contract and a credential restricted to its configured gateway origin. Provider tokens stay with the connector. The panel can operate without reading the inbox page or acquiring compose permissions.
