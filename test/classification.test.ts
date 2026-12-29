@@ -173,9 +173,16 @@ test("model invoices need evidence of original billing", () => {
     assert.deepEqual([...ruleLabels(text)], ["bill"], notice);
     assert.deepEqual(validateFindings(findings, text, definitions), [], notice);
   }
-  const original = "Your invoice\n" + quote + ". If you need a copy of your invoice, call us.";
-  assert.deepEqual([...ruleLabels(original)], ["bill", "invoice"]);
-  assert.deepEqual(validateFindings(findings, original, definitions), ["bill", "invoice"]);
+  for (const offer of [
+    "If you need a copy of your invoice, call us.", "Duplicate invoice available on request.",
+    "Invoice copy is available upon request.", "A copy of your invoice can be requested.",
+    "A duplicate invoice will be provided on request.",
+  ]) {
+    const original = "Your invoice\n" + quote + ".\n" + offer;
+    assert.deepEqual([...ruleLabels(original)], ["bill", "invoice"], offer);
+    assert.deepEqual(validateFindings(findings, original, definitions), ["bill", "invoice"], offer);
+    assert.deepEqual([...ruleLabels(original + "\nDuplicate invoice")], ["bill"], offer);
+  }
 });
 
 test("historical worker, retries, corrections, revision fencing and authorized semantic filtering", async (t) => {

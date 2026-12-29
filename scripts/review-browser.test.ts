@@ -880,6 +880,29 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   );
   await page.locator("#rows").getByRole("button", { name: /Choose the cover/ }).click();
   await selected();
+  // Hold a real conversation response across a source replacement and a new label edit.
+  const oldRead = Promise.withResolvers<void>(), deliver = Promise.withResolvers<void>();
+  const withoutCacheKey = async (route: import("playwright").Route) => {
+    if (!route.request().postDataJSON().thread) return route.fallback();
+    const response = await route.fetch(), list = await response.json();
+    for (const ref of list.messages) if (ref.messageId === fixture.receipt) delete ref.cacheKey;
+    await route.fulfill({ response, json: list });
+  };
+  let captured = false;
+  await page.route(listPattern, withoutCacheKey);
+  await page.route(sourcePattern, async route => {
+    if (captured || route.request().headers()["x-semality-queue-cache"] === "1") return route.continue();
+    captured = true;
+    const response = await route.fetch();
+    oldRead.resolve();
+    await deliver.promise;
+    await route.fulfill({ response });
+  });
+  t.after(() => deliver.resolve());
+  await page.locator("#refresh").click();
+  await ready();
+  await oldRead.promise;
+  await page.unroute(listPattern, withoutCacheKey);
   const localLabels = page.getByRole("button", { name: "Edit labels", exact: true });
   await localLabels.click();
   await page.getByRole("combobox", { name: "Topic" }).selectOption("development");
@@ -891,7 +914,7 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
     [fixture.tenant, fixture.account, fixture.receipt, 1].join("/"),
     {
       redacted: true,
-      subject: primary.subject,
+      subject: "Choose the revised cover",
       body: "Could you approve the new cover by Monday?",
     },
   );
@@ -911,6 +934,21 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
     .waitFor();
   assert.notEqual(await page.getByLabel("Reply draft").inputValue(), edit);
   assert.equal(await page.getByText(/Edited in this tab/).count(), 0);
+  await localLabels.click();
+  const topic = page.getByRole("combobox", { name: "Topic" });
+  const attention = page.getByRole("combobox", { name: "Attention" });
+  await topic.selectOption("invoice");
+  await attention.selectOption("action");
+  await page.getByRole("button", { name: "Apply labels" }).click();
+  await page.getByText("Edited in this tab · Invoice").waitFor();
+  deliver.resolve();
+  await timeline.getByText(/2 available messages/).waitFor();
+  await page.unroute(sourcePattern);
+  await localLabels.click();
+  assert.equal(await topic.inputValue(), "invoice");
+  assert.equal(await attention.inputValue(), "action");
+  await page.keyboard.press("Escape");
+  await timeline.getByRole("button", { name: /Choose the revised cover/ }).waitFor();
 
   const allowReads = (enabled: boolean) => db.transaction(async (tx) => {
     await tx.exec("SET LOCAL ROLE gateway_writer");

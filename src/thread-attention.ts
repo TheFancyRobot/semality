@@ -46,7 +46,7 @@ function callbackKind(candidate: typeof selection.Type, citedText: string) {
 }
 
 const contact = /\b(?:call|phone|contact|reach out)\b/i;
-export const threadPolicy = createHash("sha256").update(JSON.stringify([prompt,callbackExamples,contact.source,output,schema,attentionModel,attentionReviewer,autoPayGuidance,paymentScheduleInstructions("scheduled payment"),"thread-v8"])).digest("hex");
+export const threadPolicy = createHash("sha256").update(JSON.stringify([prompt,callbackExamples,contact.source,output,schema,attentionModel,attentionReviewer,autoPayGuidance,paymentScheduleInstructions("scheduled payment"),"thread-v9"])).digest("hex");
 
 export function assessConversation(messages: readonly SummaryInput[]) {
   return Effect.gen(function* () {
@@ -91,7 +91,7 @@ export function assessConversation(messages: readonly SummaryInput[]) {
         const evidence = message && parts.find(p => p.messageId === message.messageId && clean(p.text).includes(quote));
         if (!message || !evidence || quote.length < 4 || !r.headline.trim())
           return yield* failure(503,"thread_assessment_invalid");
-        const sentence = requestClauses(clean(evidence.text)).find(line => line.includes(quote));
+        const sentence = requestClauses(evidence.text).map(clean).find(line => line.includes(quote));
         if (groupOnly(sentence ?? quote)) {
           asks.push({kind:"uncertain",headline:"No assignee specified",condition:"",messageId:message.messageId,passage:sentence ?? quote,field:evidence.field});
           continue;

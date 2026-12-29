@@ -37,6 +37,15 @@ test("a shortened thread quote cannot hide that the task still needs a volunteer
   assert.doesNotMatch(review.requests[0].headline, /approve|Friday/i);
 });
 
+test("a new line can change the assignee without punctuation", async t => {
+  const personal = "Please send the file", group = "One of you must approve the form";
+  t.mock.method(globalThis, "fetch", async () => Response.json({ choices: [{ message: { content: JSON.stringify({
+    requests: [personal, "approve the form"].map(quote => ({ ...request, kind: "action", quote })),
+  }) } }] }));
+  const review = await Effect.runPromise(assessConversation([{ ...messages[0], body: personal + "\n" + group }]));
+  assert.deepEqual(review.requests.map(r => [r.kind, r.passage]), [["action", personal], ["uncertain", group]]);
+});
+
 test("a personal check can mention volunteers and a separate volunteer clause stays unassigned", async t => {
   const check = "You must check whether one of you received the form.";
   const body = check + " One of you must sign, and please send me the file.";

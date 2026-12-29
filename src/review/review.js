@@ -2115,17 +2115,28 @@ export function mountReview(root) {
           thread: {accountId:item.ref.accountId, threadId:item.ref.threadId}, limit:8, queueCache:true, ...(cursor && {cursor}),
         });
         if (!current()) return;
-        for (const ref of page.messages) {
+        for (let ref of page.messages) {
           const id = keyOf(ref);
           if (members.has(id)) continue;
-          const known = ui.items.get(id);
+          const known = currentItem(id);
           let subject = ref.cacheKey && known?.ref.cacheKey === ref.cacheKey ? known.subject : null;
           if (!subject) {
             try {
               const source = await sourceFor(ref, token, controller.signal);
               if (!current()) return;
-              trackSource(ref, source);
-              subject = source.subject || "(No subject)";
+              const accepted = currentItem(id);
+              if (accepted !== known) {
+                // Source versions are opaque. Keep the copy accepted during this lookup.
+                if (!accepted || accepted.version !== ui.notes.get(id)?.version) {
+                  partial = true;
+                  continue;
+                }
+                ref = accepted.ref;
+                subject = accepted.subject;
+              } else {
+                trackSource(ref, source);
+                subject = source.subject || "(No subject)";
+              }
             }
             catch (error) {
               if (![403,404].includes(error.status)) throw error;
