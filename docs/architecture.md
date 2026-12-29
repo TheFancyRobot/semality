@@ -116,6 +116,8 @@ Derive evaluation labels from the gateway taxonomy. Keep the existing required a
 
 Use the normal summary selector and redacted synthetic sources to check citation integrity, unsupported deadlines and missing requests. Measure the owner's first partial view and returning queue in a clean browser profile. Exercise concurrent synthetic imports and gateway reads in disposable PostgreSQL with an interrupted page and restart. Collect local durations, queue age, resource use and per-tenant progress without sending telemetry.
 
+In the candidate, make the structured answer format explicit to both local readers. Keep the current agreement rule and surface an incomplete second verdict separately from a genuine disagreement. Never repair incomplete model JSON into an actionable request. Require support in the cited text before adding an elective condition to a required remedy. Carry forward completed short indexed reviews from the preceding policy and retry uncertain results during that upgrade. For summaries, make source order and passage identifiers explicit and require exact authored passages when scoring requests and deadlines. Retain the one-call selector, existing model configuration and citation checks.
+
 ## Operations and deployment
 
 All changes to the default branch go through pull requests, including changes made by repository administrators. GitHub protects the branch from deletion and force pushes. CI runs on GitHub-hosted runners with read-only repository access, uses actions pinned to immutable commits, and requires maintainer approval to run code from outside collaborators' forks. GitHub also scans pushes for supported secrets and limits concurrent pull requests from each outside contributor.
