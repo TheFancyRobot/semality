@@ -1,7 +1,8 @@
 import { Config, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { decrypt } from "./privacy.ts";
-import { currentContent, failure } from "./services.ts";
+import { currentContent, failure, withInferenceCheck } from "./services.ts";
+import { disabledWorkspaces } from "./workspace/owner.ts";
 
 type ClaimedJob = {
   id: string;
@@ -26,23 +27,34 @@ export const processEmbedding = (target?: {
     const scope = target
       ? db`AND j.tenant_id=${target.tenant} AND j.account_id=${target.account} AND j.message_id=${target.message}`
       : db``;
-    // Commit the claim before inference. A stopped worker leaves a reclaimable lease.
+    // Commit the claim before inference. A lost final lease requires an operator retry.
     const [job] = yield* db<ClaimedJob>`WITH due AS (
-    SELECT j.id FROM embedding_jobs j JOIN messages m
+    SELECT j.id,j.tenant_id FROM embedding_jobs j JOIN messages m
       ON (m.tenant_id,m.account_id,m.id,m.revision)=(j.tenant_id,j.account_id,j.message_id,j.revision)
     WHERE j.attempts < 5 AND j.available_at <= now() AND (j.lease_until IS NULL OR j.lease_until <= now())
       AND m.projection_redacted AND m.projection_revision=m.revision
+      AND m.tenant_id NOT IN (${disabledWorkspaces(db)})
     ${scope} ORDER BY j.available_at, j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED
   ), claimed AS (
     UPDATE embedding_jobs j SET attempts = attempts + 1,
       lease_id = gen_random_uuid(), lease_until = now() + interval '5 minutes'
-    FROM due WHERE j.id = due.id RETURNING j.*
+    FROM due WHERE j.id = due.id AND public.lock_index_owner(due.tenant_id) RETURNING j.*
   )
   SELECT c.id, c.tenant_id, c.account_id, c.message_id, c.revision, c.lease_id, m.payload, m.model
   FROM claimed c JOIN messages m
   ON (m.tenant_id,m.account_id,m.id,m.revision) = (c.tenant_id,c.account_id,c.message_id,c.revision)`;
     if (!job) return "idle" as const;
 
+    const check = Effect.gen(function* () {
+      if (content !== (yield* currentContent)) return yield* failure(409, "inference_destination_changed");
+      const active = yield* db`SELECT 1 FROM embedding_jobs j JOIN messages m
+        ON (m.tenant_id,m.account_id,m.id,m.revision)=(j.tenant_id,j.account_id,j.message_id,j.revision)
+        WHERE j.id=${job.id} AND j.lease_id=${job.lease_id} AND j.lease_until>clock_timestamp() AND j.revision=${job.revision}
+        AND m.projection_redacted AND m.projection_revision=m.revision AND m.embedding IS NULL
+        AND m.model IS NOT DISTINCT FROM ${job.model} AND m.tenant_id NOT IN (${disabledWorkspaces(db)})
+        AND public.lock_index_owner(m.tenant_id) FOR SHARE OF m,j SKIP LOCKED`;
+      if (!active.length) return yield* failure(409, "embedding_source_changed");
+    });
     const identity = [
       job.tenant_id,
       job.account_id,
@@ -58,17 +70,23 @@ export const processEmbedding = (target?: {
         },
         catch: () => "invalid_payload" as const,
       }).pipe(
-        Effect.flatMap((mail) =>
-          content
-            .embed(mail.subject + "\n" + mail.body, "document", job.tenant_id)
-            .pipe(Effect.mapError(() => "inference_unavailable" as const)),
-        ),
+        Effect.flatMap(mail => withInferenceCheck(check,
+          send => content.embed(mail.subject + "\n" + mail.body, "document", job.tenant_id, send),
+        ).pipe(Effect.mapError(e => {
+          if (e.code === "embedding_source_changed" || e.code === "inference_destination_changed")
+            return "embedding_source_changed";
+          if (e.code === "inference_check_unavailable" || e.code === "inference_settings_unavailable")
+            return "embedding_check_unavailable";
+          return "inference_unavailable";
+        }))),
       ),
     );
     if (embedding._tag === "Failure") {
       const reason = embedding.failure;
       const updated = yield* db<{ attempts: number }>`UPDATE embedding_jobs SET
-      attempts = CASE WHEN ${reason} = 'invalid_payload' THEN 5 ELSE attempts END,
+      attempts = CASE WHEN ${reason} = 'invalid_payload' THEN 5
+        WHEN ${reason} = 'embedding_source_changed' THEN greatest(0,attempts-1)
+        ELSE attempts END,
       last_error = ${reason}, lease_id = NULL, lease_until = NULL,
       available_at = now() + (interval '1 second' * power(2, attempts))
       WHERE id = ${job.id} AND lease_id = ${job.lease_id} AND lease_until > now()
@@ -86,6 +104,7 @@ export const processEmbedding = (target?: {
           yield* db`SELECT id FROM messages WHERE tenant_id=${job.tenant_id}
       AND account_id=${job.account_id} AND id=${job.message_id} AND revision=${job.revision}
       AND projection_redacted AND projection_revision=revision
+      AND tenant_id NOT IN (${disabledWorkspaces(db)})
       AND model IS NOT DISTINCT FROM ${job.model} AND embedding IS NULL FOR UPDATE`;
         if (!message.length) return "superseded" as const;
         const lease = yield* db`SELECT id FROM embedding_jobs WHERE id=${job.id}

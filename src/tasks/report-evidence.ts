@@ -4,7 +4,7 @@ import { SqlClient } from "effect/sql";
 import { failure } from "../errors.ts";
 import { Content } from "../services.ts";
 import { decrypt } from "../privacy.ts";
-import { reportMessageScope, searchForReport, type ReportSearchScope } from "../search.ts";
+import { reportMessageScope, searchForReport, type ReportExecution, type ReportSearchScope } from "../search.ts";
 import type { ReportCalendar } from "./report-definition.ts";
 
 export type SourceVersion = { id: string; revision: number; digest: string };
@@ -19,6 +19,7 @@ type SourceRow = {
   id: string;
   revision: number;
   received: string;
+  deadline: string | null;
   payload: string;
 };
 const version = (row: SourceRow): SourceVersion => ({
@@ -31,7 +32,7 @@ function scopedRows(scope: ReportSearchScope, calendar: ReportCalendar, ids: rea
   return Effect.gen(function* () {
     if (!ids.length) return [];
     const db = yield* SqlClient.SqlClient;
-    return yield* db<SourceRow>`SELECT m.id,m.revision,m.received_at::text AS received,m.payload FROM messages m
+    return yield* db<SourceRow>`SELECT m.id,m.revision,m.received_at::text AS received,m.payload,m.retention_until::text AS deadline FROM messages m
       WHERE ${reportMessageScope(db, scope)} AND m.id IN ${db.in(ids)}
         AND m.received_at >= ${calendar.received.start}::timestamptz
         AND m.received_at < ${calendar.received.end}::timestamptz
@@ -53,6 +54,8 @@ export const checkReportSources = (
       const current = version(row);
       return previous?.revision !== current.revision || previous.digest !== current.digest;
     })) return yield* failure(409, "report_source_changed");
+    const deadlines = rows.flatMap(row => row.deadline ? [Date.parse(row.deadline)] : []);
+    return deadlines.length ? new Date(Math.min(...deadlines)).toISOString() : null;
   });
 
 export const reportEvidence = (scope: ReportSearchScope, calendar: ReportCalendar, ids: readonly string[]) =>
@@ -76,7 +79,7 @@ export const reportEvidence = (scope: ReportSearchScope, calendar: ReportCalenda
   });
 
 export const reportSearch = (
-  scope: ReportSearchScope,
+  scope: ReportExecution,
   calendar: ReportCalendar,
   query: string,
   mode: "keyword" | "hybrid",

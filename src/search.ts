@@ -1,10 +1,10 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { currentContent, failure } from "./services.ts";
+import { currentContent, failure, withInferenceCheck } from "./services.ts";
 import { Labels } from "./taxonomy.ts";
 import { decrypt } from "./privacy.ts";
-import { sanitizeMailbox } from "./mail-privacy.ts";
+import { onlyRedactionMarkers, sanitizeMailbox } from "./mail-privacy.ts";
 import { isOpaqueToken, sha256Digest } from "./identity/auth.ts";
 
 const id = Schema.String.check(Schema.isUUID());
@@ -70,7 +70,7 @@ export const SearchResult = Schema.Struct({
 export function authenticate(token: string, allowReview = false) {
   return Effect.gen(function* () {
     if (
-      !/^[a-f0-9]{64}$/.test(token) &&
+      !/^(?:app_)?[a-f0-9]{64}$/.test(token) &&
       !(allowReview && /^review_[a-f0-9]{64}$/.test(token))
     )
       return yield* failure(401, "unauthorized");
@@ -81,9 +81,28 @@ export function authenticate(token: string, allowReview = false) {
       principal_id: string;
     }>`SELECT * FROM authenticate(${hash}) WHERE current_user = 'gateway_api'`;
     if (!principal) return yield* failure(401, "unauthorized");
-    return principal;
+    return { ...principal, ...(token.startsWith("app_") && { credentialDigest: hash }) };
   });
 }
+
+// Reserve one data call before inference and revalidate the grant before releasing its result.
+export const applicationRequest = <A, E, R>(token: string, operation: Effect.Effect<A, E, R>) => {
+  if (!token.startsWith("app_")) return operation;
+  return Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    const hash = createHash("sha256").update(token).digest("hex");
+    const charge = (expected: number | null, bytes: number) => Effect.gen(function* () {
+      const [row] = yield* db<{ version: number }>`SELECT charge_application(${hash},${expected},${bytes}) AS version`;
+      if (row.version < 0) return yield* failure(401, "unauthorized");
+      if (!row.version) return yield* failure(429, "application_limit_exceeded");
+      return row.version;
+    });
+    const version = yield* charge(null, 0);
+    const result = yield* operation;
+    yield* charge(version, Buffer.byteLength(JSON.stringify(result)));
+    return result;
+  });
+};
 
 export const search = (token: string, input: unknown) =>
   scopedSearch(authenticate(token), input);
@@ -110,6 +129,9 @@ export type ReportSearchScope = {
   folderKeys: readonly string[] | null;
   historyStart: string | null;
 };
+export type ReportExecution = ReportSearchScope & {
+  beforeInference: Effect.Effect<void, unknown, SqlClient.SqlClient>;
+};
 
 // The worker role has broader database privileges than the API role. Build
 // both candidate sets and their coverage from the explicit report grant.
@@ -127,7 +149,7 @@ export const reportMessageScope = (db: SqlClient.SqlClient, scope: ReportSearchS
       AND f.folder_keys && ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(scope.folderKeys)}::jsonb)::uuid)
   )`}`;
 
-export const searchForReport = (scope: ReportSearchScope, input: Omit<typeof SearchRequest.Type, "cursor" | "accountIds">) =>
+export const searchForReport = (scope: ReportExecution, input: Omit<typeof SearchRequest.Type, "cursor" | "accountIds">) =>
   scopedSearch(
     Effect.succeed({ tenant_id: scope.tenantId, principal_id: scope.ownerId }),
     { ...input, accountIds: [scope.accountId] },
@@ -140,10 +162,10 @@ const scopedSearch = <E>(
     principal_id: string;
   }, E, SqlClient.SqlClient>,
   input: unknown,
-  access?: "owner" | ReportSearchScope,
+  access?: "owner" | ReportExecution,
 ) =>
   Effect.gen(function* () {
-    yield* resolveActor;
+    const actor = yield* resolveActor;
     const req = yield* Schema.decodeUnknownEffect(SearchRequest)(input, {
       onExcessProperty: "error",
     }).pipe(Effect.mapError(() => failure(400, "invalid_request")));
@@ -166,14 +188,25 @@ const scopedSearch = <E>(
           Effect.map(({ body }) => body.trim() || null),
           Effect.catchTag("GatewayError", () => Effect.succeed(null)),
         );
+    const db = yield* SqlClient.SqlClient;
     let vector: string | null = null;
-    if (embeddingQuery !== null) {
-      const actor = yield* resolveActor;
-      vector = yield* content.embed(embeddingQuery, "query", actor.tenant_id).pipe(
-        Effect.catchTag("GatewayError", () => Effect.succeed(null)),
+    const masked = embeddingQuery !== null && onlyRedactionMarkers(embeddingQuery);
+    if (embeddingQuery !== null && !masked) {
+      const check = Effect.gen(function* () {
+        const current = yield* resolveActor;
+        if (current.tenant_id !== actor.tenant_id || current.principal_id !== actor.principal_id)
+          return yield* failure(401, "unauthorized");
+        if (report) yield* report.beforeInference;
+        if (content !== (yield* currentContent))
+          return yield* failure(409, "inference_destination_changed");
+      });
+      vector = yield* withInferenceCheck(check,
+        send => content.embed(embeddingQuery, "query", actor.tenant_id, send),
+      ).pipe(
+        Effect.catchIf(error => ["semantic_index_unavailable", "embedding_input_too_long", "embedding_model_unconfigured"].includes(error.code),
+          () => Effect.succeed(null)),
       );
     }
-    const db = yield* SqlClient.SqlClient;
     return yield* db.withTransaction(
       Effect.gen(function* () {
         yield* db`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`;
@@ -200,7 +233,7 @@ const scopedSearch = <E>(
           partial: boolean;
           category_state: string | null;
           missing: number;
-        }>`SELECT a.id,a.provider,to_char(a.history_since,'YYYY-MM-DD') AS since,a.synced_at::text AS synced,a.index_epoch::text AS epoch,
+        }>`SELECT a.id,a.provider,to_char(retained_history_start(a.history_since,a.retention_days),'YYYY-MM-DD') AS since,a.synced_at::text AS synced,a.index_epoch::text AS epoch,
        EXISTS (SELECT FROM mailbox_gaps g WHERE g.tenant_id=a.tenant_id AND g.account_id=a.id) AS gaps,
        v.vectors,v.total=v.vectors AS ready,v.partial,v.category_state,(v.total-v.vectors)::int AS missing
        FROM accounts a CROSS JOIN LATERAL (
@@ -220,6 +253,8 @@ const scopedSearch = <E>(
          )` : db``} ORDER BY a.id`;
         if (req.accountIds && accounts.length !== new Set(req.accountIds).size)
           return yield* failure(404, "unavailable_account");
+        if (accounts.length && req.mode === "semantic" && masked)
+          return yield* failure(422, "semantic_query_redacted");
         if (
           accounts.length &&
           req.mode === "semantic" &&
@@ -248,7 +283,7 @@ const scopedSearch = <E>(
                 ).toISOString()
               : null;
           const reasons =
-            mode === req.mode ? [] : ["semantic_index_unavailable"];
+            mode === req.mode ? [] : [masked ? "semantic_query_redacted" : "semantic_index_unavailable"];
           if (mode && mode !== "keyword" && !a.ready)
             reasons.push("semantic_index_partial");
           if (a.partial) reasons.push("category_index_partial");

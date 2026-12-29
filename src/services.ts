@@ -1,5 +1,5 @@
 import { Config, Context, Effect, Layer, Redacted, Schema } from "effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import { SqlClient } from "effect/sql/SqlClient";
 import { PgClient } from "@effect/sql-pg";
 
 import { watchConnection } from "./inference/system-provider.ts";
@@ -12,6 +12,45 @@ import {
   type EmbeddingPurpose,
 } from "./inference.ts";
 export { failure, GatewayError } from "./errors.ts";
+
+/** Check at the HTTP handoff, after any asynchronous provider authentication. */
+export function withInferenceCheck<A, R>(
+  check: Effect.Effect<unknown, unknown, R>,
+  request: (send: typeof fetch) => Effect.Effect<A, GatewayError>,
+) {
+  return Effect.gen(function* () {
+    const db = yield* SqlClient;
+    const run = Effect.runPromiseWith(yield* Effect.context<R>());
+    let refused: GatewayError | undefined;
+    const send: typeof fetch = async (input, init) => {
+      if (refused) throw refused;
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      const start = Effect.gen(function* () {
+        const [settings] = yield* db<{ ready: boolean }>`SELECT public.lock_inference_settings() AS ready`;
+        if (!settings?.ready) return yield* failure(409, "inference_destination_changed");
+        yield* check;
+        signal?.throwIfAborted();
+        const response = fetch(input, init);
+        // Release locks before waiting. Rejection can precede the commit.
+        void response.catch(() => {});
+        return { response };
+      });
+      let started;
+      try {
+        started = await run(db.withTransaction(start), { signal });
+      } catch (error) {
+        refused = error instanceof GatewayError ? error : failure(503, "inference_check_unavailable");
+        throw refused;
+      }
+      return started.response;
+    };
+    const result = yield* Effect.result(request(send));
+    // A provider SDK can wrap the error and automatic classification can return a fallback.
+    if (refused) return yield* refused;
+    if (result._tag === "Failure") return yield* Effect.fail(result.failure);
+    return result.success;
+  });
+}
 
 export const embeddingConfig = Effect.gen(function* () {
   const backend = yield* inferenceBackend("EMBEDDING");
@@ -33,6 +72,7 @@ type ContentService = {
     cleanText: string,
     purpose?: EmbeddingPurpose,
     tenant?: string,
+    send?: typeof fetch,
   ) => Effect.Effect<string, GatewayError>;
 };
 export class Content extends Context.Service<Content, ContentService & { current?: Effect.Effect<ContentService, GatewayError> }>()("semality/Content") {
@@ -54,12 +94,13 @@ export class Content extends Context.Service<Content, ContentService & { current
           input: string,
           purpose: EmbeddingPurpose = "document",
           tenant?: string,
+          send?: typeof fetch,
         ) => {
           const requestVector = (part: string) =>
             Effect.tryPromise({
               try: async (signal) => {
                 const vector = Schema.decodeUnknownSync(vectorSchema)(
-                  await requestEmbedding(backend, part, purpose, tenant, signal),
+                  await requestEmbedding(backend, part, purpose, tenant, signal, send),
                 );
                 if (vector.length !== dimensions || !vector.some((x) => x !== 0))
                   throw Error("invalid vector");
@@ -128,7 +169,7 @@ export const embedInParts = (
     return sum.map((v) => v / magnitude);
   });
 
-const database = PgClient.layerConfig(Config.all({
+export const database = PgClient.layerConfig(Config.all({
   url: Config.Redacted("DATABASE_URL"),
   transactionPooling: Config.Boolean("DATABASE_TRANSACTION_POOLING").pipe(Config.withDefault(false)),
 }).pipe(Config.map(({ url, transactionPooling }) => ({

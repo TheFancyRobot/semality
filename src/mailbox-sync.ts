@@ -1,10 +1,10 @@
 import { loadRegexRules } from "./regex-rules.ts";
-import { Attention, attentionPolicy } from "./attention.ts";
+import { Attention, AttentionSourceCheck, attentionPolicy } from "./attention.ts";
 import { modelReviewVersion } from "./review/triage.js";
 import { createHash, randomUUID } from "node:crypto";
 import { Cause, Config, Context, Effect, Exit, Layer, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { type Content, failure, GatewayError } from "./services.ts";
+import { Content, failure, GatewayError } from "./services.ts";
 import { encrypt, decrypt } from "./privacy.ts";
 import {
   authorize,
@@ -13,7 +13,8 @@ import {
   type Provider,
 } from "./providers/oauth.ts";
 import { GmailImportPace, gmailImportPacer, MailboxError, readPage, listFolders, readOriginalPreview } from "./providers/mailbox.ts";
-import { prepareChange, storeChange, folderKeys, localId } from "./mail-projection.ts";
+import { prepareChange, storeChange, folderKeys, localId, sealOriginal } from "./mail-projection.ts";
+import { originalURL } from "./review/original.js";
 import { reviewPrincipal } from "./review-grant.ts";
 import {
   activeRecipient,
@@ -23,7 +24,8 @@ import {
 import type { ReviewPublicKey } from "./review-keys.ts";
 import { historyStartForDays, validHistoryDate } from "./mail-history.ts";
 import { mailboxRedactionEnabled, sanitizeMailbox } from "./mail-privacy.ts";
-import { resolveOwner } from "./workspace/owner.ts";
+import { disabledWorkspaces, resolveOwner, workAwaitingReview } from "./workspace/owner.ts";
+import { refreshKey } from "./refresh-key.ts";
 export class MailSource extends Context.Service<
   MailSource,
   {
@@ -138,53 +140,53 @@ export const unpackSelection = (
 
 export const connectMailbox = (
   provider: Provider,
-  choose?: FolderChooser,
+  choose?: FolderChooser | "inbox",
   directSelection?: FolderSelection,
   since?: string | null,
   storage: "private" | "indexed" = "private",
   prompt?: (url: string) => void,
-  // The kind is persisted so later refreshes keep using the same registration.
-  kind: ClientKind = "native",
-  suppliedRefresh?: string,
+  web?: {
+    accessToken: string;
+    refreshToken: string;
+    confirm: Effect.Effect<void, GatewayError, SqlClient.SqlClient>;
+  },
 ) =>
   Effect.gen(function* () {
     yield* mailboxRedactionEnabled;
     const db = yield* SqlClient.SqlClient;
     const op = yield* owner;
     const source = yield* MailSource;
+    if (provider === "microsoft365" && (!web || !op.principalId || storage !== "private"))
+      return yield* failure(400, "private_web_mailbox_required");
     const [existing] =
       yield* db`SELECT account_id FROM mailbox_connections WHERE tenant_id=${op.tenant} AND provider=${provider}`;
     if (existing) return yield* failure(409, "already_connected");
     const start = since === undefined ? historyStartForDays(30) : since;
     if (start !== null && !validHistoryDate(start))
       return yield* failure(400, "invalid_history_start");
-    // Account mode supplies the refresh token already exchanged by the dashboard
-    // web client; the CLI and legacy installs run the native loopback flow.
-    let refreshToken =
-      suppliedRefresh ?? (yield* source.authorize(provider, prompt));
+    const kind = web ? "web" : "native";
+    let refreshToken = web?.refreshToken ?? (yield* source.authorize(provider, prompt));
     let selection: FolderSelection = null;
-    const pick: FolderChooser | undefined =
-      directSelection === undefined
-        ? choose
-        : () => Effect.succeed(directSelection);
     if (directSelection === null || directSelection?.length === 0) {
       selection = directSelection;
-    } else if (pick) {
-      const tokens = yield* source.refresh(provider, refreshToken);
+    } else if (choose || directSelection) {
+      const tokens = web ?? (yield* source.refresh(provider, refreshToken, kind));
       refreshToken = tokens.refreshToken ?? refreshToken;
-      const folders = yield* source.listFolders(provider, tokens.accessToken);
-      selection = yield* checkCatalog(yield* pick(folders, null), folders);
+      const folders = yield* source.listFolders(provider, tokens.accessToken, choose === "inbox" && !directSelection);
+      if (choose === "inbox" && !directSelection && folders.length !== 1)
+        return yield* failure(400, "inbox_unavailable");
+      const ids = directSelection ?? (typeof choose === "function" ? yield* choose(folders, null) : [folders[0].id]);
+      selection = yield* checkCatalog(ids, folders);
     }
     const account = randomUUID(),
       collection = randomUUID();
-    const box = encrypt(op.key, [op.tenant, account, "refresh"].join("/"), {
-      subject: "",
-      body: refreshToken,
-    });
-    if (kind !== "native" && kind !== "web")
-      return yield* failure(400, "invalid_option");
     yield* db.withTransaction(
       Effect.gen(function* () {
+        if (web) yield* web.confirm;
+        const key = yield* refreshKey(op.key, true);
+        const box = encrypt(key, [op.tenant, account, "refresh"].join("/"), {
+          subject: "", body: refreshToken,
+        });
         const principalId = yield* ensureOwner;
         const recipient =
           storage === "private"
@@ -220,6 +222,7 @@ const connectedAccess = (provider: Provider, account: string, lease?: string, re
       source = yield* MailSource;
     const result = yield* db.withTransaction(
       Effect.gen(function* () {
+        const key = yield* refreshKey(op.key);
         const scoped = db`tenant_id=${op.tenant} AND account_id=${account} AND provider=${provider}`;
         const fence = lease
           ? db`AND lease_id=${lease} AND lease_until>now()`
@@ -227,14 +230,18 @@ const connectedAccess = (provider: Provider, account: string, lease?: string, re
         const [row] = yield* db<{
           refresh_box: string;
           oauth_client_kind: ClientKind;
-        }>`SELECT refresh_box,oauth_client_kind FROM mailbox_connections WHERE ${scoped} ${fence} FOR UPDATE`;
+        }>`SELECT refresh_box,oauth_client_kind FROM mailbox_connections WHERE ${scoped} ${fence}
+          AND tenant_id NOT IN (${disabledWorkspaces(db)}) FOR UPDATE`;
         if (!row)
           return yield* failure(
             409,
             lease ? "sync_lease_expired" : "connection_changed",
           );
         const aad = [op.tenant, account, "refresh"].join("/");
-        const token = decrypt(op.key, aad, row.refresh_box).body;
+        const token = yield* Effect.try({
+          try: () => decrypt(key, aad, row.refresh_box).body,
+          catch: () => failure(500, "refresh_key_unavailable"),
+        });
         const refreshed = yield* Effect.result(
           source.refresh(provider, token, row.oauth_client_kind),
         );
@@ -249,7 +256,7 @@ const connectedAccess = (provider: Provider, account: string, lease?: string, re
           refreshed.success.refreshToken &&
           refreshed.success.refreshToken !== token
         ) {
-          const box = encrypt(op.key, aad, {
+          const box = encrypt(key, aad, {
             subject: "",
             body: refreshed.success.refreshToken,
           });
@@ -271,8 +278,9 @@ const settingsFor = (provider: Provider) =>
       folder_selection_box: string | null;
       version: string;
       since: string | null;
+      retention_days: number | null;
     }>`
-    SELECT c.account_id,c.folder_selection_box,c.folder_version::text AS version,to_char(a.history_since,'YYYY-MM-DD') AS since
+    SELECT c.account_id,c.folder_selection_box,c.folder_version::text AS version,a.retention_days,to_char(a.history_since,'YYYY-MM-DD') AS since
     FROM mailbox_connections c JOIN accounts a ON (a.tenant_id,a.id)=(c.tenant_id,c.account_id)
     WHERE c.tenant_id=${op.tenant} AND c.provider=${provider}`;
     if (!row) return yield* failure(404, "not_connected");
@@ -280,6 +288,7 @@ const settingsFor = (provider: Provider) =>
       account: row.account_id,
       version: row.version,
       since: row.since,
+      retentionDays: row.retention_days,
       selection: unpackSelection(
         op.key,
         op.tenant,
@@ -333,19 +342,23 @@ export const getMailboxHistory = (provider: Provider) =>
 
 export const workspaceMailboxScope = (provider: Provider) => Effect.gen(function* () {
   const settings = yield* settingsFor(provider);
-  return { selection: settings.selection, since: settings.since, version: settings.version,
+  return { selection: settings.selection, since: settings.since, retentionDays: settings.retentionDays,
+    version: settings.account + "/" + settings.version,
     folders: yield* catalogFor(provider, settings.account) };
 });
 
-export const updateMailboxScope = (provider: Provider, selection: FolderSelection, since: string | null, version: string) =>
+export const updateMailboxScope = (provider: Provider, selection: FolderSelection, since: string | null, version: string, retentionDays?: unknown) =>
   Effect.gen(function* () {
     if (since !== null && !validHistoryDate(since)) return yield* failure(400, "invalid_history_start");
+    if (retentionDays !== undefined && retentionDays !== null &&
+        (typeof retentionDays !== "number" || !Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 36500))
+      return yield* failure(400, "invalid_retention_days");
     const settings = yield* settingsFor(provider);
-    if (settings.version !== version) return yield* failure(409, "folder_selection_changed");
+    if (settings.account + "/" + settings.version !== version) return yield* failure(409, "folder_selection_changed");
     const next = selection === null || selection.every(id => settings.selection?.includes(id))
       ? yield* normalizeSelection(selection)
       : yield* checkCatalog(selection, yield* catalogFor(provider, settings.account), settings.selection);
-    return yield* saveScope(settings, next, since);
+    return yield* saveScope(settings, next, since, retentionDays);
   });
 
 export const editMailboxHistory = (provider: Provider, since: string | null) =>
@@ -361,6 +374,7 @@ const saveScope = (
   settings: MailboxSettings,
   next: FolderSelection,
   since: string | null,
+  retentionDays = settings.retentionDays,
 ) =>
   Effect.gen(function* () {
     const op = yield* owner,
@@ -374,7 +388,8 @@ const saveScope = (
         if (!held.length)
           return yield* failure(409, "folder_selection_changed");
         const foldersChanged = JSON.stringify(next) !== JSON.stringify(current);
-        if (!foldersChanged && since === settings.since) return false;
+        if (!foldersChanged && since === settings.since && retentionDays === settings.retentionDays) return false;
+        if (settings.retentionDays) yield* db`SELECT expire_mail(${op.tenant},${account})`;
         if (foldersChanged && next !== null) {
           const keys = folderKeys(op.key, account, next);
           const retained = db`SELECT message_id FROM mailbox_message_folders WHERE ${where}
@@ -398,12 +413,28 @@ const saveScope = (
       folder_version=folder_version+1,share_scope_version=share_scope_version+1,
       folder_reconciling=${!empty},lease_id=NULL,lease_until=NULL,
       scoped_lease_id=NULL,cursor_box=NULL,round_started_at=NULL WHERE ${where}`;
-        yield* db`UPDATE accounts SET history_since=${since}::date,index_epoch=index_epoch+1,synced_at=CASE WHEN ${empty}::boolean THEN now() ELSE NULL END
+        yield* db`UPDATE accounts SET history_since=${since}::date,retention_days=${retentionDays},index_epoch=index_epoch+1,synced_at=CASE WHEN ${empty}::boolean THEN now() ELSE NULL END
       WHERE tenant_id=${op.tenant} AND id=${account}`;
         return true;
       }),
     );
   });
+
+// One transaction per mailbox. The watcher also sweeps paused and disabled accounts.
+export const expireMail = Effect.gen(function* () {
+  const db = yield* SqlClient.SqlClient;
+  const rows = yield* db<{ tenant_id: string; id: string }>`SELECT tenant_id,id FROM accounts
+    WHERE retention_days IS NOT NULL ORDER BY tenant_id,id`;
+  let removed = 0;
+  let failed = false;
+  for (const row of rows) {
+    const result = yield* Effect.result(db<{ removed: number }>`SELECT expire_mail(${row.tenant_id},${row.id}) AS removed`);
+    if (result._tag === "Failure") failed = true;
+    else removed += result.success[0].removed;
+  }
+  if (failed) return yield* failure(500, "retention_cleanup_failed");
+  return { mailboxes: rows.length, removed };
+});
 
 export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () => void) =>
   Effect.gen(function* () {
@@ -420,20 +451,31 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
     const pace = budget === undefined ? undefined : gmailImportPacer(budget);
     const lease = randomUUID();
     const scoped = db`tenant_id=${op.tenant} AND provider=${provider}`;
+    const checkReviewGrant = (row: Claim, principal: string | null) =>
+      provider !== "microsoft365" ? Effect.void : Effect.gen(function* () {
+        const [grant] = yield* db`SELECT 1 FROM access_grants WHERE tenant_id=${op.tenant}
+          AND principal_id=${principal} AND account_id=${row.account_id}
+          AND collection_id=${row.collection_id} AND read_messages FOR SHARE`;
+        if (!grant) return yield* failure(409, "review_grant_required");
+      });
     const claim = Effect.gen(function* () {
       const [row] =
-        yield* db<Claim>`UPDATE mailbox_connections SET lease_id=${lease},review_lease_id=${lease},scoped_lease_id=${lease},history_lease_id=${lease},lease_until=now()+interval '15 minutes',round_started_at=coalesce(round_started_at,now())
+        yield* db<Claim>`UPDATE mailbox_connections SET lease_id=${lease},review_lease_id=${lease},scoped_lease_id=${lease},history_lease_id=${lease},retention_lease_id=${lease},lease_until=now()+interval '15 minutes',round_started_at=coalesce(round_started_at,now())
       WHERE ${scoped} AND (lease_until IS NULL OR lease_until <= now())
+        AND tenant_id NOT IN (${disabledWorkspaces(db)})
       RETURNING account_id,collection_id,folder_selection_box,folder_version::text,folder_reconciling,cursor_box,attention_classifier`;
       if (!row) return yield* failure(409, "not_connected_or_sync_busy");
       // Read in a new statement after obtaining the connection lock. A history
       // edit may have committed while the claim waited for that lock.
       const [account] = yield* db<{
         since: string | null;
+        retention_days: number | null;
         review_principal: string | null;
-      }>`SELECT review_principal,to_char(history_since,'YYYY-MM-DD') AS since
+      }>`SELECT review_principal,retention_days,to_char(retained_history_start(history_since,retention_days),'YYYY-MM-DD') AS since
         FROM accounts WHERE tenant_id=${op.tenant} AND id=${row.account_id}`;
       if (!account) return yield* failure(409, "connection_changed");
+      yield* checkReviewGrant(row, account.review_principal);
+      if (account.retention_days) yield* db`SELECT expire_mail(${op.tenant},${row.account_id})`;
       const classifier = `attention/v${modelReviewVersion}/${attentionPolicy}`;
       // Start one resumable enumeration after an upgrade. Existing ciphertext
       // stays available until replaced or reconciled at the end of the scan.
@@ -451,6 +493,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
       return {
         ...row,
         since: account.since,
+        rolling: account.retention_days !== null,
         principal: account.review_principal,
       };
     });
@@ -460,11 +503,16 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
         Effect.gen(function* () {
           const account = row.account_id;
           const where = db`tenant_id=${op.tenant} AND account_id=${account}`;
-          const mine = db`${where} AND lease_id=${lease} AND lease_until>now()`;
+          const mine = db`${where} AND lease_id=${lease} AND lease_until>now()
+            AND tenant_id NOT IN (${disabledWorkspaces(db)})`;
+          // A page spanning UTC midnight must restart at the saved cursor under the new window.
+          const currentWindow = row.rolling ? db`AND EXISTS (SELECT FROM accounts a WHERE a.tenant_id=${op.tenant}
+            AND a.id=${account} AND retained_history_start(a.history_since,a.retention_days)=${row.since}::date)` : db``;
           const lock = Effect.gen(function* () {
             const held =
-              yield* db`SELECT account_id FROM mailbox_connections WHERE ${mine} FOR UPDATE`;
+              yield* db`SELECT account_id FROM mailbox_connections WHERE ${mine} ${currentWindow} FOR UPDATE`;
             if (!held.length) return yield* failure(409, "sync_lease_expired");
+            yield* checkReviewGrant(row, row.principal);
           });
           const renewLease = db`UPDATE mailbox_connections SET lease_until=now()+interval '15 minutes'
             WHERE ${mine} RETURNING lease_id`.pipe(Effect.flatMap(renewed =>
@@ -496,9 +544,10 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
           onStarted?.();
           const getAccess = connectedAccess(provider, account, lease);
           let access = yield* getAccess;
-          let cursor = row.cursor_box
-            ? decrypt(op.key, aad("cursor"), row.cursor_box).body
-            : null;
+          const saved = row.cursor_box ? decrypt(op.key, aad("cursor"), row.cursor_box) : null;
+          let cursor = saved?.body ?? null;
+          // Keep the list query stable across midnight. Explicit scope changes clear the entire cursor.
+          let cursorSince = row.rolling && saved?.subject ? saved.subject : row.since;
           const resetIndex = db.withTransaction(
             Effect.gen(function* () {
               yield* lock;
@@ -513,17 +562,20 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
           if (rebuild) {
             yield* resetIndex;
             cursor = null;
+            cursorSince = row.since;
           }
           let pages = 0,
             reset = false,
             quotaFailures = 0;
           while (true) {
-            const readPage = () => source.readPage(provider, access, cursor, ids, row.since, recipient ? 1 : 8);
+            yield* checkReviewGrant(row, row.principal);
+            const readPage = () => source.readPage(provider, access, cursor, ids, row.since, recipient ? 1 : 8, cursorSince);
             const read = readPage().pipe(
               Effect.catchIf(
                 error => error.code === "reauthorize",
                 () => Effect.gen(function* () {
                   access = yield* getAccess;
+                  yield* checkReviewGrant(row, row.principal);
                   return yield* readPage();
                 }),
               ),
@@ -541,6 +593,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
               // The provider can no longer certify old membership. Rebuild under stable local IDs.
               yield* resetIndex;
               cursor = null;
+              cursorSince = row.since;
               reset = true;
               continue;
             }
@@ -566,6 +619,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
             const page = pageResult.success;
             if (!page.complete && page.cursor === cursor)
               return yield* failure(502, "stalled_provider_cursor");
+            yield* lock;
             const prepare = Effect.forEach(
               page.changes,
               (change) =>
@@ -580,7 +634,9 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
                   row.principal ? true : redactionEnabled,
                 ).pipe(Effect.flatMap(local => Effect.gen(function* () {
                   const review = recipient && local.kind === "upsert"
-                    ? yield* (yield* Attention)(local.clean) : undefined;
+                    ? yield* (yield* Attention)(local.clean).pipe(Effect.provideService(
+                      AttentionSourceCheck, lock.pipe(Effect.mapError(() => failure(409, "sync_lease_expired"))),
+                    )) : undefined;
                   return { local, review };
                 }))),
               { concurrency: 2 },
@@ -609,6 +665,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
                     op.tenant,
                     account,
                     row.collection_id,
+                    provider,
                     change,
                     row.folder_version,
                   );
@@ -622,7 +679,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
                   yield* db`DELETE FROM private_review_items WHERE ${where} AND seen_version<>${row.folder_version}`;
                 }
                 const next = encrypt(op.key, aad("cursor"), {
-                  subject: "",
+                  subject: row.rolling ? cursorSince ?? "" : "",
                   body: page.cursor,
                 });
                 // A page may resume days later. Report coverage conservatively from the
@@ -648,7 +705,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
         const code = error instanceof MailboxError || error instanceof GatewayError
           ? error.code : Exit.isFailure(exit) ? "mailbox_sync_failed" : null;
         return db`UPDATE mailbox_connections SET lease_id=NULL, lease_until=NULL,
-          last_sync_error=CASE WHEN ${interrupted} THEN last_sync_error ELSE ${code} END
+          last_sync_error=CASE WHEN ${interrupted} THEN last_sync_error ELSE ${code === "review_grant_required" ? null : code} END
           WHERE ${scoped} AND lease_id=${lease}`.pipe(Effect.ignore);
       },
     );
@@ -698,20 +755,23 @@ export const mailboxStatus = Effect.gen(function* () {
     provider: Provider;
     account_id: string;
     folder_selection_box: string | null;
-    sync_state: "syncing" | "pending" | "idle" | "awaiting_key";
+    sync_state: "syncing" | "pending" | "idle" | "awaiting_key" | "awaiting_access";
     lease_expires_at: string | null;
     last_sync_error: string | null;
+    share_scope_version: string;
     synced_at: string | null;
     history_since: string | null;
+    retention_days: number | null;
     storage: "private" | "indexed";
     messages: number;
     embedded: number;
     classified: number;
     unavailable: number;
   }>`
-    SELECT c.provider,c.account_id,c.folder_selection_box,c.last_sync_error,to_char(a.history_since,'YYYY-MM-DD') AS history_since,a.synced_at::text,
+    SELECT c.provider,c.account_id,c.share_scope_version::text,c.folder_selection_box,c.last_sync_error,a.retention_days,to_char(retained_history_start(a.history_since,a.retention_days),'YYYY-MM-DD') AS history_since,a.synced_at::text,
       CASE WHEN c.lease_until > now() THEN c.lease_until::text END AS lease_expires_at,
-      CASE WHEN a.review_principal IS NOT NULL AND NOT EXISTS (SELECT FROM review_keys k WHERE k.tenant_id=c.tenant_id
+      CASE WHEN (c.tenant_id,c.account_id) IN (${workAwaitingReview(db)}) THEN 'awaiting_access'
+           WHEN a.review_principal IS NOT NULL AND NOT EXISTS (SELECT FROM review_keys k WHERE k.tenant_id=c.tenant_id
              AND k.principal_id=a.review_principal) THEN 'awaiting_key'
            WHEN c.lease_until > now() THEN 'syncing'
            WHEN a.synced_at IS NULL OR c.round_started_at IS NOT NULL THEN 'pending'
@@ -721,7 +781,7 @@ export const mailboxStatus = Effect.gen(function* () {
       (SELECT count(*)::int FROM mailbox_gaps g WHERE g.tenant_id=c.tenant_id AND g.account_id=c.account_id) AS unavailable
     FROM mailbox_connections c JOIN accounts a ON (a.tenant_id,a.id)=(c.tenant_id,c.account_id)
     LEFT JOIN messages m ON (m.tenant_id,m.account_id)=(c.tenant_id,c.account_id)
-    WHERE c.tenant_id=${op.tenant} GROUP BY c.tenant_id,c.provider,c.account_id,a.history_since,a.synced_at,a.review_principal ORDER BY c.provider`;
+    WHERE c.tenant_id=${op.tenant} GROUP BY c.tenant_id,c.provider,c.account_id,a.history_since,a.retention_days,a.synced_at,a.review_principal ORDER BY c.provider`;
   return rows.map(({ folder_selection_box, sync_state, ...account }) => ({
     ...account,
     sync_state:
@@ -754,6 +814,7 @@ export const convertToPrivateReview = (provider: Provider) =>
         if (mailbox.review_principal) return false;
         const recipient = reviewPrincipal(op.tenant, yield* ensureOwner);
         const scope = db`tenant_id=${op.tenant} AND account_id=${mailbox.account_id}`;
+        yield* db`SELECT expire_mail(${op.tenant},${mailbox.account_id})`;
         yield* db`DELETE FROM mailbox_gaps WHERE ${scope}`;
         yield* db`DELETE FROM members WHERE ${scope}`;
         yield* db`DELETE FROM messages WHERE ${scope}`;
@@ -774,6 +835,7 @@ const purgeAccount = (tenant: string, account: string) =>
   Effect.gen(function* () {
     const db = yield* SqlClient.SqlClient;
     const scope = db`tenant_id=${tenant} AND account_id=${account}`;
+    yield* db`SELECT expire_mail(${tenant},${account})`;
     yield* db`DELETE FROM mailbox_gaps WHERE ${scope}`;
     yield* db`DELETE FROM mailbox_connections WHERE ${scope}`;
     yield* db`DELETE FROM access_grants WHERE ${scope}`;
@@ -816,19 +878,27 @@ export const mailboxPreview = (tenant:string, account:string, message:string, re
   if (!w) return yield* failure(404,"preview_unavailable");
   if (reportFolders !== undefined && op.principalId !== w.owner_id) return yield* failure(404,"preview_unavailable");
   const principal = reportFolders !== undefined ? w.owner_id : reviewPrincipal(tenant,w.owner_id);
-  const access = db<{ provider:Provider; received:string; folder_keys:string[]; folder_selection_box:string|null; since:string|null; version:string }>`
+  const access = db<{
+    provider: Provider; received: string; folder_keys: string[]; folder_selection_box: string | null;
+    since: string | null; version: string; credential: string; revision: string; indexed: boolean; missing: boolean;
+  }>`
     SELECT c.provider, item.received_at::text AS received,item.folder_keys,c.folder_selection_box,
-      a.history_since::text AS since,c.folder_version::text AS version FROM mailbox_connections c
+      p.token_hash AS credential,item.revision::text,item.indexed,item.missing,
+      to_char(retained_history_start(a.history_since,a.retention_days),'YYYY-MM-DD') AS since,c.folder_version::text AS version FROM mailbox_connections c
     JOIN accounts a ON (a.tenant_id,a.id)=(c.tenant_id,c.account_id)
     JOIN access_grants g ON (g.tenant_id,g.account_id,g.collection_id)=(c.tenant_id,c.account_id,c.collection_id)
+    JOIN principals p ON (p.tenant_id,p.id)=(g.tenant_id,g.principal_id)
     JOIN LATERAL (
-      SELECT i.received_at,i.folder_keys FROM private_review_items i WHERE i.tenant_id=c.tenant_id
+      SELECT i.received_at,i.folder_keys,i.revision,false AS indexed,false AS missing
+      FROM private_review_items i WHERE i.tenant_id=c.tenant_id
         AND i.account_id=c.account_id AND i.collection_id=c.collection_id AND i.principal_id=${principal} AND i.id=${message}
       UNION ALL
-      SELECT m.received_at, mf.folder_keys FROM members b JOIN messages m ON (m.tenant_id,m.account_id,m.id)=(b.tenant_id,b.account_id,b.message_id)
+      SELECT m.received_at,mf.folder_keys,m.revision,true,m.original_box IS NULL AND m.projection_redacted AND m.projection_revision=m.revision
+      FROM members b JOIN messages m ON (m.tenant_id,m.account_id,m.id)=(b.tenant_id,b.account_id,b.message_id)
       LEFT JOIN mailbox_message_folders mf ON (mf.tenant_id,mf.account_id,mf.message_id)=(m.tenant_id,m.account_id,m.id)
       WHERE (b.tenant_id,b.account_id,b.collection_id)=(c.tenant_id,c.account_id,c.collection_id) AND b.message_id=${message}
-    ) item ON true WHERE c.tenant_id=${tenant} AND c.account_id=${account} AND g.principal_id=${principal} AND g.read_messages`;
+    ) item ON true WHERE c.tenant_id=${tenant} AND c.account_id=${account} AND g.principal_id=${principal} AND g.read_messages
+      AND c.tenant_id NOT IN (${disabledWorkspaces(db)})`;
   const [row] = yield* access;
   if (!row) return yield* failure(404,"preview_unavailable");
   const currentSelection = unpackSelection(op.key,tenant,account,row.folder_selection_box);
@@ -840,7 +910,17 @@ export const mailboxPreview = (tenant:string, account:string, message:string, re
     id => localId(op.key,account,"message",id) === message, selection,
     folder => selection?.includes(folder) ?? !!row.folder_keys?.includes(localId(op.key,account,"folder",folder)),
     row.since ? Date.parse(row.since+"T00:00:00Z") : null);
-  const [current] = yield* access;
-  if (!current || current.version !== row.version) return yield* failure(404,"preview_unavailable");
-  return preview;
+  const current = db`SELECT * FROM (${access}) a WHERE a.version=${row.version} AND a.credential=${row.credential}
+    AND a.indexed=${row.indexed} AND a.revision=${row.revision} AND a.received=${row.received}`;
+  const original = originalURL(row.provider, preview.original);
+  // Repair a pre-044 link only from a preview already requested by the owner.
+  const box = original && row.missing && reportFolders === undefined
+    ? sealOriginal((yield* Content).key, [tenant, account, message, row.revision].join("/"), original) : null;
+  const [allowed] = yield* box ? db`WITH permitted AS (${current}), repaired AS (
+      UPDATE messages SET original_box=${box} WHERE tenant_id=${tenant} AND account_id=${account}
+        AND id=${message} AND revision=${row.revision} AND original_box IS NULL
+        AND projection_redacted AND projection_revision=revision AND EXISTS (SELECT FROM permitted WHERE missing)
+    ) SELECT 1 FROM permitted` : current;
+  if (!allowed) return yield* failure(404,"preview_unavailable");
+  return { ...preview, original };
 });

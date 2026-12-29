@@ -3,6 +3,7 @@ import { request as httpsRequest } from "node:https";
 import { Config, Effect, Schema } from "effect";
 import { failure } from "./services.ts";
 import type { Payload } from "./privacy.ts";
+import { messageSections } from "./review/conversation.js";
 
 const maxFieldBytes = 1024 * 1024;
 const windowSize = 65536;
@@ -28,27 +29,41 @@ const spans = Schema.Array(
 ).check(Schema.isMaxLength(16384));
 
 function dropQuotedHistory(text: string) {
-  const lines = text.split(/\r\n|\r|\n/);
-  const quotedAt = lines.findIndex((line) =>
-    /^\s*(?:>|On .{1,500} wrote:\s*$|-+\s*(?:Original Message|Forwarded message)\s*-+\s*$|-- $)/i.test(
-      line,
-    ),
-  );
-  return (quotedAt < 0 ? lines : lines.slice(0, quotedAt)).join("\n");
+  const unsigned = text.replace(/\r\n?/g, "\n").split(/^[^\S\n]*-- $/m, 1)[0];
+  // Keep a boundary between inline answers without retaining any earlier mail.
+  return messageSections(unsigned)?.filter(section => !section.quoted)
+    .map(section => section.text).join("\n>\n");
+}
+
+// An empty setting must not consume its neighbor. A wrapped JSON value or 64-digit key may start on the next line.
+const credentialLabel = /[a-z][a-z0-9_]{0,62}_(?:token|secret|password|api_key|storage_key|refresh_key)|content_key|password|passphrase|(?:recovery|seed)[ _-]phrase|api[ _-]?key|client[ _-]?secret|access[ _-]?token|refresh[ _-]?token/;
+const credentialAssignment = new RegExp(
+  String.raw`["']?\b(?:${credentialLabel.source})\b["']?[ \t]*(?:is\b|[:=])[ \t]*` +
+  String.raw`(?:\n[ \t]*(?=["']|[a-f0-9]{64}\b))?(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^\n;]+)`,
+  "gi",
+);
+
+const marker = /\[(?:SECRET|URL|EMAIL|ID|ACCOUNT|DOB|PERSON|PII)\]/g;
+
+export function onlyRedactionMarkers(text: string) {
+  const rest = text.replace(marker, "");
+  return rest !== text && !/[^\s\p{P}]/u.test(rest);
 }
 
 // Mask recognizable secrets before the local NLP call. Only the remaining text
 // and its validated span replacements may proceed to indexing.
 function maskKnown(text: string, names: readonly string[]) {
-  const clean = dropQuotedHistory(text)
+  const clean = text
     .normalize("NFC")
     .replace(/\u0000/g, "")
     .replace(
       /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|$)/g,
       "[SECRET]",
     )
-    .replace(/(?:\b(?:https?|ftp):\/\/|\bwww\.)[^\s<>"']+/gi, "[URL]")
+    .replace(/(?:\b(?:https?|ftp|postgres(?:ql)?):\/\/|\bwww\.)[^\s<>"']+/gi, "[URL]")
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/g, "[SECRET]")
+    .replace(/(?:app|review)_[a-f0-9]{64}/gi, "[SECRET]")
+    .replace(/(?:smr1|whsec)_[A-Za-z0-9_-]{43}/g, "[SECRET]")
     .replace(
       /\b(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-)[\w-]{12,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
       "[SECRET]",
@@ -57,10 +72,7 @@ function maskKnown(text: string, names: readonly string[]) {
       /\b(?:authorization\s*:\s*)?(?:bearer|basic)[ \t]+[A-Za-z0-9+/_.=-]{6,}/gi,
       "[SECRET]",
     )
-    .replace(
-      /\b(?:password|passphrase|api[ _-]?key|client[ _-]?secret|access[ _-]?token|refresh[ _-]?token)\b[ \t]*(?:is\b|[:=])[ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\n;]+)/gi,
-      "[SECRET]",
-    )
+    .replace(credentialAssignment, "[SECRET]")
     .replace(
       /\b(?:one[ -]time|verification|security|login|authentication)[ -](?:code|password)\b[ \t]*(?:is\b[ \t]*)?[:=]?[ \t]*(?:\d[ -]?){4,8}\b/gi,
       "[SECRET]",
@@ -96,7 +108,7 @@ function maskKnown(text: string, names: readonly string[]) {
   if (!known.length) return clean;
   const word = "[\\p{L}\\p{M}\\p{N}_]";
   const namesOrPlaceholder = new RegExp(
-    `\\[(?:SECRET|URL|EMAIL|ID|ACCOUNT|DOB|PERSON|PII)\\]|(?<!${word})(${known.join("|")})(?!${word})`,
+    `${marker.source}|(?<!${word})(${known.join("|")})(?!${word})`,
     "giu",
   );
   return clean.replace(namesOrPlaceholder, (match, name) => name ? "[PERSON]" : match);
@@ -231,11 +243,14 @@ export const sanitizeMailbox = (
       endpoint.pathname !== "/analyze"
     )
       return yield* failure(500, "invalid_local_privacy_endpoint");
-    const analyze = (text: string) =>
-      Effect.tryPromise({
-        try: (signal) => analyzeText(endpoint, maskKnown(text, names), signal),
+    const analyze = (text: string) => {
+      const authored = dropQuotedHistory(text);
+      if (authored === undefined) return failure(422, "mail_privacy_input_too_large");
+      return Effect.tryPromise({
+        try: (signal) => analyzeText(endpoint, maskKnown(authored, names), signal),
         catch: () => failure(503, "local_privacy_analysis_failed"),
       });
+    };
     const result: Payload = {
       subject: yield* analyze(subject),
       body: yield* analyze(body),

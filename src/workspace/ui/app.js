@@ -58,11 +58,12 @@ const pages = {
   inference: ["Inference settings", "layers-3"],
   "inference-models": ["Model selections", "layers-3"],
 };
-const providers = {
+const countProviders = {
   gmail: "Gmail",
   hotmail: "Outlook.com",
-  any: "All connected mailboxes",
+  any: "Gmail and Outlook.com",
 };
+const providers = { ...countProviders, microsoft365: "Microsoft 365" };
 const cadence = {
   manual: "On demand",
   hourly: "Every hour",
@@ -82,6 +83,7 @@ const statusText = {
   syncing: "Syncing",
   pending: "Sync pending",
   awaiting_key: "Needs review key",
+  awaiting_access: "Awaiting access",
   paused: "Paused",
   idle: "Synced",
 };
@@ -131,7 +133,7 @@ const check = (name, value, text, checked = false) =>
   `<label class="check"><input type="checkbox" name="${name}" value="${escape(value)}" ${checked ? "checked" : ""}>${escape(text)}</label>`;
 const empty = (text) => `<p class="empty">${escape(text)}</p>`;
 const mark = (p) =>
-  `<span class="provider-mark ${p === "gmail" ? "google" : "outlook"}" aria-hidden="true">${p === "gmail" ? "M" : "O"}</span>`;
+  `<span class="provider-mark ${p === "gmail" ? "google" : "outlook"}" aria-hidden="true">${p === "gmail" ? "M" : p === "microsoft365" ? "365" : "O"}</span>`;
 const heading = (name, copy = "", action = "") =>
   `<header class="heading"><div><h1>${escape(name)}</h1>${copy ? `<p>${escape(copy)}</p>` : ""}</div>${action}</header>`;
 const section = (name, copy = "") =>
@@ -216,6 +218,10 @@ function syncFailureNotice(provider, err) {
   notice.querySelector("button").onclick = () => notice.replaceChildren();
 }
 const messages = {
+  invalid_application: "Enter an app name, select a mailbox and choose 1 to 365 days.",
+  application_name_taken: "An app already uses that name. Choose another name.",
+  application_scope_changed: "Mailbox access changed. Reopen the form to review the current mailboxes.",
+  application_changed: "This app changed. Refresh Integrations before trying again.",
   invalid_webhook_url:
     "Enter a public HTTPS endpoint with no username, password, or fragment.",
   invalid_timezone: "Enter a valid time zone, such as America/Chicago.",
@@ -224,9 +230,12 @@ const messages = {
   owner_credential_required: "The owner credential did not match.",
   review_key_required:
     "Open Action Items to set up your encryption key before syncing.",
+  review_grant_required:
+    "Enable Microsoft 365 in Workspace settings to start reviewing mail.",
   owner_session_required: "Your session ended. Sign in again.",
   connection_in_progress: "Finish the current mailbox connection first.",
   invalid_history_start: "Choose today or an earlier date.",
+  invalid_retention_days: "Enter a whole number from 1 to 36,500 or leave the field empty.",
   invalid_days: "Choose a lookback of 1 to 365 days.",
   invalid_name: "Enter a name of 1 to 80 characters.",
   workspace_unavailable:
@@ -236,6 +245,8 @@ const messages = {
   not_connected_or_sync_busy:
     "Check whether the mailbox is connected or already syncing, then try again.",
   reauthorize: "Reconnect the mailbox in Integrations, then retry sync.",
+  work_sign_in_required:
+    "Microsoft needs another sign-in step. Check with your organization before disconnecting. Disconnecting removes saved work reviews.",
   oauth_callback_timeout:
     "The sign-in window expired. Start the connection again.",
   invalid_workspace_request: "Refresh the dashboard and try again.",
@@ -299,6 +310,12 @@ const messages = {
     "The recovery wrap does not match this key or recovery kit.",
   provider_web_client_unavailable:
     "This provider is not available for browser sign-in. Ask the operator to configure its web OAuth app.",
+  invalid_oauth_app_registration:
+    "Ask the operator to check the app registration and client secret for this provider.",
+  oauth_registration_changed:
+    "The Microsoft 365 directory or application changed. Ask the operator to restore the original registration before syncing.",
+  inbox_unavailable:
+    "Semality couldn’t find the provider’s Inbox. Check mailbox access and try again.",
   invalid_oauth_callback:
     "The mailbox sign-in could not be completed. Start the connection again.",
   invalid_version: "This changed since the form opened. Reopen it and try again.",
@@ -327,6 +344,10 @@ const messages = {
   report_source_changed: "A source changed since this report was prepared.",
   report_model_unavailable: "The report model is unavailable. Ask your superadmin to check the inference provider and model.",
   report_model_invalid: "The report model returned an unreadable result.",
+  local_privacy_analysis_failed: "The local privacy check failed. Check the analyzer before retrying.",
+  invalid_refresh_key: "Ask the operator to check the mailbox refresh key before retrying.",
+  refresh_key_mismatch: "The mailbox refresh key has changed. Ask the operator to load the active key.",
+  refresh_key_unavailable: "The mailbox credential could not be opened. Ask the operator to check the refresh key and backup.",
   report_deadline_exceeded: "The report run timed out.",
   report_worker_interrupted: "The report worker stopped before finishing this attempt.",
   report_attempt_defect: "The report could not finish processing its sources.",
@@ -526,18 +547,35 @@ function overview() {
     `<article class="hero"><div><h2>Action Items</h2><p>${sample ? "Emails from the fictional studio mailbox that may need a reply, a decision, or a follow-up." : "Emails from your selected mailboxes that may need a reply, a decision, or a follow-up."}</p>${link(where, next + " →")}</div><div class="hero-art" aria-hidden="true"><i></i><i></i><i></i></div></article>
     <div class="stats">${stats.map(([p, name, count]) => `<a class="stat" href="${path(p)}" data-nav="${p}"><span class="stat-top">${name}${icon(pages[p][1])}</span><strong>${count}</strong></a>`).join("")}</div>
     <div class="columns"><section class="card"><div class="card-head"><h2>Recent activity</h2></div>${activities.length ? activities.map((a) => row(round(a.art), a.name, a.detail, `<small class="sub">${escape(format(a.at))}</small>`)).join("") : empty("Your task runs and webhook deliveries will appear here.")}</section>
-    <section class="card"><div class="card-head"><h2>Mailboxes</h2>${link("integrations", "Manage", "btn quiet")}</div>${state.mailboxes.map((m) => row(mark(m.provider), providers[m.provider], m.messages + " " + (m.storage === "private" ? "encrypted review" : "indexed message") + (m.messages === 1 ? "" : "s"), syncPill(m))).join("") || empty("Connect Gmail or Outlook.com to start reviewing mail.")}</section></div>`
+    <section class="card"><div class="card-head"><h2>Mailboxes</h2>${link("integrations", "Manage", "btn quiet")}</div>${state.mailboxes.map((m) => row(mark(m.provider), providers[m.provider], m.messages + " " + (m.storage === "private" ? "encrypted review" : "indexed message") + (m.messages === 1 ? "" : "s"), syncPill(m))).join("") || empty("Connect a mailbox to start reviewing mail.")}</section></div>`
   );
 }
 function syncPill(m) {
   return pill(
     statusText[m.sync_state] ?? m.sync_state,
-    ["pending", "awaiting_key"].includes(m.sync_state)
+    ["pending", "awaiting_key", "awaiting_access"].includes(m.sync_state)
       ? "warn"
       : m.sync_state === "paused"
         ? "dim"
         : "",
   );
+}
+const eligibleMailboxes = () => state.mailboxes.filter(m => m.storage === "indexed" && m.sync_state !== "paused");
+function applicationAccess() {
+  const eligible = eligibleMailboxes();
+  return `<section class="card vspace app-access"><div class="card-head"><h2>App access</h2>
+    ${eligible.length ? button("app-new", "Add app") : ""}</div>
+    <p>${eligible.length
+      ? "Give each REST or MCP client its own credential. Changing folders or history removes that mailbox from all apps."
+      : "Apps need an active, locally indexed mailbox. Private reviews stay private."}</p>
+    ${state.applications.map(app => {
+      const mailboxes = eligible.filter(m => app.accounts.includes(m.account_id)).map(m => providers[m.provider]);
+      const permission = app.read_messages ? "Search and read" : "Search only";
+      const expiry = new Date(app.expires_at).toLocaleDateString(undefined, { dateStyle: "medium", timeZone: state.profile.timezone });
+      return row(round("key-round"), app.name,
+        [mailboxes.join(", ") || "No mailboxes", ...(mailboxes.length ? [permission] : []), (app.expired ? "Expired " : "Expires ") + expiry].join(" · "),
+        `<div class="actions">${eligible.length ? button("app-edit", "Edit access", app.id) : ""}${button("app-revoke", "Revoke", app.id, "btn quiet")}</div>`);
+    }).join("")}</section>`;
 }
 function integrations() {
   return (
@@ -547,20 +585,22 @@ function integrations() {
         ? "These mailbox connections use fictional messages."
         : "Connect a mailbox and choose which folders and dates Semality can process.",
     ) +
-    `<div class="provider-grid">${["gmail", "hotmail"]
+    `<div class="provider-grid">${(accounts ? ["gmail", "hotmail", "microsoft365"] : ["gmail", "hotmail"])
       .map((p) => {
         const m = state.mailboxes.find((m) => m.provider === p),
-          attempt = state.connections[p];
+          attempt = state.connections[p],
+          work = p === "microsoft365",
+          setup = work && !state.microsoft365Configured;
         const error = attempt?.error
           ? `<p class="error">${escape(messages[attempt.error] ?? attempt.error.replaceAll("_", " "))}</p>`
           : "";
-        const status = m ? syncPill(m) : pill(attempt?.active ? "Awaiting consent" : "Disconnected", attempt?.active ? "warn" : "dim");
+        const status = m ? syncPill(m) : pill(attempt?.active ? "Awaiting consent" : setup ? "Setup needed" : "Disconnected", attempt?.active ? "warn" : "dim");
         const header = `<header class="mailbox-header">${mark(p)}
           <div><h2>${providers[p]}</h2>${m ? `<p>${m.storage === "private" ? "Private review storage" : "Indexed mailbox storage"}</p>` : ""}</div>
           ${status}</header>`;
         if (!m) return `<article class="card mailbox-card">${header}
-          <p>Read-only access. Starts with Inbox and the last 30 days.</p>
-          <div class="actions">${button("connect", attempt?.active ? "Continue sign-in" : "Connect " + providers[p], p)}</div>${error}</article>`;
+          <p>${setup ? "Ask your operator to configure an Entra web app for your work or school account." : (work ? "Work or school account. " : "") + "Read-only access. Starts with Inbox and the last 30 days."}</p>
+          <div class="actions">${button("connect", attempt?.active ? "Continue sign-in" : "Connect " + providers[p], p, "btn", setup)}</div>${error}</article>`;
 
         const historyStart = m.history_since
           ? new Date(m.history_since).toLocaleDateString(undefined, { dateStyle: "medium", timeZone: "UTC" })
@@ -568,18 +608,18 @@ function integrations() {
         return `<article class="card mailbox-card">${header}
           <dl class="mailbox-facts">
             ${meta("Saved items", m.messages.toLocaleString())}
-            ${meta("History starts", historyStart)}
+            ${meta(m.retention_days ? "Rolling history" : "History starts", m.retention_days ? `${m.retention_days} UTC day${m.retention_days === 1 ? "" : "s"} · since ${historyStart}` : historyStart)}
             ${meta("Last full sync", format(m.synced_at))}
           </dl>
           <div class="actions">
-            ${button("sync", "Sync now", p, "btn primary", m.sync_state === "syncing")}
+            ${m.sync_state === "awaiting_access" ? link("settings", "Set up Action Items", "btn primary") : button("sync", "Sync now", p, "btn primary", m.sync_state === "syncing")}
             ${button("scope", "Configure", p)}
             ${m.storage === "indexed" ? button("private", "Switch to private reviews", p, "btn quiet") : ""}
             ${button("disconnect", "Disconnect", p, "btn quiet")}
           </div>${error}${m.last_sync_error
             ? `<p class="error">Previous sync failed. ${escape(syncFailureDetail({code:m.last_sync_error}))} ${syncSettingsLink(m.last_sync_error)}</p>` : ""}</article>`;
       })
-      .join("")}</div>`
+      .join("")}</div>` + applicationAccess()
   );
 }
 function runResult(r) {
@@ -635,6 +675,7 @@ const reportStates = {
   queued: "Queued", running: "Running", complete: "Complete", partial: "Partial", failed: "Failed",
 };
 const reportReasons = {
+  semantic_query_redacted: "Redaction removed the search terms. Add a product, reference or topic.",
   semantic_index_unavailable: "Semantic search unavailable",
   semantic_index_partial: "Some messages are still missing embeddings",
   history_start_limit: "The mailbox import starts after the requested lookback",
@@ -1601,7 +1642,7 @@ async function refresh(force = false) {
   const number = ++refreshNumber,
     next = await api("state");
   if (number !== refreshNumber) return;
-  if (force || JSON.stringify(next) !== JSON.stringify(state)) {
+  if (force || (consentProvider && !next.connections[consentProvider]?.active) || JSON.stringify(next) !== JSON.stringify(state)) {
     const focus = document.activeElement?.closest("[data-act],[data-nav]");
     const restore = focus?.dataset.act
       ? [focus.dataset.act, focus.dataset.id]
@@ -1625,6 +1666,10 @@ async function refresh(force = false) {
       }
     }
     paint();
+    if (page === "integrations" && location.search === "?error=1") {
+      history.replaceState(history.state, "", location.pathname);
+      tell(messages.invalid_oauth_callback);
+    }
     if (consentProvider && !state.connections[consentProvider]?.active) {
       const p = consentProvider,
         err = state.connections[p]?.error;
@@ -1632,7 +1677,9 @@ async function refresh(force = false) {
       tell(
         err
           ? (messages[err] ?? err.replaceAll("_", " "))
-          : providers[p] + " connected.",
+          : state.mailboxes.some(m => m.provider === p)
+            ? providers[p] + " connected."
+            : messages.invalid_oauth_callback,
       );
     }
     if (restore && document.activeElement === document.body)
@@ -1700,7 +1747,7 @@ const taskFields = (f) => ({
 function editTask(t, org = null) {
   const label = t ? "Save task" : "Create task";
   const html = `<label>Task name<input name="name" required maxlength="80" value="${escape(t?.name)}" placeholder="Unread this week"></label>
-    <label>Mailbox<select name="provider">${options(providers, t?.provider ?? "any")}</select></label>
+    <label>Mailbox<select name="provider">${options(countProviders, t?.provider ?? "any")}</select></label>
     <label>Messages to count<select name="read">${options(reads, t?.read_filter ?? "any")}</select></label>
     <div class="form-grid two"><label>Lookback in days<input name="days" type="number" min="1" max="365" required value="${t?.days ?? 7}"></label>
     <label>Schedule<select name="cadence">${options(cadence, t?.cadence ?? "manual")}</select></label></div>
@@ -1720,10 +1767,45 @@ function editTask(t, org = null) {
   if (org) passwordForm(t ? "Edit task" : "Create task", html, method, label);
   else modalForm(t ? "Edit task" : "Create task", html, method, label);
 }
-function showSecret(secret) {
+function editApplication(app, revoke = false) {
+  const mailboxes = eligibleMailboxes();
+  const form = accounts ? passwordForm : modalForm;
+  const save = async f => {
+    const action = revoke ? "application.revoke" : "application.save";
+    const fields = app ? { client: { id: app.id, version: app.version } } : {};
+    if (!revoke) {
+      const selected = mailboxes.filter(m => f.getAll("mailbox").includes(m.account_id));
+      if (!selected.length) throw Error("Choose at least one mailbox.");
+      Object.assign(fields, {
+        name: f.get("name"), days: Number(f.get("days")), readMessages: f.has("read"),
+        accounts: selected.map(m => ({ id: m.account_id, version: m.share_scope_version })),
+      });
+    }
+    const result = accounts
+      ? await accountCall("/api/workspace/actions", { action, ...fields, currentPassword: f.get("current") })
+      : await act(action, fields);
+    if (revoke) return "App access revoked.";
+    if ($("modal").open && dialogSubmit === save && state)
+      showSecret(result.credential, "App credential", "Use this bearer token with REST or MCP. Copy it now. You can replace it later, but you can’t view it again.");
+  };
+  if (revoke) return form("Revoke access?", `<p>${escape(app.name)} will lose access immediately. Copies it already received stay with the app.</p>`, save, "Revoke access", true);
+  form(app ? "Edit app access" : "Add app", `
+    <label>App name<input name="name" required maxlength="80" value="${escape(app?.name)}" placeholder="Hermes"></label>
+    <fieldset><legend>Indexed mailboxes</legend>
+      ${mailboxes.map(m => check("mailbox", m.account_id, providers[m.provider] +
+        (m.history_since ? " · Since " + m.history_since : " · All history") +
+        (m.retention_days ? " · Rolling " + m.retention_days + "d" : ""), app?.accounts.includes(m.account_id))).join("")}
+    </fieldset>
+    <p class="hint">The app can list messages and search redacted excerpts in the configured folders, including new mail.</p>
+    ${check("read", "yes", "Also read and classify full redacted messages and get source links", app?.read_messages)}
+    <label>Access in days<input name="days" type="number" min="1" max="365" required value="30"></label>
+    ${app ? '<p class="hint">Saving replaces the current credential immediately and starts a new access period.</p>' : ""}`,
+    save, app ? "Replace credential" : "Create credential");
+}
+function showSecret(secret, title = "Webhook signing secret", help = "Copy this secret into your receiving application. It is shown once.") {
   modal(
-    "Webhook signing secret",
-    `<p class="dialog-help">Copy this secret into your receiving application. It is shown once.</p>
+    title,
+    `<p class="dialog-help">${escape(help)}</p>
     <code id="signing-secret" class="secret">${escape(secret)}</code><div class="actions dialog-actions">${button("copy-secret", "Copy secret")}${button("dismiss", "Done", "", "btn primary")}</div>`,
   );
 }
@@ -1780,7 +1862,9 @@ async function editScope(p) {
       .filter((id) => !known.has(id))
       .map((id) => check("folder", id, "Previously selected folder", true))
       .join("")}</fieldset>
-    <label>History start (UTC)<input name="since" type="date" max="${new Date().toISOString().slice(0, 10)}" value="${escape(scope.since)}"></label><p class="hint">Leave the date empty for all available history.</p>`,
+    <label>History start (UTC)<input name="since" type="date" max="${new Date().toISOString().slice(0, 10)}" value="${escape(scope.since)}"></label>
+    <label>Rolling retention (days)<input name="retention" type="number" min="1" max="36500" step="1" value="${scope.retentionDays ?? ""}" placeholder="No rolling limit" aria-describedby="retention-help"></label>
+    <p class="hint" id="retention-help">Count today as day one. The later limit applies. Leave both fields empty for all history. Changing retention removes older local mail and saved reports for this mailbox. Reconnect apps and review task access after a scope change.</p>`,
     async (f) => {
       const mode = f.get("mode"),
         selection =
@@ -1791,6 +1875,7 @@ async function editScope(p) {
         provider: p,
         selection,
         since: f.get("since") || null,
+        retentionDays: f.get("retention") ? Number(f.get("retention")) : null,
         version: scope.version,
       });
       return "Mailbox scope saved.";
@@ -2253,12 +2338,12 @@ async function authorizeSource(taskId) {
     task = s?.tasks?.find((t) => t.id === taskId);
   if (!task) return;
   const mailboxes = state.mailboxes.filter(
-    (m) => task.provider === "any" || m.provider === task.provider,
+    (m) => m.provider in countProviders && (task.provider === "any" || m.provider === task.provider),
   );
   if (!mailboxes.length) {
     tell(
       task.provider === "any"
-        ? "Connect a mailbox before approving one for this task."
+        ? "Connect Gmail or Outlook.com before approving a mailbox for this task."
         : "Connect " +
             providers[task.provider] +
             " before approving it for this task.",
@@ -2796,8 +2881,16 @@ async function perform(name, id) {
       return;
     case "copy-secret":
       await navigator.clipboard.writeText($("signing-secret").textContent);
-      tell("Signing secret copied.");
+      tell("Secret copied.");
       return;
+    case "app-new":
+      return editApplication();
+    case "app-edit":
+    case "app-revoke": {
+      const app = state.applications.find(a => a.id === id);
+      if (app) editApplication(app, name === "app-revoke");
+      return;
+    }
     case "training-example": {
       const setting = state.training;
       if (!setting?.consent) return;
@@ -2973,6 +3066,7 @@ async function perform(name, id) {
       );
       return;
     case "connect": {
+      ++refreshNumber;
       const r = await act("mailbox.connect", { provider: id });
       if (r.url) {
         const u = new URL(r.url);
@@ -2983,9 +3077,12 @@ async function perform(name, id) {
           ].includes(u.origin)
         )
           throw Error("Unexpected provider sign-in address.");
+        const work = id === "microsoft365";
         modal(
           "Connect " + providers[id],
-          `<p class="dialog-help">Sign in with your mailbox provider and approve read-only access. Then return here.</p>
+          `<p class="dialog-help">${work ? "Sign in with your work or school account to grant ongoing read-only access." : "Approve read-only access, then return here."}
+          Semality starts with the last 30 days of your Inbox. You can change folders and dates in Configure.</p>
+          ${work ? '<p class="dialog-help">Check that your organization approves this deployment and its models. When you enable Action Items, a model can see selected mail after best-effort redaction. Saved reviews are encrypted for you.</p>' : ""}
           <a class="btn primary" href="${escape(u.href)}" target="_blank" rel="noopener noreferrer">Continue to ${providers[id]} ${icon("external-link")}</a>`,
         );
         consentProvider = id;
@@ -3038,6 +3135,8 @@ async function reloadContext() {
   if (page === "security") return load("recovery", securityStatus, true);
 }
 function handleError(err) {
+  if (state && ["application_scope_changed", "application_changed"].includes(err.code))
+    void refresh(true).catch(handleError);
   if (accounts && state && (err.status === 401 || err.code === "account_session_required")) {
     loseSession("Your session ended. Sign in again.");
     return;
@@ -3275,6 +3374,8 @@ document.addEventListener("submit", (event) => {
       }
       confirmAction(
         "Update Action Items access?",
+        (chosen.includes("microsoft365") && !state.reviewProviders.includes("microsoft365")
+          ? "Microsoft 365 sync will start. The configured model can see selected work mail after best-effort redaction. Confirm your organization approves this use. " : "") +
         "Saving replaces the current review credential and closes the open queue. Existing encrypted reviews keep their key.",
         "Update access",
         async () => {
@@ -3476,6 +3577,7 @@ $("account-signin").addEventListener("submit", async (event) => {
   }
 });
 addEventListener("pagehide", () => {
+  if ($("signing-secret")) $("modal").close();
   for (const input of document.querySelectorAll(
     '#gate input[type="password"], #gate input[data-bwignore], #gate textarea, #gate input[name="code"], #editor input[type="password"], #editor textarea',
   ))
@@ -3518,7 +3620,11 @@ async function boot() {
     channel.addEventListener("message", (event) => {
       if (event.data?.type === "sign-out" && state)
         loseSession("Signed out in another tab.", false);
+      if (event.data?.type === "integrations-open" && state && consentProvider)
+        void refresh().catch(handleError);
     });
+    if (current.authenticated && page === "integrations")
+      channel.postMessage({ type: "integrations-open" });
   }
   session = current;
   if (!current.authenticated) {
@@ -3580,7 +3686,10 @@ setInterval(() => {
   }
   void refresh().catch(handleError);
 }, 5000);
-addEventListener("focus", () => void probe());
+addEventListener("focus", () => {
+  void probe();
+  if (state && consentProvider && !busy) void refresh().catch(handleError);
+});
 addEventListener("pageshow", () => void probe());
 // An invite link pasted into a tab that is already open arrives as a hash
 // change rather than a load; it is taken the same way, once, from the URL.

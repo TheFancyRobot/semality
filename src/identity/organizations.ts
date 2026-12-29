@@ -336,7 +336,7 @@ const authorizeSource = (
           folder_selection_box: string | null;
         }>`SELECT c.collection_id,c.share_scope_version::text,c.provider,c.folder_selection_box
         FROM mailbox_connections c
-        WHERE c.tenant_id=${mapping.tenant} AND c.account_id=${accountId} FOR SHARE OF c`;
+        WHERE c.tenant_id=${mapping.tenant} AND c.account_id=${accountId} AND c.provider IN ('gmail','hotmail') FOR SHARE OF c`;
         if (!connection) return yield* failure(404, "account_unavailable");
         // An emptied folder scope shares nothing.
         if (

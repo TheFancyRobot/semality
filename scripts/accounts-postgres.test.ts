@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
+  chmodSync,
   copyFileSync,
   mkdtempSync,
   readdirSync,
@@ -33,10 +34,16 @@ import { MailboxOwner } from "../src/workspace/owner.ts";
 import * as store from "../src/workspace/store.ts";
 import * as identity from "../src/identity/store.ts";
 import * as org from "../src/identity/organizations.ts";
-import { ensureOwner } from "../src/mailbox-sync.ts";
-import { GatewayError } from "../src/errors.ts";
+import { connectMailbox, ensureOwner, MailSource, syncMailbox, workspaceMailboxScope } from "../src/mailbox-sync.ts";
+import { changeApplication } from "../src/workspace/applications.ts";
+import { sendTrainingExample, trainingConsent, trainingStatus } from "../src/workspace/training.ts";
+import { Attention } from "../src/attention.ts";
+import { assess, modelReviewVersion } from "../src/review/triage.js";
+import { failure, GatewayError } from "../src/errors.ts";
+import { writeConnection } from "../src/inference/system-provider.ts";
+import { Content, withInferenceCheck } from "../src/services.ts";
 import { encrypt } from "../src/privacy.ts";
-import { reviewPrincipal } from "../src/review-grant.ts";
+import { reviewPrincipal, rotateReviewCredential } from "../src/review-grant.ts";
 import { reviewKey } from "../src/review-keys.ts";
 import { authenticate } from "../src/search.ts";
 
@@ -96,7 +103,7 @@ const watched = <A>(promises: Promise<A>[]) => {
 };
 // A third connection holds a lock inside an open transaction until the test
 // releases it, so racing statements start while genuinely blocked.
-function hold(run: Run, lock: (db: Sql) => Effect.Effect<unknown, unknown, never>) {
+function hold(run: Run, lock: (db: Sql) => Effect.Effect<unknown, unknown, Sql>) {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const done = run(
@@ -303,22 +310,20 @@ test(
   "accounts, tenancy and recovery on native PostgreSQL",
   { timeout: 300_000 },
   async (t) => {
-    // Only a previously interrupted run of this file can have left these.
-    const stale = docker([
-      "ps",
-      "-aq",
-      "--filter",
-      "name=^/semality-accounts-",
-    ]);
-    if (stale) docker(["rm", "-f", ...stale.split("\n")]);
     const name = "semality-accounts-" + randomUUID();
     // The container initializes from 001-020 only, exactly as a fresh volume of
     // the release before first-party accounts did; the later migrations join
     // the same directory before the real upgrade runner asks for them.
     const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
     const staging = mkdtempSync(join(tmpdir(), "semality-accounts-"));
-    for (const file of readdirSync(migrations).filter((f) => f < "021").sort())
+    // On Linux the container's postgres user must be able to read the public SQL fixtures.
+    chmodSync(staging, 0o755);
+    const stage = (file: string) => {
       copyFileSync(join(migrations, file), join(staging, file));
+      chmodSync(join(staging, file), 0o644);
+    };
+    const files = readdirSync(migrations).filter(f => f.endsWith(".sql")).sort();
+    for (const file of files) if (file < "021") stage(file);
     docker([
       "create",
       "--name",
@@ -539,14 +544,19 @@ test(
         assert.equal(await readBearer(), before.key.wrap);
 
         // The remaining migrations join the directory the runner includes from.
-        for (const file of readdirSync(migrations).filter((f) => f >= "021").sort())
-          copyFileSync(join(migrations, file), join(staging, file));
+        for (const file of files) if (file >= "021") stage(file);
         migrate();
         psql(`ALTER ROLE gateway_dashboard LOGIN PASSWORD '${credentials.DASHBOARD_PASSWORD}'`);
         assert.equal(
           psql("SELECT to_regclass('public.user_accounts')"),
           "user_accounts",
         );
+        assert.equal(psql(`SELECT pg_get_constraintdef(oid) LIKE '%embedding_check_unavailable%'
+          FROM pg_constraint WHERE conrelid='embedding_jobs'::regclass AND conname='embedding_jobs_last_error_check'`), "t");
+        assert.equal(psql(`SELECT count(*) FROM pg_trigger WHERE tgrelid='report_runs'::regclass
+          AND tgname='discard_staged_report' AND tgqual IS NULL`), "1");
+        assert.equal(psql(`SELECT count(*) FROM pg_trigger WHERE tgrelid='user_accounts'::regclass
+          AND tgname='pause_owner_indexing'`), "1");
         assert.deepEqual(
           split(state(legacy.tenant)),
           split(before),
@@ -649,6 +659,202 @@ test(
         assert.equal(profile.recoverable, false);
       },
     );
+
+    await t.test("worker claims skip a concurrent disable and cannot lock another user's workspace through the API", async () => {
+      const check = (tenant: string) => query(db => db<{ eligible: boolean }>`
+        SELECT public.lock_index_owner(${tenant}::uuid) AS eligible`);
+      const eligible = async (tenant: string) => (await runWriter(query(db => db.withTransaction(Effect.gen(function* () {
+        yield* db`SET LOCAL statement_timeout='3s'`;
+        return yield* check(tenant);
+      })))))[0].eligible;
+      await assert.rejects(runApi(check(legacy.tenant)), pgRefusal(/permission denied/));
+      // The dashboard inherits gateway_writer for first-party workspace operations.
+      assert.equal((await runA(check(legacy.tenant)))[0].eligible, true);
+      const user = await addUser(runA, "pausing.user");
+      const own = await seedWorkspace(runA, runApi);
+      assert.equal(await eligible(own.tenant), true);
+      await runA(identity.mapWorkspace(user.id, own.tenant, own.owner));
+      const pause = hold(runB, () => identity.setStatus(user.id, actor.id, true));
+      await pause.entered;
+      try {
+        assert.equal(await eligible(own.tenant), false);
+        assert.equal(await eligible(legacy.tenant), true);
+      } finally {
+        pause.release();
+        await pause.done;
+      }
+      assert.equal(await eligible(own.tenant), false);
+      await runA(identity.setStatus(user.id, actor.id, false));
+      assert.equal(await eligible(own.tenant), true);
+    });
+
+    await t.test("a provider update and an inference handoff serialize only until fetch starts", async t => {
+      for (const run of [runApi, runWriter])
+        await assert.rejects(run(writeConnection(null)), pgRefusal(/permission denied/));
+      const respond = Promise.withResolvers<Response>();
+      let waitForSave = false;
+      let calls = 0;
+      t.mock.method(globalThis, "fetch", () => {
+        calls++;
+        return waitForSave ? respond.promise : Promise.resolve(new Response());
+      });
+      const dispatch = (run: Run, check: Effect.Effect<void>) => run(withInferenceCheck(
+        check, send => Effect.tryPromise({
+          try: () => send("https://model.invalid/"),
+          catch: () => failure(503, "inference_unavailable"),
+        }),
+      ));
+      const edit = hold(runA, () => writeConnection(null));
+      await edit.entered;
+      try {
+        for (const run of [runApi, runWriter])
+          await assert.rejects(dispatch(run, Effect.void), e => refused(e, 409, "inference_destination_changed"));
+        assert.equal(calls, 0);
+      } finally {
+        edit.release();
+        await edit.done;
+      }
+
+      waitForSave = true;
+      const checking = Promise.withResolvers<void>(), proceed = Promise.withResolvers<void>();
+      const request = dispatch(runWriter, Effect.promise(() => {
+        checking.resolve();
+        return proceed.promise;
+      }));
+      await Promise.race([checking.promise, request]);
+      const save = runB(query(db => db.withTransaction(Effect.gen(function* () {
+        yield* db`SET LOCAL statement_timeout='20s'`;
+        yield* writeConnection(null);
+        return calls;
+      }))));
+      try {
+        await blockedAt(runObserver, /UPDATE system_settings SET inference_connection/, 1);
+        proceed.resolve();
+        assert.equal(await save, 1);
+      } finally {
+        proceed.resolve();
+        respond.resolve(new Response());
+        await Promise.all([request, save]);
+      }
+    });
+
+    await t.test("account sign-out racing an OAuth callback prevents the credential write", async () => {
+      const session = await addSession(runA, claimant.id);
+      const confirm = identity.confirmMailboxSession(session, legacy.tenant, legacy.owner, Date.now() + 60_000);
+      await runA(confirm);
+      const logout = hold(runB, () => identity.deleteSession(session));
+      await logout.entered;
+      const attempt = runA(Effect.gen(function* () {
+        const source = yield* MailSource;
+        return yield* connectMailbox("hotmail", "inbox", undefined, undefined, "private", undefined,
+          { accessToken: "synthetic", refreshToken: "synthetic", confirm }).pipe(
+          Effect.provideService(MailSource, {
+            ...source, listFolders: () => Effect.succeed([{ id: "local", name: "Posteingang" }]),
+          }),
+          Effect.provideService(MailboxOwner, {
+            tenant: legacy.tenant, principalId: legacy.owner, key: storageKey, hash: null,
+          }),
+        );
+      }).pipe(Effect.provide(MailSource.live)));
+      const rejected = assert.rejects(attempt, error => refused(error, 401, "account_session_required"));
+      try {
+        await blockedAt(runObserver, /SELECT 1 FROM user_sessions s/, 1);
+      } finally {
+        logout.release();
+        await logout.done;
+        await rejected;
+      }
+      assert.equal(await runA(identity.connectionExists(legacy.tenant, "hotmail")), false);
+    });
+
+    await t.test("Microsoft 365 pauses on withdrawal and keeps private work mail out of secondary uses", async () => {
+      const { tenant, owner, key } = await seedWorkspace(runA, runApi);
+      const user = await addUser(runA, "work.owner");
+      await runA(identity.mapWorkspace(user.id, tenant, owner));
+      const session = await addSession(runA, user.id);
+      const ownerScope = { tenant, principalId: owner, key, hash: null };
+      const o = { tenant, key, token: "" };
+      const grant = (...providers: string[]) => runB(rotateReviewCredential(tenant, owner, "issue", providers));
+      const work = "microsoft365";
+      let challenge = false, revoked = false, reads = 0, reviews = 0;
+      const source = MailSource.of({
+        authorize: () => Effect.die("Native work sign-in"),
+        refresh: (_, token, kind) => {
+          assert.equal(kind, "web");
+          assert.equal(token, "work-refresh");
+          if (challenge) return failure(409, "work_sign_in_required");
+          return revoked ? failure(401, "oauth_grant_invalid") : Effect.succeed({ accessToken: "test", refreshToken: undefined });
+        },
+        listFolders: () => Effect.succeed([{ id: "box", name: "Posteingang" }]),
+        readPage: () => Effect.promise(async () => {
+          if (++reads === 1) await grant("gmail");
+          return { complete: true, cursor: "synthetic-delta", changes: [{
+            kind: "upsert" as const, id: "work-message", thread: "sample", folderIds: ["box"], names: [],
+            receivedAt: new Date(Date.now() - 3600_000).toISOString(), subject: "Fictional work review",
+            body: "Please confirm the booking today.", webLink: "https://outlook.office.com/owa/?ItemID=fictional",
+          }] };
+        }),
+        sanitize: (subject, body) => Effect.succeed({ subject, body }),
+      });
+      const run = <A, E>(effect: Effect.Effect<A, E, Sql | MailSource | Content | MailboxOwner>) => runA(effect.pipe(
+        Effect.provideService(MailSource, source), Effect.provideService(MailboxOwner, ownerScope),
+        Effect.provideService(Content, { key, model: "fixture", dimensions: 1, embed: () => Effect.die("Work embedding") }),
+        Effect.provideService(Attention, mail => {
+          reviews++;
+          return Effect.succeed({ ...assess(mail), version: modelReviewVersion });
+        }),
+      ));
+      const web = { confirm: identity.confirmMailboxSession(session, tenant, owner, Date.now() + 60_000),
+        accessToken: "synthetic", refreshToken: "work-refresh" };
+      await assert.rejects(run(connectMailbox(work)), e => refused(e, 400, "private_web_mailbox_required"));
+      await assert.rejects(run(connectMailbox(work, "inbox", undefined, undefined, "indexed", undefined, web)),
+        e => refused(e, 400, "private_web_mailbox_required"));
+      const id = await run(connectMailbox(work, "inbox", undefined, undefined, "private", undefined, web));
+      const scheduled = async () => (await runWriter(identity.accountConnections())).some(c => c.tenant === tenant && c.provider === work);
+      assert.equal(await scheduled(), false);
+      await assert.rejects(runB(query(db => db`UPDATE mailbox_connections SET oauth_client_kind='native' WHERE account_id=${id}`)),
+        pgRefusal(/mailbox_web_provider/));
+      await assert.rejects(runB(query(db => db`UPDATE accounts SET review_principal=NULL WHERE id=${id}`)),
+        pgRefusal(/microsoft365_private/));
+      const saved = () => runB(query(db => db<{id:string; envelope:string}>`SELECT id,envelope FROM private_review_items WHERE account_id=${id}`));
+      await grant("gmail", work);
+      assert.equal(await scheduled(), true);
+      await assert.rejects(run(syncMailbox(work)), e => refused(e, 409, "review_grant_required"));
+      assert.equal(await scheduled(), false);
+      assert.equal(reviews, 0);
+      assert.equal((await saved()).length, 0);
+      await grant("gmail", work);
+      await run(syncMailbox(work));
+      const [review] = await saved();
+      assert.equal(reviews, 1);
+      assert.doesNotMatch(review.envelope, /Fictional work review|outlook\.office|confirm the booking/);
+      assert.equal((await runB(query(db => db`SELECT 1 FROM messages WHERE account_id=${id}`))).length, 0);
+      const task = { id: randomUUID(), name: "All mail", provider: "any", read_filter: "any", days: 7, enabled: true, cadence: "manual" };
+      assert.equal((await runA(store.countTaskMatches(key, tenant, task))).matches, 1, "only the seeded Gmail item");
+      const orgRow = await runA(org.createOrganization("Work test", user.id, actor.id));
+      const shared = await runA(store.saveTask(org.organizationScope(orgRow, key), { ...task, id: undefined, read: "any" }));
+      await assert.rejects(runA(org.orgAction({ ...orgRow, role: "owner" }, user, {
+        action: "task.source.authorize", taskId: shared.id, version: "1", accountId: id,
+      }, key)), e => refused(e, 404, "account_unavailable"));
+      await assert.rejects(run(changeApplication(o, { action: "application.save", name: "Test", days: 1,
+        readMessages: true, accounts: [{ id, version: "1" }] }, Effect.void)), e => refused(e, 409, "application_scope_changed"));
+      const collector = { scope: "personal:" + tenant, url: "http://127.0.0.1:1/examples", destination: "test", policy: "test", token: "test" };
+      await runA(trainingConsent(o, collector, { enabled: true, policy: "test" }));
+      const consent = (await runA(trainingStatus(o, collector)))!.consent;
+      await assert.rejects(run(sendTrainingExample(o, collector, { approved: true, source: "mailbox", consent, id: randomUUID(),
+        accountId: id, messageId: review.id, input: "fictional", emailType: "correspondence", label: "attention", priority: "high",
+        recommendedAction: "reply" })), e => refused(e, 403, "training_source_ineligible"));
+      challenge = true;
+      await assert.rejects(run(syncMailbox(work)), e => refused(e, 409, "work_sign_in_required"));
+      assert.equal(await runB(identity.connectionExists(tenant, work)), true);
+      assert.deepEqual(await saved(), [review]);
+      challenge = false;
+      revoked = true;
+      await assert.rejects(run(workspaceMailboxScope(work)), e => refused(e, 401, "oauth_grant_invalid"));
+      assert.equal(await runB(identity.connectionExists(tenant, work)), false);
+      assert.equal((await saved()).length, 0);
+      assert.equal(await runB(identity.connectionExists(tenant, "gmail")), true);
+    });
 
     await t.test(
       "gateway_api cannot read or write identity, recovery or organization tables",

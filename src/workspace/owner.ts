@@ -8,6 +8,18 @@ import {
   Redacted,
 } from "effect";
 import { failure, type GatewayError } from "../errors.ts";
+import type { SqlClient } from "effect/sql/SqlClient";
+
+// Unclaimed installations have no user_workspaces row and remain eligible.
+export const disabledWorkspaces = (db: SqlClient) =>
+  db`SELECT w.tenant_id FROM user_workspaces w JOIN user_accounts u ON u.id=w.user_id WHERE u.disabled_at IS NOT NULL`;
+
+// Work mail needs a separate owner grant even when another mailbox already has a review key.
+export const workAwaitingReview = (db: SqlClient) =>
+  db`SELECT c.tenant_id,c.account_id FROM mailbox_connections c
+    JOIN accounts a ON (a.tenant_id,a.id)=(c.tenant_id,c.account_id)
+    WHERE c.provider='microsoft365' AND NOT EXISTS (SELECT FROM access_grants g WHERE g.read_messages AND
+      (g.tenant_id,g.account_id,g.collection_id,g.principal_id)=(c.tenant_id,c.account_id,c.collection_id,a.review_principal))`;
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // The mailbox actor for one execution. Account mode provides it per request from

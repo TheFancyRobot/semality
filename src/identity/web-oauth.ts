@@ -1,253 +1,118 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Effect } from "effect";
 import { failure } from "../errors.ts";
-import { readBody } from "../http.ts";
-import {
-  webAuthorizeUrl,
-  webExchange,
-  webRedirectUri,
-  type Provider,
-} from "../providers/oauth.ts";
 import { connectMailbox } from "../mailbox-sync.ts";
-import * as store from "../workspace/store.ts";
-import { scoped, type WorkspaceEnv } from "../workspace/actions.ts";
-import { MailboxOwner, type OwnerScope } from "../workspace/owner.ts";
-import { opaqueToken, sha256Digest } from "./auth.ts";
-import type { IdentityConfig } from "./auth.ts";
-import type { Principal } from "./routes.ts";
-import * as identity from "./store.ts";
+import { mailboxProviders, webAuthorizeUrl, webExchange, webRedirectUri, type Provider } from "../providers/oauth.ts";
+import { scoped, type Runner } from "../workspace/actions.ts";
+import type { OwnerScope } from "../workspace/owner.ts";
+import { constantTimeEquals, isOpaqueToken, opaqueToken, parseSessionCookie, sha256Digest, type IdentityConfig } from "./auth.ts";
+import { confirmMailboxSession, connectionExists } from "./store.ts";
 
-// The dashboard runner provides services, the mail source and SQL; mailbox code
-// needs all three.
-type DashboardRunner = <A, E>(
-  effect: Effect.Effect<A, E, WorkspaceEnv>,
-  signal?: AbortSignal,
-) => Promise<A>;
-// Only one pending attempt per workspace and provider. The provider's state
-// parameter carries a random single-use token; a separate random value binds the
-// exchange to the browser that started it, so a copied state cannot be redeemed.
 type Pending = {
   digest: Buffer;
   binding: string;
-  user: string;
-  tenant: string;
+  registration: string;
   scope: OwnerScope;
-  provider: Provider;
   verifier: string;
   session: Buffer;
   expires: number;
+  exchanging: boolean;
 };
-export type WebOAuth = {
-  start: (
-    req: IncomingMessage,
-    res: ServerResponse,
-    principal: Principal,
-  ) => Promise<void>;
-  callback: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
-  pending: <A>(provider: Provider, tenant: string, run: (p: Pending) => A) => A | undefined;
-};
-const bindingName = (provider: Provider) =>
-  "semality_oauth_" + provider;
-// Path is scoped to the exact callback route so the nonce only travels there.
-const bindingCookie = (
-  config: IdentityConfig,
-  provider: Provider,
-  value: string,
-) =>
-  `${bindingName(provider)}=${value}; Path=/api/account/oauth/${provider}/callback; HttpOnly; SameSite=Lax; Max-Age=300` +
-  (config.secure ? "; Secure" : "");
-const bindingOf = (req: IncomingMessage, provider: Provider) =>
-  (req.headers.cookie ?? "")
-    .split(/;\s*/)
-    .filter((entry) => entry.startsWith(bindingName(provider) + "="))
-    .map((entry) => entry.slice(bindingName(provider).length + 1));
-export function createWebOAuth(deps: {
-  config: IdentityConfig;
-  run: DashboardRunner;
-  gatewayPort: number;
-  personal: (
-    userId: string,
-  ) => Promise<{ tenant: string; owner: string; key: Buffer }>;
-  storageKey: Buffer;
-}): WebOAuth {
-  const { config, run } = deps;
+
+const confirmSession = (row: Pending) =>
+  confirmMailboxSession(row.session, row.scope.tenant, row.scope.principalId, row.expires);
+
+export function createWebOAuth(config: IdentityConfig, run: Runner) {
   const pending = new Map<string, Pending>();
   const key = (tenant: string, provider: Provider) => tenant + "/" + provider;
-  const sweep = () => {
+  const bindingName = (provider: Provider) => "semality_oauth_" + provider;
+  const bindingCookie = (provider: Provider, value: string) =>
+    `${bindingName(provider)}=${value}; Path=/api/account/oauth/${provider}/callback; HttpOnly; SameSite=Lax; Max-Age=${value ? 300 : 0}` +
+    (config.secure ? "; Secure" : "");
+  function sweep() {
     const now = Date.now();
     for (const [id, row] of pending)
       if (row.expires <= now) pending.delete(id);
-  };
-  async function start(req: IncomingMessage, res: ServerResponse, principal: Principal) {
-    const body = await readBody(req);
-    if (!body || typeof body !== "object" || Array.isArray(body))
-      throw failure(400, "invalid_request");
-    const f = body as Record<string, unknown>;
-    if (f.action !== "mailbox.connect") throw failure(400, "unknown_action");
-    const provider = store.choice(f.provider, ["gmail", "hotmail"] as const);
+  }
+  function connections(tenant: string) {
+    const result: Record<string, { active: true }> = {};
+    for (const provider of mailboxProviders) {
+      const row = pending.get(key(tenant, provider));
+      if (row && row.expires > Date.now()) result[provider] = { active: true };
+    }
+    return result;
+  }
+  async function start(req: IncomingMessage, res: ServerResponse, scope: OwnerScope, provider: Provider) {
+    const session = parseSessionCookie(req, config);
+    if (!session) throw failure(401, "account_session_required");
     sweep();
-    const mapping = await deps.personal(principal.id);
-    // At most one pending attempt per workspace and provider; a new start
-    // replaces an abandoned one instead of queueing it.
-    pending.delete(key(mapping.tenant, provider));
-    if (await run(identity.connectionExists(mapping.tenant, provider)))
+    if (await run(connectionExists(scope.tenant, provider)))
       throw failure(409, "already_connected");
     const state = opaqueToken();
-    const binding = opaqueToken();
     const verifier = randomBytes(32).toString("base64url");
+    const { url, binding: registration } = await run(webAuthorizeUrl(provider, {
+      redirectUri: webRedirectUri(provider, config.origin),
+      state,
+      verifier,
+    }));
     const row: Pending = {
       digest: sha256Digest(state),
-      binding,
-      user: principal.id,
-      tenant: mapping.tenant,
-      scope: {
-        tenant: mapping.tenant,
-        principalId: mapping.owner,
-        key: deps.storageKey,
-        hash: null,
-      },
-      provider,
+      binding: opaqueToken(),
+      registration,
+      scope,
       verifier,
-      session: sha256Digest(
-        (req.headers.cookie ?? "").match(
-          new RegExp(config.cookie + "=([A-Za-z0-9_-]{43})"),
-        )?.[1] ?? "",
-      ),
+      session,
       expires: Date.now() + 5 * 60_000,
+      exchanging: false,
     };
-    pending.set(key(mapping.tenant, provider), row);
-    const url = await run(
-      webAuthorizeUrl(provider, {
-        redirectUri: webRedirectUri(provider, config.origin),
-        state,
-        verifier,
-      }),
-    );
-    res.setHeader("set-cookie", bindingCookie(config, provider, binding));
-    return json(res, { url });
+    await run(confirmSession(row));
+    const id = key(scope.tenant, provider);
+    if (pending.get(id)?.exchanging) throw failure(409, "connection_in_progress");
+    pending.set(id, row);
+    res.setHeader("set-cookie", bindingCookie(provider, row.binding));
+    return { url };
   }
-  async function callback(req: IncomingMessage, res: ServerResponse) {
+  async function finish(req: IncomingMessage, res: ServerResponse, provider: Provider) {
     sweep();
-    const path = (req.url ?? "").split("?")[0] ?? "";
-    const provider: Provider = path.endsWith("/gmail/callback")
-      ? "gmail"
-      : path.endsWith("/hotmail/callback")
-        ? "hotmail"
-        : ("" as Provider);
-    const route = "/api/account/oauth/" + provider + "/callback";
-    // Exact route and Host, or nothing is consumed.
-    if (!provider || path !== route) throw failure(404, "not_found");
-    const params = new URLSearchParams((req.url ?? "").slice(route.length + 1));
+    const params = new URL(req.url!, config.origin).searchParams;
     const states = params.getAll("state");
     const codes = params.getAll("code");
     const denial = params.has("error");
-    if (states.length !== 1 || (codes.length !== 1 && !denial) || (codes.length === 1 && denial))
+    if (states.length !== 1 || !isOpaqueToken(states[0]) ||
+        (denial ? codes.length !== 0 : codes.length !== 1 || !codes[0]))
       throw failure(400, "invalid_oauth_callback");
-    const digest = sha256Digest(states[0]!);
-    const match = [...pending.values()].find((row) =>
-      row.digest.length === digest.length &&
-      row.digest.every((byte, i) => byte === digest[i]) &&
-      row.provider === provider,
-    );
-    const bindings = bindingOf(req, provider);
-    // The nonce cookie must accompany state: state alone can be copied to
-    // another browser, and clearing it only happens after valid browser binding.
-    if (
-      !match ||
-      bindings.length !== 1 ||
-      bindings[0] !== match.binding ||
-      match.expires <= Date.now()
-    ) {
-      if (match) pending.delete(key(match.tenant, provider));
+    const digest = sha256Digest(states[0]);
+    const match = [...pending.values()].find(row => constantTimeEquals(row.digest, digest));
+    const prefix = bindingName(provider) + "=";
+    const bindings = (req.headers.cookie ?? "").split(/;\s*/).filter(c => c.startsWith(prefix));
+    if (!match || pending.get(key(match.scope.tenant, provider)) !== match || match.exchanging ||
+        bindings.length !== 1 || bindings[0] !== prefix + match.binding)
       throw failure(400, "invalid_oauth_callback");
-    }
-    // Revalidate the bound session before exchange.
-    const live = await run(identity.sessionAlive(match.session));
-    if (!live) {
-      pending.delete(key(match.tenant, provider));
-      throw failure(401, "account_session_required");
-    }
-    pending.delete(key(match.tenant, provider));
-    clearBinding(res, config, provider);
-    if (denial) throw failure(400, "oauth_consent_denied");
-    const reply = await run(
-      webExchange(provider, {
-        code: codes[0]!,
+    // Consume before the first await. Keep the pending signal until commit.
+    match.exchanging = true;
+    const id = key(match.scope.tenant, provider);
+    try {
+      res.setHeader("set-cookie", bindingCookie(provider, ""));
+      if (denial) throw failure(400, "oauth_consent_denied");
+      const confirm = confirmSession(match);
+      await run(confirm);
+      const tokens = await run(webExchange(provider, {
+        code: codes[0],
         redirectUri: webRedirectUri(provider, config.origin),
         verifier: match.verifier,
-      }),
-    );
-    // Scope and user are rechecked, and the connection write happens under the
-    // same stored owner scope, so a changed mapping cannot be linked.
-    const mapping = await deps.personal(match.user);
-    if (mapping.tenant !== match.tenant || mapping.owner !== match.scope.principalId)
-      throw failure(409, "workspace_changed");
-    if (!(await run(identity.sessionAlive(match.session))))
-      throw failure(401, "account_session_required");
-    await run(
-      scoped(
-        connectMailbox(
-          provider,
-          undefined,
-          ["INBOX"],
-          undefined,
-          "private",
-          undefined,
-          "web",
-          reply.refreshToken,
-        ),
-        match.scope,
-      ),
-    );
-    // The redirect carries no code, state or token, only the destination.
-    res
-      .writeHead(302, {
-        location: "/dashboard/integrations",
-        "cache-control": "no-store",
-        "referrer-policy": "no-referrer",
-      })
-      .end();
+        binding: match.registration,
+      }));
+      await run(confirm);
+      await run(scoped(connectMailbox(provider, "inbox", undefined, undefined, "private", undefined,
+        { ...tokens, confirm }), match.scope));
+    } finally {
+      if (pending.get(id) === match) pending.delete(id);
+    }
   }
-  return {
-    start,
-    callback,
-    pending: (provider, tenant, use) => {
-      const row = pending.get(key(tenant, provider));
-      return row && row.expires > Date.now() ? use(row) : undefined;
-    },
+  // Never include a code, provider error, state or token in the redirect.
+  const callback = (provider: Provider) => async (req: IncomingMessage, res: ServerResponse) => {
+    const failed = await finish(req, res, provider).then(() => false, () => true);
+    res.writeHead(302, { location: "/dashboard/integrations" + (failed ? "?error=1" : "") }).end();
   };
+  return { start, connections, callback };
 }
-const json = (res: ServerResponse, data: unknown) => {
-  res
-    .writeHead(200, { "content-type": "application/json; charset=utf-8" })
-    .end(JSON.stringify(data));
-};
-const clearBinding = (
-  res: ServerResponse,
-  config: IdentityConfig,
-  provider: Provider,
-) => {
-  res.appendHeader(
-    "set-cookie",
-    `${bindingName(provider)}=; Path=/api/account/oauth/${provider}/callback; HttpOnly; SameSite=Lax; Max-Age=0` +
-      (config.secure ? "; Secure" : ""),
-  );
-};
-export const oauthRoutes = (
-  oauth: WebOAuth,
-  authenticate: (req: IncomingMessage) => Promise<Principal | null>,
-): Record<string, Record<string, (req: IncomingMessage, res: ServerResponse) => Promise<void>>> => ({
-  GET: {
-    "/api/account/oauth/gmail/callback": oauth.callback,
-    "/api/account/oauth/hotmail/callback": oauth.callback,
-  },
-  POST: {
-    "/api/account/oauth/connect": async (req, res) => {
-      const principal = await authenticate(req);
-      if (!principal) throw failure(401, "account_session_required");
-      return oauth.start(req, res, principal);
-    },
-  },
-});
-export type { OwnerScope };

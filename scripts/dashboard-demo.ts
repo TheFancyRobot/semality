@@ -39,7 +39,7 @@ import { reviewSamples } from "./review-samples.ts";
 
 export async function openDashboardDemo(
   port: number,
-  options: { background?: boolean; fixtureAttention?: boolean; preview?: typeof import("../src/providers/mailbox.ts").readOriginalPreview } = {},
+  options: { background?: boolean; fixtureAttention?: boolean; preview?: typeof import("../src/providers/mailbox.ts").readOriginalPreview; resumeImport?: Promise<void> } = {},
 ) {
   const config = {
     CONTENT_KEY: randomBytes(32).toString("hex"),
@@ -63,6 +63,8 @@ export async function openDashboardDemo(
       folderIds: ["INBOX"],
     }),
   );
+  const paused = new MailboxError({ code: "provider_unavailable" });
+  let pauseOnce = !!options.resumeImport;
   const source = Layer.succeed(MailSource, {
     preview: options.preview ?? ((_provider,_token,_received,matches,selection,allowed,cutoff) => {
       const row = records.find(r => matches(r.id));
@@ -77,17 +79,19 @@ export async function openDashboardDemo(
         accessToken: "fictional-access",
         refreshToken: undefined,
       }),
-    listFolders: () =>
+    listFolders: (_provider, _token, inboxOnly) =>
       Effect.succeed([
         { id: "INBOX", name: "Inbox" },
-        { id: "archive", name: "Archive" },
+        ...inboxOnly ? [] : [{ id: "archive", name: "Archive" }],
       ]),
-    readPage: (provider, _token, cursor) =>
-      Effect.succeed({
-        changes: provider === "gmail" && !cursor ? records : [],
-        cursor: "sample-current",
-        complete: true,
-      }),
+    readPage: (provider, _token, cursor) => {
+      if (provider === "gmail" && options.resumeImport) {
+        if (!cursor) return Effect.succeed({ changes: records.slice(0, 3), cursor: "partial", complete: false });
+        if (cursor === "partial") return pauseOnce ? Effect.fail(paused)
+          : Effect.succeed({ changes: records.slice(3), cursor: "sample-current", complete: true });
+      }
+      return Effect.succeed({ changes: provider === "gmail" && !cursor ? records : [], cursor: "sample-current", complete: true });
+    },
     sanitize: (subject, body) => Effect.succeed({ subject, body }),
   });
   const { db, services } = await openEmbeddedDemo(options);
@@ -157,7 +161,14 @@ export async function openDashboardDemo(
               msg,
             );
         if (account.sync_state === "pending") {
-          await run(syncMailbox(account.provider));
+          // The embedded runner wraps each invocation in one transaction. Pause between runs so page one is visible.
+          const sync = syncMailbox(account.provider);
+          const result = await run(sync.pipe(Effect.catchIf(error => error === paused, () => Effect.succeed(null))));
+          if (!result) {
+            await options.resumeImport;
+            pauseOnce = false;
+            await run(sync);
+          }
           if (firstImport && account.provider === "gmail") {
             firstImport = false;
             await run(runTask(o, task.id)).catch(() => {
@@ -187,6 +198,7 @@ export async function openDashboardDemo(
       o,
       task,
       port: portOf(app.server),
+      gatewayPort: portOf(api.server),
       close: async () => {
         clearInterval(timer);
         await active;

@@ -1,4 +1,6 @@
 // Review display helpers and rule-based fixtures. Production triage runs in attention.ts.
+import { messageSections } from "./conversation.js";
+
 export const modelReviewVersion = 4;
 export const kinds = {
   pending: { label: "Awaiting classification", icon: "inbox" },
@@ -35,8 +37,6 @@ const due =
   /\b(?:by|before|no later than)\s+(?:(?:the )?end of (?:the )?day|(?:this |next )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|today|tomorrow|noon|midnight|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}|\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,4})?|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/i;
 const resolved =
   /\b(?:no longer|already (?:resolved|approved|handled)|please (?:ignore|disregard)|no (?:action|reply|response) (?:is )?(?:needed|required))\b/i;
-const quoted =
-  /^\s*(?:>|On .+ wrote:|[- ]*(?:Original|Forwarded) Message[- :]*$)/im;
 const automated =
   /\b(?:unsubscribe|manage your preferences|view (?:this |the )?email in your browser)\b/i;
 const offersHelp =
@@ -111,7 +111,10 @@ export function assess(source) {
     return { ...checked, clipped: saved.clipped || checked.clipped };
   }
   const text = source.body || "";
-  const unquoted = text.split(quoted, 1)[0];
+  const sections = messageSections(text);
+  if (!sections) return {kind:"uncertain", field:"Message", passage:"", deadline:"", clipped:true,
+    hint:"Too many quoted sections to assess this message."};
+  const unquoted = sections.filter(s => !s.quoted).map(s => s.text).join("\n");
   const clipped = unquoted.length > 16000;
   const scanned = unquoted.slice(0, 16000);
   const excerpts = (scanned.match(/[^\n.!?]+(?:[.!?]+(?=\s|$)|(?=\n|$))|[^\n]+/g) ?? [])
@@ -180,7 +183,7 @@ export function assess(source) {
     uncertain ||
     timings.size > 1 ||
     (cancel && evidence) ||
-    (!unquoted.trim() && quoted.test(text))
+    (!unquoted && sections.length > 0)
   ) {
     kind = "uncertain";
     passage = uncertain ?? cancel ?? evidence;

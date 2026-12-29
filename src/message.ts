@@ -10,7 +10,8 @@ import {
 } from "./classifier.ts";
 import { authenticate } from "./search.ts";
 import { decrypt, open } from "./privacy.ts";
-import { Content, failure } from "./services.ts";
+import { openOriginal } from "./mail-projection.ts";
+import { Content, failure, withInferenceCheck } from "./services.ts";
 import {
   attentionIdentity,
   indexedAttentionPolicy,
@@ -27,6 +28,10 @@ export const MessageResult = Schema.Struct({
   receivedAt: Schema.String,
   subject: Schema.String,
   body: Schema.String,
+  citation: Schema.optionalKey(Schema.Struct({
+    provider: Schema.Literals(["gmail", "hotmail"]),
+    url: Schema.String,
+  })),
   provenance: Schema.Struct({
     source: Schema.Literal("message"),
     projection: Schema.Literal("redacted"),
@@ -48,6 +53,7 @@ export const ReviewSource = Schema.Struct({
     ]),
     model: Schema.optionalKey(Schema.String),
     assessmentPending: Schema.optionalKey(Schema.Literal(true)),
+    missingVerdict: Schema.optionalKey(Schema.Literal(true)),
     headline: Schema.optionalKey(Schema.String),
     condition: Schema.optionalKey(Schema.String),
     copyFingerprint: Schema.optionalKey(Schema.String),
@@ -71,7 +77,7 @@ export const ReviewSource = Schema.Struct({
       action: Schema.optionalKey(Schema.String),
     }),
   ),
-  retentionDeadline: Schema.Null,
+  retentionDeadline: Schema.NullOr(Schema.String),
 });
 
 const messageAccess = (token: string, allowReview = false) =>
@@ -102,12 +108,15 @@ const ReviewBatch = Schema.Array(MessageRequest).check(
 );
 type StoredMessage = {
   cache_revision: string | null;
+  retention_until: string | null;
   account_id: string;
   id: string;
   thread_id: string;
   received: string;
   revision: number;
   payload: string;
+  provider: string;
+  original_box: string | null;
   category_labels: string[] | null;
   reviewed_labels: string | null;
   attention_box: string | null;
@@ -130,14 +139,20 @@ const readMessages = (
       Effect.gen(function* () {
         const { actor, canRead } = yield* messageAccess(token, review);
         if (!canRead) return yield* failure(403, "missing_capability");
+        // Start with the bounded references even before PostgreSQL has import statistics.
         const rows = yield* db<StoredMessage>`
         SELECT ${cache ? queueRevision(db,false) : db`NULL`} AS cache_revision,m.account_id,m.id,m.thread_id,m.received_at::text AS received,m.revision,m.payload,m.category_labels,
-          m.attention_box,m.attention_policy,CASE WHEN m.label_principal=${actor.principal_id} THEN m.reviewed_labels END AS reviewed_labels
-        FROM messages m WHERE m.tenant_id=${actor.tenant_id} AND (m.account_id,m.id) IN
-          (SELECT (r->>'accountId')::uuid,(r->>'messageId')::uuid FROM jsonb_array_elements(${JSON.stringify(refs)}::jsonb) r)
-          AND EXISTS (SELECT FROM members x JOIN access_grants g USING (tenant_id,account_id,collection_id)
-            WHERE (x.tenant_id,x.account_id,x.message_id)=(m.tenant_id,m.account_id,m.id)
-            AND g.principal_id=${actor.principal_id} AND g.read_messages)`;
+          a.provider,m.original_box,m.retention_until::text,m.attention_box,m.attention_policy,CASE WHEN m.label_principal=${actor.principal_id} THEN m.reviewed_labels END AS reviewed_labels
+        FROM (SELECT DISTINCT (r->>'accountId')::uuid AS account_id,(r->>'messageId')::uuid AS id
+              FROM jsonb_array_elements(${JSON.stringify(refs)}::jsonb) r) requested
+        CROSS JOIN LATERAL (
+          SELECT * FROM messages m
+          WHERE (m.tenant_id,m.account_id,m.id)=(${actor.tenant_id},requested.account_id,requested.id)
+            AND EXISTS (SELECT FROM members x JOIN access_grants g USING (tenant_id,account_id,collection_id)
+              WHERE (x.tenant_id,x.account_id,x.message_id)=(m.tenant_id,m.account_id,m.id)
+              AND g.principal_id=${actor.principal_id} AND g.read_messages)
+          LIMIT 1
+        ) m JOIN accounts a ON (a.tenant_id,a.id)=(m.tenant_id,m.account_id)`;
         const sources = [];
         for (const row of rows) {
           const identity = [
@@ -214,6 +229,10 @@ const readMessages = (
                 };
           sources.push({
             message,
+            provider: row.provider,
+            retentionDeadline: row.retention_until && new Date(row.retention_until).toISOString(),
+            original: row.original_box,
+            identity,
             payload,
             sealed: row.payload,
             cacheKey: row.cache_revision && queueCacheKey(key,token,row.account_id,row.id,row.cache_revision),
@@ -243,7 +262,13 @@ const readMessage = (token: string, input: unknown, review = false) =>
   });
 
 export const getMessage = (token: string, input: unknown) =>
-  readMessage(token, input).pipe(Effect.map(({ message }) => message));
+  Effect.gen(function* () {
+    const { message, provider, original, identity } = yield* readMessage(token, input);
+    if (!original || (provider !== "gmail" && provider !== "hotmail")) return message;
+    const { key } = yield* Content;
+    const url = openOriginal(key, provider, identity, original);
+    return url ? { ...message, citation: { provider, url } } : message;
+  });
 
 const reviewSource = ({
   message,
@@ -251,6 +276,7 @@ const reviewSource = ({
   sourceVersion,
   categories,
   humanLabels,
+  retentionDeadline,
   review,
 }: Effect.Success<ReturnType<typeof readMessage>>) =>
   Schema.decodeUnknownEffect(ReviewSource)({
@@ -260,7 +286,7 @@ const reviewSource = ({
     review,
     ...(payload.providerPromotion && { providerPromotion: true }),
     sourceVersion,
-    retentionDeadline: null,
+    retentionDeadline,
   });
 
 export const getReviewSource = (token: string, input: unknown) =>
@@ -299,13 +325,22 @@ export const classifyMessage = (token: string, input: unknown) =>
     );
     const ref = { accountId, messageId };
     const { payload, tenant, sealed } = yield* readMessage(token, ref);
-    const classification = yield* Effect.flatMap(Classifier, (c) =>
-      c.classify(payload, method, tenant),
-    ).pipe(Effect.provide(Classifier.layer));
-    const [current] = yield* readMessages(token, [ref], false, { tenant, sealed });
-    if (!current) return yield* failure(404, "message_unavailable");
+    const check = Effect.gen(function* () {
+      const [current] = yield* readMessages(token, [ref], false, { tenant, sealed });
+      if (!current) return yield* failure(404, "message_unavailable");
+      return current.message.provenance;
+    });
+    const classification = yield* Classifier.use(service => Effect.gen(function* () {
+      const classifier = service.current ? yield* service.current : service;
+      const beforeSend = Effect.gen(function* () {
+        if (service.current && classifier !== (yield* service.current))
+          return yield* failure(409, "inference_destination_changed");
+        yield* check;
+      });
+      return yield* withInferenceCheck(beforeSend, send => classifier.classify(payload, method, tenant, send));
+    })).pipe(Effect.provide(Classifier.layer));
     return yield* Schema.decodeUnknownEffect(ClassifyMessageResult)({
       ...classification,
-      provenance: current.message.provenance,
+      provenance: yield* check,
     });
   });

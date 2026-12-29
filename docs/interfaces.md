@@ -1,5 +1,7 @@
 # Public interfaces for review
 
+The [self-hosted app access candidate](applications.md) documents named bearer credentials, limits and source links. The running gateway serves its implemented contract at `GET /openapi.json`. The broader REST and MCP lists below include proposals.
+
 ## Shared search contract
 
 The [draft OpenAPI operation](contracts/search.openapi.yaml) defines the search wire format. MCP uses its SearchRequest and SearchResult schemas for tool input and structured output. In implementation, generate these representations from a single set of Effect Schemas and compare them to reviewed contract fixtures. A bounded page of hits can have complete corpus coverage even when another result page is available.
@@ -8,7 +10,11 @@ The [draft OpenAPI operation](contracts/search.openapi.yaml) defines the search 
 
 For account-managed workspaces, send `POST /v1/search` to the dashboard origin (locally `http://127.0.0.1:3473`). Same-origin requests use the sign-in session cookie, `Content-Type: application/json`, and `X-Semality-Workspace: 1`. The dashboard forwards the search to the loopback gateway, which resolves the live session to the personal workspace owner and applies the existing collection grants. For example, send `{"query":"invoice","mode":"keyword","limit":25}`. Standalone REST and MCP consumers use their existing bearer credentials.
 
-Keyword search uses the caller's terms against the authorized local index. Only an explicit keyword request in a signed-in owner session can match raw mail stored after a redaction opt-out. Semantic and hybrid search mask recognized secrets and run the query through the local PII analyzer before embedding. If the analyzer fails, hybrid search reports keyword-only coverage over eligible redacted mail and semantic-only search returns an availability error. [Release privacy policy](security.md#model-inputs-for-the-first-public-release)
+Keyword search uses the caller's terms against the authorized local index. Only an explicit keyword request in a signed-in owner session can match raw mail stored after a redaction opt-out. Semantic and hybrid search mask recognized secrets and run the query through the local PII analyzer before embedding. The candidate rechecks the search principal and model destination at each outbound request. Revoked access stops the search even when the model asks for smaller inputs. If the analyzer fails, hybrid search reports keyword-only coverage over eligible redacted mail and semantic-only search returns an availability error. [Release privacy policy](security.md#model-inputs-for-the-first-public-release)
+
+Search embeddings and model classification share a final settings check. A concurrent settings update can return HTTP 409 with `inference_destination_changed`. Retry after the update finishes. HTTP 503 with `inference_check_unavailable` means the gateway could not run the check. MCP returns the same codes as tool errors. Both stop the request without a keyword or rules fallback.
+
+If masking leaves only privacy markers and punctuation, the candidate sends no embedding request. Hybrid search returns local keyword results with `effectiveMode` set to `keyword`, `completeForRequestedMode` set to `false` and `semantic_query_redacted` in the account's `reasons`. With semantic-only search, REST returns HTTP 422 and MCP returns a tool error with the same code. Ask for a topic, product or reference. Repeating the identical query cannot recover the masked term.
 
 [Example request and response](contracts/search-example.json) shows one synthetic query across both providers. Identifiers are gateway UUIDs. Results include source account, stable message/thread IDs, excerpt, time, and projection provenance. Grouped results count and display only visible messages. Exact rank scores, raw embeddings and provider IDs are internal.
 
@@ -22,7 +28,7 @@ Use signed or server-side opaque pagination bound to principal, normalized query
 
 `GET /v1/accounts/{accountId}/messages/{messageId}` and MCP `get_email({accountId, messageId})` share an application service. Both IDs are gateway UUIDs. The service returns the source account, message and thread IDs, received time, redacted subject and body, and redaction provenance. Each read requires explicit read permission on a collection containing that message. The service commits a disclosure audit before returning content. Search access alone cannot authorize a full-body read. MCP lists the tool only while a read grant exists and rechecks the grant on invocation. Reading requires neither a model nor a provider connection.
 
-`POST /v1/classify` and MCP `classify_email` classify a single readable message using the same read grant and audit as `get_email`. Supply `accountId`, `messageId`, and an optional `method` of `auto` (default), `regex`, or `llm`. The deployment can lock classification to either single method. The result includes labels, classification source, address rule coverage, and the message's redaction provenance.
+`POST /v1/classify` and MCP `classify_email` classify a single readable message using the same read grant and audit as `get_email`. Supply `accountId`, `messageId`, and an optional `method` of `auto` (default), `regex`, or `llm`. The deployment can lock classification to either single method. The result includes labels, classification source, address rule coverage, and the message's redaction provenance. For a model request the candidate rechecks the caller and source after provider credentials are ready, then again before returning the result. A failed check stops classification, including automatic fallback. Access can change between the last database check and dispatch. A request already sent cannot be recalled.
 
 ## Chronological message listing
 
@@ -44,7 +50,7 @@ A queue client can request `queueCache: true` on the listing. Each currently rea
 
 ## Versioned sources for applications
 
-The local review requests `GET /v1/accounts/{accountId}/messages/{messageId}?projection=redacted`. With a review credential, MCP `get_email` uses the same versioned source read. All message reads check the message-read grant and authenticated positive redaction flag in one audited transaction. Raw, unmarked and unavailable sources receive the same 404 when the caller has a read grant. The review response includes an opaque `sourceVersion` and `retentionDeadline: null`. The first-party app keeps edits in memory and checks the source version before copying. A review credential is restricted to listing and versioned source reads.
+The local review requests `GET /v1/accounts/{accountId}/messages/{messageId}?projection=redacted`. With a review credential, MCP `get_email` uses the same versioned source read. All message reads check the message-read grant and authenticated positive redaction flag in one audited transaction. Raw, unmarked and unavailable sources receive the same 404 when the caller has a read grant. The candidate review response includes an opaque `sourceVersion` and a `retentionDeadline` UTC timestamp. The latter is null for indexed mail without a rolling limit and omitted from an unlimited private envelope. A deadline is an upper bound. The source can become unavailable earlier. The first-party app keeps edits in memory and checks the source version before copying. A review credential is restricted to listing and versioned source reads.
 
 Durable work requires an effective retention deadline. A saved result expires at the earliest deadline among its sources. Reopening it requires a fresh authorized read of each source. A changed version invalidates the result and a withdrawn grant makes it unavailable. [Application architecture](architecture.md#applications-on-the-gateway)
 

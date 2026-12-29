@@ -36,7 +36,7 @@ export function systemBackend(connection: Connection, model: string, task: "chat
   const identity = JSON.stringify([connection.protocol, createHash("sha256").update(connection.baseUrl).digest("hex"), model]);
   const native: CloudAdapter = {
     identity,
-    async findings({ system, email, schema, format, maxTokens }, signal) {
+    async findings({ system, email, schema, format, maxTokens }, signal, send = globalThis.fetch) {
       if (!model) throw failure(503, "chat_model_unconfigured");
       const responseFormat = format === "schema"
         ? { type: "json_schema", json_schema: { name: "result", strict: true, schema } }
@@ -52,14 +52,16 @@ export function systemBackend(connection: Connection, model: string, task: "chat
         ],
       }).pipe(
         Effect.provide(languageModel),
+        Effect.provideService(FetchHttpClient.Fetch, send),
       ), signal, "chat");
       return JSON.parse(result.text);
     },
-    async embed(input, _purpose, signal) {
+    async embed(input, _purpose, signal, send = globalThis.fetch) {
       if (!model || connection.protocol === "anthropic") throw failure(503, "embedding_model_unconfigured");
       const result = await runProvider(EmbeddingModel.EmbeddingModel.use(service => service.embed(input)).pipe(
         Effect.provide(OpenAiEmbeddingModel.layer({ model })),
         Effect.provide(client),
+        Effect.provideService(FetchHttpClient.Fetch, send),
       ), signal, "embedding");
       return result.vector;
     },

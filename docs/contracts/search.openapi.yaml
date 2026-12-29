@@ -66,11 +66,11 @@ paths:
         '403':
           description: Missing message-read permission or method forbidden by deployment
         '503':
-          description: Required classification model unavailable
+          description: Required classification model or inference check unavailable
         '404':
           description: Message unavailable
         '409':
-          description: The source changed during classification
+          description: The source or inference settings changed during classification
   /v1/search:
     post:
       operationId: searchEmails
@@ -90,6 +90,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SearchResult'
+        '409':
+          description: Inference settings changed during search
+        '503':
+          description: Required inference check unavailable
+        '422':
+          description: Semantic search has only redaction markers left. Add a product, reference or topic.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         default:
           description: Request failed before a search result could be returned
           content:
@@ -191,7 +201,7 @@ components:
           type: array
           uniqueItems: true
           items:
-            enum: [import_in_progress, stale_checkpoint, history_start_limit, limited_provider_coverage, semantic_index_unavailable, semantic_index_partial, category_index_partial, retention_window, messages_unavailable, approval_required, provider_unavailable]
+            enum: [import_in_progress, stale_checkpoint, history_start_limit, limited_provider_coverage, semantic_index_unavailable, semantic_query_redacted, semantic_index_partial, category_index_partial, retention_window, messages_unavailable, approval_required, provider_unavailable]
     SearchResult:
       type: object
       additionalProperties: false

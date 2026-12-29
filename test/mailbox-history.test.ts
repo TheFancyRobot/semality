@@ -9,6 +9,9 @@ import {
   editMailboxHistory,
   getMailboxFolders,
   getMailboxHistory,
+  expireMail,
+  workspaceMailboxScope,
+  updateMailboxScope,
   MailSource,
   syncMailbox,
 } from "../src/mailbox-sync.ts";
@@ -63,6 +66,7 @@ test(
       since: string | null;
     }[] = [];
     const sanitized: string[] = [];
+    const anchors: (string | null | undefined)[] = [];
     let hold = false;
     const entered = Promise.withResolvers<void>(),
       release = Promise.withResolvers<void>();
@@ -77,7 +81,7 @@ test(
         ]),
       // Deliberately returns records outside the requested policy, like an unfiltered
       // change feed. The application must enforce both filters before redaction.
-      readPage: (provider, _token, cursor, folders, requestedSince) =>
+      readPage: (provider, _token, cursor, folders, requestedSince, _batch, cursorSince) =>
         Effect.gen(function* () {
           if (provider === "hotmail")
             return {
@@ -85,6 +89,7 @@ test(
               complete: true,
               cursor: "other-final",
             };
+          anchors.push(cursorSince);
           gmailCalls.push({
             cursor,
             folders: folders ?? null,
@@ -324,5 +329,94 @@ test(
     assert.equal(await lookup(gmail, "midnighttoken"), midnightId);
     assert.deepEqual((await find(gmail, "yesterdaytoken")).hits, []);
     assert.ok(!sanitized.includes("excludedfoldertoken"));
+
+    await role("gateway_writer");
+    const scope = () => runtime.runPromise(workspaceMailboxScope("gmail"));
+    const savedScope = await scope();
+    const retain = (version: string, days: unknown) =>
+      runtime.runPromise(updateMailboxScope("gmail", [selected], since, version, days));
+    for (const invalid of [0, 36501, 3.5, "2", false])
+      await assert.rejects(retain(savedScope.version, invalid), { code: "invalid_retention_days" });
+    await retain(savedScope.version, 2);
+    await assert.rejects(retain(savedScope.version, null), { code: "folder_selection_changed" });
+    assert.equal((await scope()).retentionDays, 2);
+    await assert.rejects(db.query(`UPDATE mailbox_connections SET lease_id=$1,scoped_lease_id=$1,
+      history_lease_id=$1,review_lease_id=$1 WHERE account_id=$2`, [randomUUID(),gmail]), { code: "23514" });
+    const today = new Date();
+    today.setUTCHours(0,0,0,0);
+    const yesterday = new Date(+today - 86400000).toISOString();
+    rows.push(msg("e", yesterday, "rollingtoken"), msg("f", today.toISOString(), "retainedtoken"));
+    await sync("gmail");
+    assert.equal(gmailCalls.at(-1)?.since, yesterday.slice(0,10));
+    await role("gateway_api");
+    const current = await lookup(gmail, "rollingtoken");
+    assert.equal((await find(gmail, "rollingtoken",{start,end})).coverage[0].historyStart, yesterday);
+    assert.deepEqual((await find(gmail, "recenttoken")).hits, []);
+    assert.equal(await lookup(hotmail, "personalarchive"), hotmailId);
+    await assert.rejects(db.query("SELECT expire_mail($1,$2)",[process.env.OWNER_TENANT_ID,gmail]), {code:"42501"});
+
+    // Simulate midnight with the watcher stopped, then check logical and physical expiry separately.
+    await db.exec("RESET ROLE");
+    const deadlines = await db.query<{deadline:Date}>("SELECT retention_until AS deadline FROM messages WHERE id=$1",[current]);
+    assert.equal(+deadlines.rows[0].deadline,+today + 86400000);
+    await db.query("UPDATE messages SET retention_until=statement_timestamp() WHERE id=$1",[current]);
+    await role("gateway_api");
+    await assert.rejects(runtime.runPromise(getMessage(token,{accountId:gmail,messageId:current})),{code:"message_unavailable"});
+    assert.deepEqual((await find(gmail,"rollingtoken")).hits, []);
+    const surviving = await lookup(gmail,"retainedtoken");
+    await role("gateway_writer");
+    assert.deepEqual(await runtime.runPromise(expireMail), {mailboxes:1,removed:1});
+    assert.deepEqual(await runtime.runPromise(expireMail), {mailboxes:1,removed:0});
+    await db.exec("RESET ROLE");
+    const remaining = await db.query(`SELECT id FROM messages WHERE id=$1 UNION ALL
+      SELECT message_id FROM members WHERE message_id=$1 UNION ALL
+      SELECT message_id FROM embedding_jobs WHERE message_id=$1 UNION ALL
+      SELECT message_id FROM mailbox_message_folders WHERE message_id=$1`,[current]);
+    assert.deepEqual(remaining.rows,[]);
+    // Fail the first mailbox in sweep order. The peer must still be cleaned up.
+    await db.query("UPDATE accounts SET retention_days=36500 WHERE id=$1", [hotmail]);
+    await db.query("UPDATE messages SET retention_until=statement_timestamp() WHERE id IN ($1,$2)", [surviving, hotmailId]);
+    await db.exec(`CREATE FUNCTION block_first_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF OLD.account_id=(SELECT id FROM accounts WHERE retention_days IS NOT NULL ORDER BY tenant_id,id LIMIT 1)
+          THEN RAISE EXCEPTION 'fixture failure'; END IF;
+        RETURN OLD;
+      END $$;
+      CREATE TRIGGER fixture_failure BEFORE DELETE ON messages FOR EACH ROW EXECUTE FUNCTION block_first_cleanup();`);
+    await role("gateway_writer");
+    await assert.rejects(runtime.runPromise(expireMail), { code: "retention_cleanup_failed" });
+    await db.exec("RESET ROLE");
+    const pending = await db.query("SELECT account_id FROM messages WHERE retention_until<=now()");
+    assert.deepEqual(pending.rows, [{ account_id: [gmail, hotmail].sort()[0] }]);
+    await db.exec("DROP TRIGGER fixture_failure ON messages");
+    await role("gateway_writer");
+    assert.deepEqual(await runtime.runPromise(expireMail), { mailboxes: 2, removed: 1 });
+    await sync("gmail");
+    await db.exec("RESET ROLE");
+    const reimported = await db.query("UPDATE messages SET retention_until=statement_timestamp() WHERE id=$1 RETURNING id", [surviving]);
+    assert.equal(reimported.rows.length, 1);
+    await role("gateway_writer");
+    await retain((await scope()).version,null);
+    assert.equal((await scope()).retentionDays,null);
+    await role("gateway_api");
+    assert.deepEqual((await find(gmail,"retainedtoken")).hits,[]);
+
+    // Advance only the rolling window in this disposable database, leaving the provider cursor intact.
+    await role("gateway_writer");
+    await retain((await scope()).version, 2);
+    await sync("gmail");
+    const checkpoint = "final-" + gmailCalls.length;
+    await db.exec("RESET ROLE");
+    await db.query("UPDATE messages SET reviewed_labels='owner-note' WHERE id=$1", [surviving]);
+    await db.exec(`CREATE OR REPLACE FUNCTION retained_history_start(fixed date, days integer)
+      RETURNS date LANGUAGE sql STABLE AS $$
+      SELECT greatest(fixed,(statement_timestamp() AT TIME ZONE 'UTC')::date - days + 2) $$`);
+    await role("gateway_writer");
+    await sync("gmail");
+    assert.equal(gmailCalls.at(-1)?.cursor, checkpoint);
+    assert.equal(gmailCalls.at(-1)?.since, today.toISOString().slice(0,10));
+    assert.equal(anchors.at(-1), yesterday.slice(0,10));
+    assert.deepEqual((await db.query("SELECT reviewed_labels FROM messages WHERE id=$1", [surviving])).rows,
+      [{ reviewed_labels: "owner-note" }]);
   },
 );

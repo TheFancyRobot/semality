@@ -5,8 +5,8 @@ import { currentConnection } from "../inference/system-provider.ts";
 import { systemBackend } from "../inference/effect-ai.ts";
 import { requestFindings } from "../inference.ts";
 import { failure } from "../errors.ts";
-import type { ReportSearchScope, SearchResult } from "../search.ts";
-import { reportEvidence, reportSearch, type Evidence, type SourceVersion } from "./report-evidence.ts";
+import type { ReportExecution, SearchResult } from "../search.ts";
+import { checkReportSources, reportEvidence, reportSearch, type Evidence, type SourceVersion } from "./report-evidence.ts";
 import { renderReportPrompt, type ReportCalendar, type ReportDefinition } from "./report-definition.ts";
 
 const statuses = ["due", "scheduled", "failed", "paid", "corrected"] as const;
@@ -63,12 +63,10 @@ Do not infer currency, dates, amounts or bill identity. Use an empty string for 
 Return the amount owed or paid, not an incidental charge or remaining balance. Use a quote that proves the status.
 Omit rows without a visible amount and complete calendar date. Return an empty bills array if none qualify.`;
 
-const selectBills = (stage: "find" | "update", prompt: string, calendar: ReportCalendar, evidence: readonly Evidence[], bills: readonly Bill[]) =>
+const selectBills = (stage: "find" | "update", prompt: string, calendar: ReportCalendar, evidence: readonly Evidence[], bills: readonly Bill[], beforeInference: ReportExecution["beforeInference"]) =>
   Effect.gen(function* () {
     const model = process.env.REPORT_MODEL?.trim() || process.env.SUMMARY_MODEL?.trim() || attentionReviewer || attentionModel;
-    const connection = yield* currentConnection;
-    const backend = connection ? systemBackend(connection, connection.chatModel, "chat") : yield* localBackend(model, process.env.ACTION_ITEMS_URL?.trim());
-    const request = connection ? (yield* sanitizeMailbox("", prompt)).body : prompt;
+    const request = (yield* sanitizeMailbox("", prompt)).body;
     const instructions = stage === "find"
       ? "Review every source independently and return each obligation due or scheduled within the supplied calendar week. Include reminders and separate installments. Classify each row as due or scheduled. Application code will merge duplicates."
       : "Find later evidence for the supplied bills. Return only a paid, failed or corrected status for a matching bill. Match an exact invoice reference where provided. For a correction use the newly stated values.";
@@ -85,6 +83,9 @@ const selectBills = (stage: "find" | "update", prompt: string, calendar: ReportC
         bills: bills.map(({ biller, amount, due, reference, status }) => ({ biller, amount, due, reference, status })),
         sources,
       });
+      yield* beforeInference;
+      const connection = yield* currentConnection;
+      const backend = connection ? systemBackend(connection, connection.chatModel, "chat") : yield* localBackend(model, process.env.ACTION_ITEMS_URL?.trim());
       const result = yield* Effect.tryPromise({
         try: (signal) => requestFindings(
           backend, baseInstructions + "\n" + instructions,
@@ -171,11 +172,18 @@ const amountsEqual = (a: string, b: string) =>
   canonical(b).replaceAll(",", "").replace(/\s/g, "").replace(/\.00$/, "");
 const quoted = (text: string) => '"' + text.replaceAll('"', "").slice(0, 100) + '"';
 
-export const buildBillsReport = (scope: ReportSearchScope, definition: ReportDefinition, calendar: ReportCalendar) =>
+export const buildBillsReport = (execution: ReportExecution, definition: ReportDefinition, calendar: ReportCalendar) =>
   Effect.gen(function* () {
     const selector = yield* BillSelector;
     const reasons = new Set<string>();
     const versions = new Map<string, SourceVersion>();
+    const scope = {
+      ...execution,
+      beforeInference: Effect.gen(function* () {
+        yield* execution.beforeInference;
+        yield* checkReportSources(execution, calendar, [...versions.values()]);
+      }),
+    };
     let coverage: Coverage | undefined;
     const read = (ids: readonly string[]) => reportEvidence(scope, calendar, ids).pipe(Effect.tap((items) =>
       Effect.gen(function* () {
@@ -203,7 +211,7 @@ export const buildBillsReport = (scope: ReportSearchScope, definition: ReportDef
     const candidates = initial.filter(({ text, subject }) =>
       (scheduledWords.test(text) || scheduledWords.test(subject) || dueWords.test(text)) &&
       !failureWords.test(text) && !paidWords.test(text));
-    const proposed = candidates.length ? yield* selector("find", findPrompt, calendar, candidates, []) : [];
+    const proposed = candidates.length ? yield* selector("find", findPrompt, calendar, candidates, [], scope.beforeInference) : [];
     const bills = new Map<string, Bill>();
     for (const f of proposed) {
       if (f.status !== "due" && f.status !== "scheduled") {
@@ -245,7 +253,7 @@ export const buildBillsReport = (scope: ReportSearchScope, definition: ReportDef
       if (all.length > 12) reasons.add("candidate_limit");
       const updates = (yield* read(all.slice(0, 12))).filter(({ text }) =>
         paidWords.test(text) || failureWords.test(text) || correctionWords.test(text));
-      const later = updates.length ? yield* selector("update", secondPrompt, calendar, updates, targets) : [];
+      const later = updates.length ? yield* selector("update", secondPrompt, calendar, updates, targets, scope.beforeInference) : [];
       const chronological = [...later].sort((a, b) =>
         (updates[a.source]?.receivedAt ?? "").localeCompare(updates[b.source]?.receivedAt ?? ""));
       for (const candidate of chronological) {

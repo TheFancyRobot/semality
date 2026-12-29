@@ -19,7 +19,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - run: npm run eval:categories -- --regex
       - run: npm test
+      - run: npm run test:https
+      - run: npm run test:accounts-native
       - run: npx playwright install --with-deps chromium
       - run: npm run test:review-ui
       - run: npm run test:dashboard-ui
@@ -92,4 +95,5 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:5002/health >/dev/null
+          npm run eval:privacy
           npm run test:mailbox-native -- --report-worker --recovery

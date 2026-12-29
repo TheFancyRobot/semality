@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { ConfigProvider, Effect, Layer, ManagedRuntime } from "effect";
 import { PgliteClient } from "@effect/sql-pglite";
 import { Classifier } from "../src/classifier.ts";
-import { Content, currentContent } from "../src/services.ts";
+import { Content, currentContent, failure, withInferenceCheck } from "../src/services.ts";
 import { seal } from "../src/privacy.ts";
 import { providerModels } from "../src/inference/model-catalog.ts";
 import { writeConnection } from "../src/inference/system-provider.ts";
@@ -415,13 +415,19 @@ test("saving one system provider changes live review, classification, and embedd
   const content = await runtime.runPromise(currentContent);
   assert.notEqual(content.model, initial.model);
   assert.equal(content.dimensions, 2);
+  await assert.rejects(runtime.runPromise(withInferenceCheck(failure(401, "unauthorized"),
+    send => content.embed("sanitized query", "query", tenants, send))), { code: "unauthorized" });
+  assert.deepEqual(calls, []);
   assert.equal(await runtime.runPromise(content.embed("sanitized query", "query", tenants)), "[1,0]");
 
   const active = await runtime.runPromise(classifier.current!);
-  assert.deepEqual((await runtime.runPromise(active.classify(mail, "llm", tenants))).labels, ["order"]);
+  const send = t.mock.fn(globalThis.fetch);
+  assert.deepEqual((await runtime.runPromise(active.classify(mail, "llm", tenants, send))).labels, ["order"]);
+  assert.equal(send.mock.callCount(), 1);
   const timeout = t.mock.method(AbortSignal, "timeout");
   const review = await runtime.runPromise(Attention.use(assess => assess(mail)));
   assert.equal(review.model, "lan-chat");
+  assert.equal(send.mock.callCount(), 1);
   assert.ok(timeout.mock.calls.some(call => call.arguments[0] === 300_000));
   timeout.mock.restore();
   const summary = await runtime.runPromise(summarize("message", [{ ...mail, messageId: "fixture", receivedAt: "2026-01-01" }]));
@@ -434,7 +440,7 @@ test("saving one system provider changes live review, classification, and embedd
   const evidence = [{ receivedAt, subject: mail.subject, text: mail.body, clipped: false,
     source: { id: email.messageId, revision: 1, digest: "fixture" } }];
   const bills = await runtime.runPromise(BillSelector.use(select =>
-    select("find", "Find bills for person@example.org", calendar, evidence, [])));
+    select("find", "Find bills for person@example.org", calendar, evidence, [], Effect.void)));
   assert.deepEqual(bills, []);
   assert.equal(calls.length, 6);
   assert.equal(await runtime.runPromise(content.embed("another workspace", "query", fixture.account)), "[1,0]");

@@ -42,10 +42,9 @@ import {
   workspaceMailboxScope,
   updateMailboxScope,
 } from "../mailbox-sync.ts";
-import { type Provider } from "../providers/oauth.ts";
+import { mailboxProviders, type Provider } from "../providers/oauth.ts";
 import * as store from "./store.ts";
-import { attachWebOAuth } from "./managed.ts";
-import { webClientAvailable } from "../providers/oauth.ts";
+import { changeApplication } from "./applications.ts";
 import { deliver, type DeliveryRequest } from "./webhooks.ts";
 
 type Env = Content | SqlClient.SqlClient | MailSource;
@@ -169,7 +168,7 @@ export function validDashboardGate(
   path = (req.url ?? "").split("?")[0] ?? "",
 ): boolean {
   if (!managedHost(req, config)) return false;
-  if (/^\/api\/account\/oauth\/(?:gmail|hotmail)\/callback$/.test(path))
+  if (mailboxProviders.some(p => path === `/api/account/oauth/${p}/callback`))
     return req.method === "GET";
   const publicDocument = path === "/" || path === "/dashboard" ||
     path === "/review/" || path === "/review/index.html" ||
@@ -270,14 +269,7 @@ export function createWorkspace(
     void run(
       connectMailbox(
         provider,
-        (folders) => {
-          const inbox = folders.find(
-            (f) => f.id === "INBOX" || f.name.toLowerCase() === "inbox",
-          );
-          return inbox
-            ? Effect.succeed([inbox.id])
-            : failure(400, "inbox_unavailable");
-        },
+        "inbox",
         undefined,
         undefined,
         "private",
@@ -333,6 +325,9 @@ export function createWorkspace(
         return run(sendTrainingExample(o, collector, f));
       case "review.grant":
         return run(store.grantReview(o, f.providers));
+      case "application.save":
+      case "application.revoke":
+        return run(changeApplication(o, f, Effect.void), signal);
       case "mailbox.connect":
         return connect(provider());
       case "mailbox.sync.start":
@@ -360,6 +355,7 @@ export function createWorkspace(
             f.selection as string[] | null,
             f.since,
             f.version,
+            f.retentionDays,
           ),
         );
       }
@@ -586,22 +582,6 @@ export async function startPersonalDashboard() {
       run: run as never,
       storageKey: Buffer.from(storage, "hex"),
     });
-    // Account-mode mailbox sign-in needs operator-registered web clients; when a
-    // pair is absent that connector stays unavailable instead of falling back.
-    const webReady = (
-      await Promise.all(
-        ["gmail", "hotmail"].map((provider) =>
-          run(webClientAvailable(provider as never) as never),
-        ),
-      )
-    ).some(Boolean);
-    if (webReady)
-      attachWebOAuth(app, {
-        config,
-        run: run as never,
-        gatewayPort: Number(process.env.PORT ?? 3472),
-        storageKey: Buffer.from(storage, "hex"),
-      });
     try {
       await listen(app.server, config.port);
       app.startJobs();

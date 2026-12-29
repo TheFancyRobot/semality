@@ -9,6 +9,11 @@ const folderId = Schema.String.check(
 );
 const link = Schema.String.check(Schema.isBetweenLength(1, 16384));
 export const graphFolderRef = Schema.Struct({ id: folderId });
+export const graphInbox = Schema.Struct({
+  id: folderId,
+  displayName: Schema.String.check(Schema.isBetweenLength(1, 4096)),
+  isHidden: Schema.Boolean,
+});
 export const folderList = Schema.Struct({
   value: Schema.Array(
     Schema.Struct({
@@ -43,7 +48,7 @@ const inventory = Schema.Struct({
   link: Schema.NullOr(link),
 });
 export const graphCursor = Schema.Struct({
-  provider: Schema.Literal("hotmail"),
+  provider: Schema.Literals(["hotmail", "microsoft365"]),
   v: Schema.Literal(2),
   stage: Schema.Literals(["start", "inventory", "messages"]),
   records,
@@ -51,8 +56,8 @@ export const graphCursor = Schema.Struct({
   inventory: Schema.NullOr(inventory),
 });
 export type GraphState = typeof graphCursor.Type;
-export const newRound = (r: typeof records.Type): GraphState => ({
-  provider: "hotmail",
+export const newRound = (provider: GraphState["provider"], r: typeof records.Type): GraphState => ({
+  provider,
   v: 2,
   stage: "start",
   records: r,

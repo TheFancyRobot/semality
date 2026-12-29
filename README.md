@@ -20,9 +20,15 @@ Run `npm ci` and `npm run review:demo`, then open [the sample workspace](http://
 
 ## Connect a real mailbox
 
-Mailbox owners connect through the provider’s browser consent screen. The Semality publisher or installation administrator supplies the OAuth registration once. This source preview has no live publisher registration. [Publisher and administrator setup](docs/personal-mail.md#publisher-and-administrator-setup)
+Mailbox owners connect through the provider’s consent screen. The Semality publisher or installation administrator supplies the OAuth registration. This source preview has no live publisher registration. Follow the [account dashboard setup](docs/personal-mail.md#connect-from-the-account-dashboard) for web sign-in or the [desktop client setup](docs/personal-mail.md#publisher-and-administrator-setup) for the CLI.
 
-New connections use private review. The worker processes mail in memory and encrypts the saved request or summary for your browser. Self-hosted owners can opt into historical keyword and semantic search with `--local-index` when connecting. [Personal mailbox setup guide](docs/personal-mail.md) Its persistent database and owner credential are separate from the demo. Choose Gmail labels or Hotmail folders and the import start date during sign-in. New connections default to the past 30 UTC days and keep syncing new mail. For a small initial import, run `npm run mailbox -- connect gmail --folder INBOX --days 7`. To change the date later, use `npm run mailbox -- history gmail --edit`. Change folders later with `npm run mailbox -- folders gmail` or `npm run mailbox -- folders hotmail`. Newly selected folders import their history. Removing a folder immediately withdraws mail held only by that folder from local search. Stop the local mailbox service from any terminal in the project with `npm run mailbox:stop`, or double-click **Stop Semality.command** in Finder.
+The account dashboard starts with **Inbox only**, the past **30 UTC days** and private review. The worker processes mail in memory and encrypts the saved request or summary for your browser.
+
+The [Microsoft 365 work or school pilot](docs/personal-mail.md#microsoft-365-work-or-school-setup) adds an Exchange Online mailbox in a single Entra directory alongside personal Outlook.com. Work sync starts after the owner grants Action Items access. The pilot covers private reviews only. Live organizational testing and release approval are pending.
+
+The [self-hosted CLI](docs/personal-mail.md) lets you choose Gmail labels or Hotmail folders and the import start date while connecting. It also supports `--local-index` for historical keyword and semantic search. The persistent database and owner credential are separate from the demo. For a small initial import, run `npm run mailbox -- connect gmail --folder INBOX --days 7`. To change the date later, use `npm run mailbox -- history gmail --edit`. Change folders later with `npm run mailbox -- folders gmail` or `npm run mailbox -- folders hotmail`. Newly selected folders import their history. Removing a folder immediately withdraws mail held only by that folder from local search. Stop the local mailbox service from any terminal in the project with `npm run mailbox:stop`, or double-click **Stop Semality.command** in Finder.
+
+The [app access guide for the release candidate](docs/applications.md) walks through issuing separate credentials for REST and Hermes, checking a citation and withdrawing a mailbox.
 
 ## Run the synthetic demo
 
@@ -69,6 +75,7 @@ This slice supports a top-ranked paged search, keyword/semantic/hybrid modes, da
 | [Zero-access review storage](docs/decisions/0005-zero-access-review-storage.md) | Who can read a saved review and how does the owner open the original? |
 | [Accepted encryption decision](docs/decisions/0003-encryption-at-rest.md) | Which data is encrypted by the gateway, and what can the running database read? |
 | [Provider feasibility](docs/providers.md) | Which operations, storage purposes and retention periods can each connector support? |
+| [Self-hosted operating limits](docs/operations.md) | What was tested, what can expire and which copies still need operator action? |
 | [System and data design](docs/architecture.md) | How do data, permissions, search indexes and checkpoints stay consistent? |
 | [Dashboard roles and permissions](docs/rbac.md) | Who can manage accounts, system settings and shared billing, and how does the dashboard enforce those permissions? |
 | [REST and MCP contracts](docs/interfaces.md) | What will an inbox integration or agent see, including incomplete results? |
@@ -76,6 +83,7 @@ This slice supports a top-ranked paged search, keyword/semantic/hybrid modes, da
 | [Hosted SOC 2 readiness](docs/hosted-assurance.md) | Which controls belong in the gateway, who operates them in production, and what evidence will the SaaS retain? |
 | [Product plan and implementation status](docs/roadmap.md) | What is in scope, what is implemented, and what comes next? |
 | [Acceptance and delivery](docs/validation.md) | How will a reviewer verify the product using synthetic data on two real providers? |
+| [Backup and recovery](docs/recovery.md) | Where do database files and WAL live, and how do I verify an encrypted backup in isolation? |
 
 ## Product requirements
 
@@ -85,12 +93,16 @@ This slice supports a top-ranked paged search, keyword/semantic/hybrid modes, da
 - Generic email classification supports custom multi-label taxonomies, explicit uncertainty, corrections and versioned reprocessing. Inference is configurable per task. Retrieval and keyword search remain available during inference outages. Application-specific interpretation, including receipt identification and spending analysis, belongs to consuming applications.
 - Self-hosting requires no gateway vendor account. One deployment can serve multiple tenants. The hosted design uses the same services with managed key custody, tenant quotas and operational isolation.
 - The future paid SaaS must support an independent SOC 2 examination. Build the shared product controls and their evidence hooks into the open-source foundation. The hosted operator owns the production controls, evidence and examination. Report scope and timing require a separate hosted-product decision.
-- The first public release pairs the self-hosted gateway with a small personal application offering a daily attention list, triage using 14 default categories, message and thread summaries, and drafts for review. Measure setup time, accuracy and reliability from the first pilot. A thin inbox integration and a priced pilot follow. A full desktop client is optional. Mailbox writes, billing infrastructure, enterprise SSO, IMAP, attachment content indexing and outbound webhooks are outside the initial release. Choose an open-source license before publication.
+- The first public release pairs the self-hosted gateway with a small personal application offering a daily attention list, triage using 15 default categories, message and thread summaries, and drafts for review. Measure setup time, accuracy and reliability from the first pilot. A thin inbox integration and a priced pilot follow. A full desktop client is optional. Mailbox writes, billing infrastructure, enterprise SSO, IMAP, attachment content indexing and outbound webhooks are outside the initial release.
 
 ## Decisions for architecture sign-off
 
-The agreed product scope and current implementation state are tracked in [the roadmap](docs/roadmap.md). The provider-policy interpretation, supported Gmail retention window, license, and benchmark targets still need owner disposition.
+The agreed product scope and current implementation state are tracked in [the roadmap](docs/roadmap.md). The provider-policy interpretation, supported Gmail retention window, and benchmark targets still need owner disposition.
 
 The implementation above covers a local self-hosted preview. The [roadmap](docs/roadmap.md) and documents below describe the broader v1 scope and its remaining release gates.
 
 [Local email categorization, search filters, and operator commands](docs/classification.md)
+
+## License
+
+Semality is licensed under the [Apache License 2.0](LICENSE). Bundled fonts, icons and third-party code retain their own license notices.

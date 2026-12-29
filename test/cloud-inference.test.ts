@@ -115,6 +115,7 @@ test("Bedrock sends signed Converse and InvokeModel requests using the system pr
     "bedrock",
     "sample.converse-model",
   );
+  const send = t.mock.fn(globalThis.fetch);
   assert.deepEqual(
     await requestFindings(
       classifier,
@@ -124,9 +125,11 @@ test("Bedrock sends signed Converse and InvokeModel requests using the system pr
       "schema",
       tenant,
       signal,
+      { send },
     ),
     findings,
   );
+  assert.equal(send.mock.callCount(), 1);
   for (const [model, expected] of [
     ["amazon.titan-embed-text-v2:0", [0, 1]],
     ["cohere.embed-english-v3", [1, 0]],
@@ -154,6 +157,21 @@ test("Bedrock sends signed Converse and InvokeModel requests using the system pr
     findings,
   );
   assert.equal(calls.mock.callCount(), 4);
+  assert.equal(send.mock.callCount(), 1);
+  const denied = t.mock.fn(async () => { throw Error("withdrawn"); });
+  const request = (send: typeof fetch) =>
+    requestFindings(classifier, "sys", "hello", schema, "schema", tenant, signal, { send });
+  await Promise.all([assert.rejects(request(denied), /withdrawn/), request(send)]);
+  assert.equal(denied.mock.callCount(), 1);
+  assert.equal(send.mock.callCount(), 2);
+  assert.equal(calls.mock.callCount(), 5);
+  const model = await backend("EMBEDDING", "bedrock", "amazon.titan-embed-text-v2:0");
+  const embed = (send: typeof fetch) => requestEmbedding(model, "hello", "document", tenant, signal, send);
+  const [, vector] = await Promise.all([assert.rejects(embed(denied), /withdrawn/), embed(send)]);
+  assert.deepEqual(vector, [0, 1]);
+  assert.equal(denied.mock.callCount(), 2);
+  assert.equal(send.mock.callCount(), 3);
+  assert.equal(calls.mock.callCount(), 6);
 });
 
 test("Vertex uses ADC, regional or global publisher paths and retrieval task types", async (t) => {
@@ -209,6 +227,7 @@ test("Vertex uses ADC, regional or global publisher paths and retrieval task typ
     GOOGLE_CLOUD_LOCATION: "global",
   });
   const emb = await backend("EMBEDDING", "vertex", "gemini-embedding-001");
+  const send = t.mock.fn(globalThis.fetch);
   assert.deepEqual(
     await requestFindings(
       chat,
@@ -218,15 +237,21 @@ test("Vertex uses ADC, regional or global publisher paths and retrieval task typ
       "schema",
       tenant,
       signal,
+      { send },
     ),
     findings,
   );
   for (const purpose of ["query", "document"] as const)
     assert.deepEqual(
-      await requestEmbedding(emb, purpose, purpose, tenant, signal),
+      await requestEmbedding(emb, purpose, purpose, tenant, signal, send),
       [0, 1],
     );
   assert.equal(auth.mock.callCount(), 3);
+  assert.equal(send.mock.callCount(), 3);
+  await assert.rejects(requestEmbedding(emb, "document", "document", tenant, signal, async () => {
+    assert.equal(auth.mock.callCount(), 4);
+    throw Error("withdrawn after auth");
+  }), /withdrawn after auth/);
   assert.notEqual(
     emb.identity,
     (

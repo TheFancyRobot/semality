@@ -4,6 +4,7 @@ export const emailTypes = Object.freeze({
   newsletter: "Newsletter",
   payment: "Receipt",
   bill: "Bill",
+  invoice: "Invoice",
   security: "Security alert",
   correspondence: "Personal or work conversation",
   subscription: "Subscription",

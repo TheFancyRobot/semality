@@ -91,3 +91,19 @@ test("local readers separate a job alert from a recruiter's invitation to respon
   if (invitation.kind === "uncertain") assert.match(invitation.hint,/disagree/);
   else assert.equal(invitation.kind,"optional_reply");
 });
+
+test("local readers retain personal requests alongside general notices and ambiguous assignments", options, async () => {
+  const read = (subject: string, body: string) => Effect.runPromise(assessActionItem({ subject, body }));
+  for (const [subject, body] of [
+    ["Invoice", "Your invoice is attached. Please remit the outstanding $56.90 within ten working days."],
+    ["Family photos", "I found the old album. Would you like me to bring it over?"],
+    ["Records", "One of you will be selected later. For now please forward this message to the team."],
+  ]) {
+    const result = await read(subject, body);
+    assert.ok(["reply", "action", "decision"].includes(result.kind), subject + ": " + result.kind);
+    assert.ok(result.passage && !result.missingVerdict);
+  }
+  const volunteer = await read("Team reminder", "Two team members have access to this file. One of you must approve it today.");
+  assert.equal(volunteer.kind, "uncertain");
+  assert.ok(volunteer.passage && !volunteer.missingVerdict);
+});

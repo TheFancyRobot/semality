@@ -1,4 +1,4 @@
-# Connect Gmail and Outlook.com to Semality
+# Connect Gmail, Outlook.com and Microsoft 365 to Semality
 
 This profile runs on your own computer. Each provider grants read-only access to an operator-run sync worker. New connections store encrypted reviews for your browser. The optional indexed profile supports historical PostgreSQL searches when the providers are offline. A separate owner credential manages the connected mailboxes. Keep that credential private. The synthetic demo credential has no access to this database.
 
@@ -6,6 +6,7 @@ This profile runs on your own computer. Each provider grants read-only access to
 |---|---|---|
 | Gmail | Messages with any selected label, or all eligible messages including archived mail when you choose **all**. Spam and Trash are excluded. | Gmail history changes since an anchor taken before the initial enumeration. Leaving the allowed scope removes the local record. |
 | Hotmail / Outlook.com | Messages in the selected regular folders, which can include Inbox, Archive, Sent Items and nested custom folders. Deleted Items, Junk, hidden and virtual folders and their subtrees are excluded. | A delta cursor per folder. Each polling round discovers new folders and checks current membership when messages move. |
+| [Microsoft 365 work or school pilot](#microsoft-365-work-or-school-setup) | The signed-in user's Exchange Online mailbox in the configured directory. The same regular-folder rules apply. Account dashboard and private reviews only. | Separate consent, per-folder checkpoints and review access. Pausing work reviews leaves personal mail independent. |
 
 Microsoft folder discovery is bounded to 512 eligible folders and 2,048 inventory pages per round. An account exceeding those limits reports a sync error. An Exchange Online separate archive mailbox is outside this personal-account profile. [Microsoft folder list](https://learn.microsoft.com/en-us/graph/api/user-list-mailfolders?view=graph-rest-1.0) · [Child folders](https://learn.microsoft.com/en-us/graph/api/mailfolder-list-childfolders?view=graph-rest-1.0)
 
@@ -35,6 +36,8 @@ On a configured installation, start the dashboard, API, sync watcher and embeddi
 npm run mailbox:run
 ```
 
+The local CLI connects Gmail and personal Outlook.com. For work or school mail, use the [account dashboard](#microsoft-365-work-or-school-setup).
+
 In a second terminal, connect one provider at a time. First choose how much history to import. Press Enter for the past 30 days or enter a number of days, a start date, or `all`. On a supported local interactive terminal, Semality opens the provider in your browser. It also prints a link you can open **on the same computer**. At the provider, sign in to the intended account, and review the read-only consent. The browser redirects the result directly to Semality. Back in the terminal, choose the folders to import. Semality saves the selection before it starts importing mail. An interrupted import resumes at its last committed page.
 
 ```sh
@@ -51,12 +54,32 @@ New connections wait for the browser to create a review key. Open **Action Items
 | State | Meaning |
 |---|---|
 | `awaiting_key` | Open the review in the browser to create the owner’s recipient key. |
+| `awaiting_access` | Select Microsoft 365 in **Workspace settings → Action Items access**. The watcher skips this mailbox and operator health counts it as paused. |
 | `pending` | The first import is pending or a previous round still needs to finish. |
 | `syncing` | A worker holds a sync lease. If the worker crashed or lost its database connection, `lease_expires_at` shows when the watcher can retry from the last checkpoint. Leave the watcher running or run `npm run mailbox -- sync gmail` once the lease expires. |
 | `idle` | The last round finished. `synced_at` gives its coverage checkpoint. |
 | `paused` | The owner selected no folders. |
 
 In account mode, `POST /v1/search` on the dashboard origin uses your sign-in session. [Search API request format](interfaces.md#shared-search-contract) Standalone REST at `http://127.0.0.1:3472/v1/search` and MCP at `http://127.0.0.1:3472/mcp` use a scoped bearer credential. Keep these endpoints and admin files local. The watcher polls each connected account about once a minute when caught up. The watcher rereads OAuth client settings before each poll. Restart the host processes after changing database or key configuration.
+
+## Check deployment health
+
+The candidate includes a local operator command. Run it from the installation with PostgreSQL online and the normal worker and operator settings available.
+
+```sh
+npm run --silent mailbox:health
+MAILBOX_MAX_SYNC_AGE_SECONDS=900 npm run --silent mailbox:health
+```
+
+The second example flags a checkpoint more than 15 minutes old. Pick a limit for the installation. An unset or empty value imposes no age limit. Use a positive whole number of seconds. On the first import the check measures from the start of that round. Before the first round it reports incomplete coverage with no known age.
+
+| Output | Meaning |
+|---|---|
+| `sync` | Active, paused and disabled connections, incomplete rounds, gaps, latest errors, detector failures and oldest completed checkpoint in seconds. Paused and disabled mailboxes are excluded from active sync statistics. |
+| `index` | Outstanding embedding and classification work for eligible current revisions, including exhausted jobs. Disabled owners are excluded. `inferenceErrors` counts unavailable inference calls. `sourceChanges` counts changed sources and destinations. `sourceCheckErrors` counts failed access checks. Operational check failures count toward the five-attempt limit. After fixing the database permissions or configuration, explicitly retry exhausted jobs. Attention retries are pending rechecks. |
+| `reports24h` | Finished report runs in the last 24 hours by outcome. A partial report may need review even after later work succeeds. |
+
+Exit **0** covers `ok` and `partial`. Check for `partial` before treating silence as a quiet inbox. Exit **1** means `attention` because a sync failed, a configured age limit was exceeded or indexing exhausted its retries. Exit **2** with `mailbox_health_unavailable` means the snapshot failed. Check configuration, migrations and database connectivity. The command runs read-only queries and makes no provider or inference calls. It reports installation-wide aggregates without mail or identifiers. Keep this operational data local. Apply your own alerting policy for queue growth and report outcomes.
 
 ## Sign in with an account
 
@@ -123,7 +146,39 @@ Recovery limits, consistent with [ADR 0005](decisions/0005-zero-access-review-st
 - Existing review passphrases still open the keys they originally protected. In **Security**, an account with an older key can rotate the recovery phrase to link it to saved reviews. After the phrase opens reviews in a fresh browser, use **Retire old review passphrase** to replace the old wrap without changing the saved reviews.
 - Saved reviews stay zero-access. Restoring the key opens the same saved ciphertext. If all working unlock methods are lost, the operator and database backups cannot recover the reviews. Keep a copy of the backup phrase available in case you lose your account password.
 
-Provider sign-in in account mode uses operator-registered first-party web OAuth clients (`GMAIL_WEB_CLIENT_ID`/`GMAIL_WEB_CLIENT_SECRET`, `HOTMAIL_WEB_CLIENT_ID`/`HOTMAIL_WEB_CLIENT_SECRET` in the provider settings; configured as pairs, with the callback URI `<DASHBOARD_ORIGIN>/api/account/oauth/<provider>/callback`). A missing pair leaves that connector unavailable with setup guidance; it never falls back to another registration. Existing native-CLI credentials keep refreshing with their original registration.
+### Connect from the account dashboard
+
+In the release candidate, **Overview → Connect a mailbox** starts read-only consent in the owner's browser. Each enabled provider needs its own web OAuth registration. In `.secrets/mailbox/providers.env`, set each provider's values from the same registration. Existing installations can add these names manually. Restart the dashboard and watcher after editing. Keep the secrets on the server.
+
+| Provider | Registration and delegated access | Client ID and secret | Callback path |
+|---|---|---|---|
+| Gmail | [Google web application](https://developers.google.com/identity/protocols/oauth2/web-server) with the Gmail API and `gmail.readonly` | `GMAIL_WEB_CLIENT_ID`, `GMAIL_WEB_CLIENT_SECRET` | `/api/account/oauth/gmail/callback` |
+| Personal Outlook.com or Hotmail | [Microsoft web application](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow) supporting personal accounts with `Mail.Read` and offline access | `HOTMAIL_WEB_CLIENT_ID`, `HOTMAIL_WEB_CLIENT_SECRET` | `/api/account/oauth/hotmail/callback` |
+| [Microsoft 365 work or school](#microsoft-365-work-or-school-setup) | Single-tenant Entra Web app with delegated `Mail.Read` and offline access | `MICROSOFT365_TENANT_ID`, `MICROSOFT365_WEB_CLIENT_ID`, `MICROSOFT365_WEB_CLIENT_SECRET` | `/api/account/oauth/microsoft365/callback` |
+
+Register the full redirect URI by appending the path to the exact dashboard origin, including any nondefault port. For example, a dashboard at `https://mail.example.org` uses `https://mail.example.org/api/account/oauth/gmail/callback` for Google. Existing [desktop connections](#publisher-and-administrator-setup) continue to use their own registrations. Missing web credentials leave that dashboard connector unavailable.
+
+1. Choose **Connect Gmail**, **Connect Outlook.com** for personal mail or **Connect Microsoft 365** for work or school. Confirm read-only access at the provider in the same browser profile within five minutes. If you cancel, sign out or restart the dashboard during consent, start again from Integrations.
+2. Return to Integrations. Verify **Private review storage**. The initial scope includes the provider's Inbox and the last 30 UTC days with a fixed start date. A localized name is fine. Open **Configure** to change folders or dates.
+3. Select the mailbox under **Workspace settings → Action Items access**. Save and confirm the selection. The watcher handles sync, or use **Sync now** on the mailbox card. Open **Action Items** and check a request against its cited passage. Use **Open original** for the provider's copy.
+
+[Simulated connection and timing evidence](validation.md#managed-browser-onboarding)
+
+### Microsoft 365 work or school setup
+
+**Pilot candidate under review.** Use an organization-approved Exchange Online test mailbox in Microsoft's global cloud. Confirm that the organization permits read access, local processing, the selected inference destination, retention and backups. The model can see selected text after best-effort redaction. A Web app registration alone does not establish that approval.
+
+1. Back up the installation, then [start the local services](#start-the-local-services) on the reviewed build. `npm run mailbox:up` applies the database migrations. The candidate requires migration 053 and `DASHBOARD_MODE=accounts`. Verify the HTTPS dashboard and the configured `DASHBOARD_ORIGIN` before consent.
+2. In the [Microsoft Entra admin center](https://entra.microsoft.com/), open **Entra ID → App registrations → New registration** in the mailbox directory. Choose **Accounts in this organizational directory only**. Use a dedicated registration for this pilot. [Register an app](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app)
+3. Under **Authentication**, add a **Web** redirect using the exact dashboard origin and `/api/account/oauth/microsoft365/callback`. For a dashboard at `https://mail.example.org`, enter `https://mail.example.org/api/account/oauth/microsoft365/callback`. Keep the personal Outlook.com callback on its own registration. [Configure a redirect](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri)
+4. Under **API permissions**, choose **Microsoft Graph → Delegated permissions → Mail.Read**. Remove unrelated permissions such as the default `User.Read` from this dedicated app. Semality requests [offline access](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-offline_access-scope) during sign-in. Follow the directory's consent policy. The connector needs no send, write, shared-mail or application permission. [Delegated Mail.Read](https://learn.microsoft.com/en-us/graph/permissions-reference#mailread)
+5. In the server's private `.secrets/mailbox/providers.env` file, set `MICROSOFT365_TENANT_ID` to **Directory (tenant) ID** and `MICROSOFT365_WEB_CLIENT_ID` to **Application (client) ID**. Both must be GUIDs. Under **Certificates & secrets**, create a client secret and immediately save its **Value** as `MICROSOFT365_WEB_CLIENT_SECRET`. The Object ID and Secret ID cannot substitute for these values. Keep the file owner-only, out of version control, logs and chat. [Microsoft credential guidance](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-credentials)
+6. Restart the dashboard and watcher. Sign in to Semality and use **Integrations → Connect Microsoft 365**. Complete any Microsoft verification in that browser. Confirm the selected Inbox, history and rolling retention in **Configure**. The initial 30-day window has a fixed start. Set a rolling limit if required.
+7. Choose **Set up Action Items**, select Microsoft 365 alongside any personal mailboxes to keep, and confirm. Open **Action Items** to complete key setup if prompted. Start **Sync now** or allow the watcher to run. Check the first review and **Open original** against the intended work account. [Live pilot checks](validation.md#microsoft-365-work-mail-pilot)
+
+**Manage access.** Deselect Microsoft 365 to stop new work review processing and withdraw queue access. Existing encrypted items remain subject to retention. **Disconnect** removes the local mailbox, saved reviews and refresh credential. Revoke Microsoft consent separately when retiring the integration. These steps leave the original messages at Microsoft. During sync or folder discovery, an `invalid_grant` without a recognized sign-in challenge or a refresh with excess scope also clears the affected local connection. A later connection needs new consent and a new Action Items grant.
+
+**Troubleshooting.** For **Setup needed**, check all three values and restart both processes. For a failed sign-in, check the redirect, expiry, consent policy, mailbox licensing and organization sign-in logs. If Microsoft requests another verification step, complete it with your organization and retry. Semality keeps the local connection and encrypted reviews for recognized challenges. If fresh consent still requires disconnecting, plan for a new import. Keep sign-in codes and raw callback URLs private. Rotate a secret on the same registration before expiry. Changing the directory or application prevents reuse of the stored refresh credential. Restore the original registration or deliberately disconnect and reconnect.
 
 ## Set up indexed Gmail for the Tasks pilot
 
@@ -169,7 +224,7 @@ COMPOSE_PROJECT_NAME=semality-pilot MAILBOX_DB_PORT=55483 MAILBOX_API_PORT=23472
 
 Then run `npm run mailbox:up` from that checkout. Setup saves the port choices for subsequent commands and preserves settings that already exist. A Microsoft desktop client must register the chosen callback port if you use Outlook.com in that installation.
 
-The index retains redacted subject and body ciphertext, PostgreSQL search terms and vectors. The configured history start establishes an inclusive lower bound. Imported mail stays in scope as it ages. Narrowing the date or labels removes excluded projections from the active database. Disconnect purges the local connection and its index. Backups follow the operator's retention policy and can contain sensitive search terms and vectors. Keep backups encrypted and reconcile deletions and revocations before restoring search access. Attachments and original mail stay at Gmail. [Storage rules](security.md) · [Recovery and retention verification](validation.md#local-backup-and-crash-recovery)
+The index retains redacted subject and body ciphertext, PostgreSQL search terms and vectors. The configured history start establishes an inclusive lower bound. Without an optional [rolling limit](#rolling-retention), imported mail stays in scope as it ages. Narrowing the date or labels removes excluded projections from the active database. Disconnect purges the local connection and its index. Backups follow the operator's retention policy and can contain sensitive search terms and vectors. Keep backups encrypted and reconcile deletions and revocations before restoring search access. Attachments and original mail stay at Gmail. [Storage rules](security.md) · [Recovery and retention verification](validation.md#local-backup-and-crash-recovery)
 
 This pilot uses Gmail's read-only API for sync and the local index for retrieval. Google lists February 1, 2027 for enforcement of its published external agent access requirement. Before running a real-mail pilot under those terms, confirm which access route and retention provisions apply to the deployment. [Google Workspace quotas and rollout](https://developers.google.com/workspace/guides/quota-usage-tiers) · [Workspace AI Tools Addendum](https://workspace.google.com/terms/ai-tools/)
 
@@ -193,6 +248,8 @@ The personal dashboard listens on loopback port 3473. Set `DASHBOARD_PORT` to ch
 
 Gmail sync spaces requests by their quota cost. Its default budget is 5,400 units per minute. A typical eligible message needs a metadata read and a full read, which together use 80 units. That gives about 0.9 seconds per message before other work. To target five seconds per message, set `GMAIL_SYNC_UNITS_PER_MINUTE=960` in the worker environment and restart the service. The minimum supported budget is 120. [Gmail API quota costs](https://developers.google.com/workspace/gmail/api/guides/quotas)
 
+In the account-mode candidate, the watcher runs up to four mailbox syncs at once. A slow sync uses one slot. Other waiting connections can use each free slot in turn. A completed connection waits at least one minute before the watcher polls it again. When all four are busy, the next connection waits for a slot. Manual syncs still use the same database lease.
+
 If Gmail throttles a running sync, Semality pauses and retries the same page automatically. Consecutive throttles on that page increase the wait from one minute up to fifteen minutes, with a small random delay. A longer provider-supplied wait takes precedence. Integrations shows the mailbox as syncing during the wait. Completed pages stay saved. In manual mode, if you stop the service, **Sync now** resumes from the saved cursor after restart.
 
 
@@ -208,7 +265,7 @@ In account mode, sign in to the dashboard and select your mailboxes in **Workspa
 
 For a standalone local review, issue a credential with `npm run mailbox:review -- issue gmail` and paste it into [the local Action Items queue](http://127.0.0.1:3472/review/). Use `hotmail` for a connected personal Outlook.com mailbox. Each issue replaces the preceding credential and its scope. `npm run mailbox:review -- revoke` withdraws access. Private mailboxes in this mode use a review passphrase that stays in the browser. Another browser can use the same passphrase and a valid review credential.
 
-**Open original** opens the conversation in Gmail or the message in Outlook.com using your provider session. **View conversation** shows excerpts from the messages this review can read in the same conversation, newest first. In the sample workspace, **Open original** opens the full fictional email in a separate sample mailbox tab. Disconnecting the final private mailbox also retires its encrypted key from the active database.
+**Open original** opens the conversation in Gmail or the message in Outlook on the web using your provider session. **View conversation** shows excerpts from the messages this review can read in the same conversation, newest first. In the sample workspace, **Open original** opens the full fictional email in a separate sample mailbox tab. Disconnecting the final private mailbox also retires its encrypted key from the active database.
 
 Upgrading the schema preserves existing indexed mailboxes. To convert one intentionally, run `npm run mailbox -- private-review gmail --replace-local-index` (substitute `hotmail` for Outlook.com). This atomically deletes the mailbox's existing indexed text, terms, vectors and jobs from the active database and resets its sync cursor. The worker reimports from the provider once a public key is registered. Existing backups follow their own retention policy. [Storage decision](decisions/0005-zero-access-review-storage.md)
 
@@ -216,7 +273,9 @@ Upgrading the schema preserves existing indexed mailboxes. To convert one intent
 
 The private importer assesses redacted text in memory and encrypts the result for your browser. After a classifier upgrade, the next sync revisits the authorized folders and date range. Existing encrypted items remain readable and older rule-based entries appear in **Uncertain** until reassessed. An unavailable model leaves the current private import page available for retry. Indexed self-hosted mail is assessed in the background, newest first, including in dashboard-only mode. The worker saves an encrypted result for each verified redacted message. Changes to the source or classifier policy queue another assessment. Pending mail appears in **All mail** as **Awaiting classification**. An open dashboard checks for completed results. **Refresh** reads the saved assessments. The review window runs from local midnight six days ago through the latest completed minute.
 
-Edit a **Reply draft** and choose **Copy reply** to use it in your mail client. Copying leaves the follow-up open. **Remove from Attention** marks the item as **No action needed** in this review. Choose **Undo** immediately, or find it later in **All mail** and choose **Add to Attention**. Both restore its previous review category. **Mark done** and **Dismiss** move an item to **Reviewed**, where you can reopen it. The **Refresh** button preserves edits to the same source version. Draft edits and temporary attention corrections last for the tab session. The browser remembers completed and dismissed decisions across reloads and tab closures. Previously seen open requests carry beyond the seven-day window while their sources remain readable. Clearing site data removes this local history. Indexed installations start a new local history after a review credential rotation.
+In the candidate, open **Edit labels** on a message to correct its topic or attention status. **Needs action** highlights a missed request. **No action needed** removes a false alert. Choose **Uncertain** when the passage does not support the suggested request or deadline. You can still check the passage. **Use original** clears the override for that field. Choose **Apply labels** to update this tab. The correction leaves the provider, saved review and any approved training example unchanged. [Training consent](action-items-training.md) is separate.
+
+Edit a **Reply draft** and choose **Copy reply** to use it in your mail client. Copying leaves the follow-up open. **Remove from Attention** marks the item as **No action needed** in this review. Choose **Undo** immediately, or find it later in **All mail** and choose **Add to Attention**. Both restore its previous review category. **Mark done** and **Dismiss** move an item to **Reviewed**, where you can reopen it. The **Refresh** button preserves edits to the same source version. Draft edits and label corrections last for the tab session. A source revision, loss of access or a locked review clears them. The browser remembers completed and dismissed decisions across reloads and tab closures. Previously seen open requests carry beyond the seven-day window while their sources remain readable. Clearing site data removes this local history. Indexed installations start a new local history after a review credential rotation.
 
 Choose **Summarize message**, or open **View conversation** and choose **Summarize conversation**. Expand a cited subject to read the original. Each summary runs on demand using the configured model and redacted inputs. Summary text stays in the open reader. [Summary task behavior and dependencies](summary-tasks.md)
 
@@ -229,7 +288,7 @@ npm run mailbox -- connect gmail --folder INBOX --days 7
 npm run mailbox -- connect hotmail --days 30
 ```
 
-The start date is inclusive. Semality saves it once and continues syncing new arrivals. Previously imported messages remain searchable as they age. Folder and history choices apply together. Each mailbox has its own settings.
+The start date is inclusive. Semality saves it once and continues syncing new arrivals. Unless you set a rolling limit, previously imported messages remain searchable as they age. Folder and history choices apply together. Each mailbox has its own settings.
 
 | After connecting | Command |
 |---|---|
@@ -239,9 +298,19 @@ The start date is inclusive. Semality saves it once and continues syncing new ar
 | Limit the existing Hotmail import to the past seven days | `npm run mailbox -- history hotmail --days 7` |
 | Include all Gmail history in the selected folders | `npm run mailbox -- history gmail --all-history` |
 
-An earlier date makes more mail eligible for the next sync. A later date immediately removes older messages, their search entries and their embeddings from Semality. Both operations leave the source mailbox untouched. The `status` command shows the saved date. REST and MCP search report the earliest eligible date in `coverage[].historyStart`. A query reaching further back reports `history_start_limit`.
+An earlier date makes more mail eligible for the next sync. A later date immediately removes older messages, their search entries and their embeddings from Semality. Both operations leave the source mailbox untouched. The `status` command shows the effective date. The `history` command shows the fixed date. REST and MCP search report the earliest eligible date in `coverage[].historyStart`. A query reaching further back reports `history_start_limit`.
 
 Gmail filters the initial list by date. Hotmail may still scan message IDs and received dates across the selected folders to establish its change tracking. It skips older bodies, redaction and embeddings. A busy mailbox can still have many messages within even a short date range.
+
+### Rolling retention
+
+The self-hosted candidate adds an optional **Rolling retention (days)** field in **Integrations → Configure** for each mailbox. Existing mailboxes have no rolling limit. Enter a whole number from 1 to 36,500. Today counts as day one, in UTC. With a seven-day limit on Wednesday, messages from the previous Thursday onward are eligible. A later fixed start still applies. The CLI option `--days 7` continues to set a fixed date.
+
+**Before saving**, check whether you need any of this mailbox's previous reports. Changing retention clears their saved contents and source snapshots and removes mail outside the new window. It also stops app access to that mailbox and invalidates the current report grant. Review the narrower scope before authorizing clients or scheduled reports again. The provider keeps its originals. Clearing a limit allows the next import to retrieve older messages again if the fixed date and selected folders permit them.
+
+At midnight UTC the database excludes expired items from new reads, including while sync is stopped. A saved report becomes unavailable at the first deadline among its checked sources. The watcher starts a cleanup pass each minute independent of provider connectivity. Cleanup removes expired encrypted content, search terms, vectors, jobs, labels and thread assessments. The scheduler keeps occurrence times and states. For a one-time sweep across this installation, run `npm run mailbox -- expire` with the candidate database online. It reports mailbox and removal counts. Investigate `retention_cleanup_failed` in the watcher log and repeat the sweep after correcting the problem.
+
+The browser rechecks saved references and skips persistent card caching for mail with a deadline. Previously delivered copies, offline browser storage, independently approved training examples, audit IDs, database logs and backups have separate lifetimes. A row deletion cannot securely erase physical media. Restrict and encrypt backups, limit their lifetime, and replay deletions and scope changes before reopening a restore. [Restore procedure](applications.md#limits-and-recovery)
 
 ## Choose or change synced folders
 
@@ -259,6 +328,29 @@ Use `folders hotmail --list` to print names, IDs and current selections without 
 Removing a folder immediately removes messages held only by that folder from local retrieval and search, including their vectors. Messages still covered by another selected label remain available. Selecting `none` clears the mailbox's local message cache and pauses imports while keeping the connection. Adding a folder imports its history on the next sync. Run `npm run mailbox -- sync gmail` or `npm run mailbox -- sync hotmail` to start it immediately. These settings leave the source mailbox untouched and existing backups follow their own retention policy.
 
 **Upgrading an existing personal installation.** Stop the application and workers with `npm run mailbox:stop`. Keep the database running, apply `npm run mailbox:migrate`, then start the updated services with `npm run mailbox:run`. Migration 030 removes vectors, pending embedding jobs and automated categories from raw or unverified revisions. Encrypted message payloads and owner labels stay in place. The embedding and classification worker verifies older redacted ciphertext before those revisions rejoin the indexes. Connections made before history limits retain their full history until you set a start date. Connections made before folder selection start with all eligible folders. The first time you narrow a selection, older cached messages without recorded folder membership are removed immediately. Selected mail is restored as history is imported.
+
+## Rotate the provider refresh key
+
+This self-hosted candidate uses `MAILBOX_REFRESH_KEY` in the private `operator.env` for new installs. Existing installs continue to open provider tokens with `OAUTH_STORAGE_KEY` until the first explicit rotation. Keep `OAUTH_STORAGE_KEY` unchanged. It also protects workspace data, folder selection and stable mailbox identities. The search API never needs the refresh key. Offline rotation uses the database directly and works independently of named inference profiles.
+
+1. Stop all dashboard, watcher and worker processes. For the local supervisor use `npm run mailbox:stop`. Keep PostgreSQL running. Apply `npm run mailbox:migrate` and make an [encrypted backup](recovery.md) with the matching current secrets stored separately. Keep third-party supervisors from restarting a worker during the operation.
+2. Stage a new random key in a private file. Run the following commands from the checkout in a shell without key or database overrides. The first command refuses to replace an existing staged file.
+
+   ```sh
+   node --input-type=module <<'JS'
+   import { randomBytes } from "node:crypto";
+   import { writeFileSync } from "node:fs";
+   writeFileSync(".secrets/mailbox/next-refresh.env",
+     "MAILBOX_NEXT_REFRESH_KEY=" + randomBytes(32).toString("hex") + "\n",
+     { mode: 0o600, flag: "wx" });
+   JS
+   npm run mailbox:rotate-refresh-key
+   ```
+
+3. A successful run prints the token count. A new installation can rotate before connecting its first mailbox and will report zero tokens. If the command was interrupted, keep the staged file and repeat the rotation command with the same keys. `alreadyActive` confirms that the staged key is already in effect. A wrong key for existing tokens or a damaged token aborts the transaction. Resolve the error before changing settings.
+4. After success, use a private editor or secret manager to replace or add the single `MAILBOX_REFRESH_KEY` value in `.secrets/mailbox/operator.env` with the staged value. Update every operator process. Archive the matching keys with the appropriate backup access controls, then retire the staging file. Restart the usual service and check `npm run mailbox -- status` and the next sync for each provider. A stale worker refuses to refresh.
+
+This operation leaves existing browser vaults, content keys and provider permissions intact. If a refresh token was exposed, revoke the provider grant and reconnect the affected mailbox. Older backups still require their own keys. [Restore quarantine](applications.md#limits-and-recovery)
 
 ## Run at login on macOS
 

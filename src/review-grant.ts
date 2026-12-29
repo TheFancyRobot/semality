@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { Config, Effect, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { failure } from "./errors.ts";
+import { mailboxProviders } from "./providers/oauth.ts";
 
 export function reviewPrincipal(tenant: string, principal: string) {
   const hex = createHash("sha256")
@@ -33,7 +34,7 @@ export const rotateReviewCredential = (
     if (
       action === "issue" &&
       (!allowed.length ||
-        allowed.some((p) => !["gmail", "hotmail"].includes(p)))
+        allowed.some((p) => !mailboxProviders.some(provider => provider === p)))
     )
       return yield* failure(400, "choose_connected_providers");
     return yield* db.withTransaction(

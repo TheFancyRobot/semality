@@ -693,6 +693,9 @@ h3 {
 .vspace {
   margin-top: 20px;
 }
+.app-access p + .row {
+  margin-top: 14px;
+}
 .forms {
   display: grid;
   gap: 18px;

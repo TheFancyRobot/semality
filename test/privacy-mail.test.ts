@@ -1,11 +1,24 @@
 import assert from "node:assert/strict";
+import { MailHtmlLimit, visibleMailText } from "../src/providers/visible-mail-text.ts";
+import { previewTree } from "../src/providers/preview-format.ts";
+import { assess } from "../src/review/triage.js";
+import { passagesFor } from "../src/attention.ts";
+import { summaryPassages } from "../src/tasks/summarize.ts";
 import { test } from "node:test";
 import { ConfigProvider, Effect } from "effect";
 import {
   mailboxRedactionEnabled,
+  onlyRedactionMarkers,
   sanitizeMailbox,
 } from "../src/mail-privacy.ts";
 import { detector } from "./fixtures/privacy-detector.ts";
+
+test("only a query reduced to privacy markers loses semantic ranking", () => {
+  for (const query of ["[EMAIL]", "“[PERSON]”", "[DOB], [ACCOUNT]/[ID]", "[SECRET][URL]… [PII]"])
+    assert.equal(onlyRedactionMarkers(query), true);
+  for (const query of ["", "?", "[invoice]", "[PERSON] 12", "🚲 [EMAIL]", "[PERSON] 東京"])
+    assert.equal(onlyRedactionMarkers(query), false);
+});
 
 test("mailbox redaction defaults on and requires an explicit boolean setting", async (t) => {
   const original = process.env.PII_REDACTION_ENABLED;
@@ -54,6 +67,10 @@ test("real-mail projection masks secrets before local analysis and applies code-
       },
     ];
   });
+  const credentials = [
+    "smr1_" + "c".repeat(43), "whsec_" + "d".repeat(43),
+    "e".repeat(64), "f".repeat(64), "DatabaseMarker", "PrivatePhraseMarker",
+  ];
   const dirty = [
     "🚲 Payment to 梧abcd was $42 on March 1.",
     "Contact Dana Example using dana@example.test",
@@ -61,6 +78,13 @@ test("real-mail projection masks secrets before local analysis and applies code-
     "code: 847231",
     "authentication code is 173 902",
     "Bearer CanaryAccessToken",
+    "_app_" + "a".repeat(64) + "_",
+    "__review_" + "b".repeat(64) + "__",
+    "_" + credentials[0] + "_", credentials[1],
+    "MAILBOX_NEXT_REFRESH_KEY=" + credentials[2],
+    "OWNER_TOKEN=" + credentials[3],
+    "postgresql://user:DatabaseMarker@127.0.0.1/semality",
+    "Recovery phrase: secret words PrivatePhraseMarker",
     'password="a private phrase"',
     "DOB: 01/02/2003",
     "account number: A1234789",
@@ -77,9 +101,12 @@ test("real-mail projection masks secrets before local analysis and applies code-
   assert.deepEqual(result.subject, "[PERSON] receipt");
   assert.match(result.body, /🚲 Payment to \[PII\]d was \$42 on March 1/);
   for (const secret of [
+    ...credentials,
     "847231",
     "173 902",
     "CanaryAccessToken",
+    "app_",
+    "review_",
     "a private phrase",
     "Dana Example",
     "dana@example",
@@ -94,6 +121,92 @@ test("real-mail projection masks secrets before local analysis and applies code-
     assert.ok(!JSON.stringify(result).includes(secret));
   }
   assert.equal(textRequests.length, 2);
+});
+
+test("copied provider settings and JSON credentials stay out of detector input and projections", async t => {
+  const { requested, url } = await detector(t, () => []);
+  const body = [
+    "export GMAIL_WEB_CLIENT_SECRET=AlphaMarker-/=+",
+    "GMAIL_CLIENT_SECRET='BetaMarker and spaces'",
+    "HOTMAIL_WEB_CLIENT_SECRET=GammaMarker",
+    "MICROSOFT365_WEB_CLIENT_SECRET='WorkMarker~+&='",
+    "AZURE_OPENAI_API_KEY=DeltaMarker",
+    "DASHBOARD_PASSWORD='EpsilonMarker; more'",
+    "TRAINING_STORAGE_KEY=ZetaMarker",
+    "INFERENCE_PROXY_TOKEN=EtaMarker",
+    "HF_TOKEN=ThetaMarker",
+    "MAILBOX_NEXT_REFRESH_KEY=\n" + "a".repeat(64),
+    '{"access_token":\n "MultilineMarker", "amount": "$61.42"}',
+    JSON.stringify({ client_secret: 'quote" in IotaMarker', refresh_token: "KappaMarker", total: "$44.30" }),
+    "GMAIL_WEB_CLIENT_SECRET=",
+    "GMAIL_WEB_CLIENT_ID=public-id",
+  ].join("\n");
+  const result = await project(url, "TRAINING_COLLECTOR_TOKEN=SubjectMarker", body);
+  assert.equal(requested.length, 2);
+  assert.doesNotMatch(JSON.stringify([result, requested]), /Marker|and spaces|; more|a{64}/);
+  assert.match(result.body, /\$44\.30/);
+  assert.match(result.body, /\$61\.42/);
+  assert.match(result.body, /GMAIL_WEB_CLIENT_ID=public-id/);
+});
+
+test("new inline answers are redacted and separated before inference while history stays out of detection", async t => {
+  const { url, requested } = await detector(t, () => []);
+  const inline = "Please review the invoice for a@example.org.";
+  const body = ["Paid.", "On Tuesday, Someone wrote:", "> OldMarker", inline, "> EarlierMarker",
+    "Password: KeyMarker", "-- ", "SignatureMarker"].join("\r\n");
+  const clean = await project(url, "Receipt", body);
+  assert.deepEqual(passagesFor(clean).parts.slice(1).map(p => p.text),
+    ["Paid.", "Please review the invoice for [EMAIL].", "[SECRET]"]);
+  const authored = "On Friday we close the books.\nPlease send the signed form.\nAs the note said, they wrote: it is urgent.";
+  const mixed = await project(url, "", authored + "\nOn Friday, Someone wrote: OldMarker");
+  assert.equal(mixed.body, authored);
+  const reply = await project(url, "", "Done.\nOn Tuesday, Alex Jr. <alex@example.org> wrote:\nPlease send OldMarker.");
+  assert.equal(reply.body, "Done.");
+  for (const tag of ['blockquote', 'div class="gmail_quote other"', 'div class="yahoo_quoted"']) {
+    const html = '<p>Paid.</p><' + tag + '>OldMarker</' + tag.split(" ")[0] + '><p>' + inline + '</p>';
+    const projected = await project(url, "Receipt", visibleMailText(html));
+    assert.deepEqual(passagesFor(projected).parts.slice(1).map(p => p.text),
+      ["Paid.", "Please review the invoice for [EMAIL]."]);
+  }
+  assert.doesNotMatch(JSON.stringify(requested), /Marker|Someone|@example/);
+});
+
+test("HTML-only replies retain new answers inside Gmail and Yahoo quote wrappers", async t => {
+  const { url, requested } = await detector(t, () => []);
+  const answer = "Please send the invoice by Friday.";
+  for (const wrapper of ["gmail_quote", "yahoo_quoted"]) {
+    const html = `<div class="other ${wrapper}"><div class="gmail_attr">Am Mo., 5. Jan. 2026 schrieb Kim:</div>
+      <blockquote class="${wrapper}">Can you pay?</blockquote><div>${answer}</div>
+      <div><blockquote>Regards</blockquote></div></div>`;
+    const body = visibleMailText(html);
+    assert.equal(body, answer);
+    const clean = await project(url, "Re: Follow-up", body);
+    assert.equal(assess(clean).kind, "action");
+    assert.deepEqual(passagesFor(clean).parts.slice(1).map(p => p.text), [answer]);
+    assert.deepEqual(summaryPassages([{ ...clean, messageId: "1", receivedAt: "2026-12-15" }])
+      .passages.map(p => p.quote), [answer]);
+    const [preview] = previewTree(html);
+    assert.ok(typeof preview !== "string" && !preview.quoted);
+    assert.ok(preview.children.some(n => typeof n !== "string" && !n.quoted && n.children.includes(answer)));
+    assert.ok(preview.children.some(n => typeof n !== "string" && n.quoted && n.children.includes("Can you pay?")));
+    for (const attr of ["hidden", 'style="display:none"', 'aria-hidden="true"'])
+      assert.equal(visibleMailText(`<div class="${wrapper}">OldMarker<blockquote ${attr}>Hidden</blockquote></div>`), "");
+    const multiple = `<div class="${wrapper}"><section>First.<blockquote>OldMarker</blockquote>Second.</section>
+      <div class="${wrapper}">EarlierMarker</div>Third.</div>`;
+    assert.deepEqual(passagesFor({subject:"", body:visibleMailText(multiple)}).parts.map(p => p.text),
+      ["First.", "Second.", "Third."]);
+  }
+  assert.doesNotMatch(JSON.stringify(requested), /Kim|Can you pay|Regards/);
+  assert.throws(() => visibleMailText('<div class="gmail_quote">' + "<br>".repeat(20001) + "<blockquote>x</blockquote></div>"), MailHtmlLimit);
+});
+
+test("excessive quote fragments stop the projection and cannot produce a complete assessment", async t => {
+  const { url, requested } = await detector(t, () => []);
+  const mail = { subject: "", body: "A\n> B\n".repeat(10_000) + "C", receivedAt: "2026-12-15", messageId: "1" };
+  await assert.rejects(project(url, mail.subject, mail.body), {code: "mail_privacy_input_too_large"});
+  assert.deepEqual(requested, []);
+  assert.equal(passagesFor(mail).clipped, true);
+  assert.deepEqual(summaryPassages([mail]), { clipped: true, passages: [] });
 });
 
 test("malformed spans, out-of-bounds offsets and an unavailable detector stop the projection", async (t) => {

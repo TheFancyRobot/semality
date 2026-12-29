@@ -3,23 +3,48 @@ export function conversationKey(ref) {
   return ref.accountId + "/" + (ref.threadId || ref.messageId);
 }
 
+// A flattened reply header still has a date and cannot span complete sentences.
+const replyDate = /^\s*On\s+(?:\d{1,4}|today|yesterday|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs?(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\.?\s+\d{1,2})\b/i;
+// Initials, titles, a.m./p.m. and abbreviated dates can contain periods.
+const sentenceEnd = /[!?](?=\s|$)|(?<!\b(?:[a-z]|dr|mr|mrs|ms|prof|mon|tues?|wed|thu(?:rs?)?|fri|sat|sun|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec))\.(?=\s|$)/i;
+// A name suffix can also end an authored sentence. Only exempt it at the end of the sender.
+const senderSuffix = /\b(?:jr|sr|esq)\.(?:\s+(?:<[^<>\s]+>|\[EMAIL\]|[^<>\s@]+@[^<>\s@]+))?\s*$/i;
+
 // Preserve inline answers between quote runs. Attribution headers sometimes wrap the sender onto a second line.
 export function messageSections(text) {
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const lines = text.split(/(?<=\n)|(?<=\r)(?!\n)/);
   const sections = [];
-  function append(quoted, line) {
-    if (sections.at(-1)?.quoted !== quoted) sections.push({quoted, lines: []});
-    sections.at(-1).lines.push(line);
+  let start = 0, offset = 0, quoted = false;
+  function flush() {
+    const section = text.slice(start, offset).trim();
+    if (section) sections.push({quoted, text: section});
+    start = offset;
+  }
+  function append(next, line) {
+    if (next !== quoted) flush();
+    quoted = next;
+    offset += line.length;
   }
   for (let i = 0; i < lines.length; i++) {
+    if (sections.length >= 20_000) return null;
     const line = lines[i];
     if (/^\s*On\s/i.test(line)) {
       let end = i;
-      while (end + 1 < lines.length && end < i + 3 && !/wrote:\s*$/i.test(lines[end]) && lines[end+1].trim()) end++;
-      if (/wrote:\s*$/i.test(lines[end])) {
+      while (end + 1 < lines.length && end < i + 3 && !/\bwrote:/i.test(lines[end]) &&
+        lines[end+1].trim() && !/^\s*(?:On\s|>)/i.test(lines[end+1])) end++;
+      const marker = /\bwrote:/i.exec(lines[end]);
+      if (marker) {
+        const prefix = lines.slice(i, end).join("") + lines[end].slice(0, marker.index);
+        const inline = lines[end].slice(marker.index + marker[0].length).trim();
+        if ((inline && !replyDate.test(prefix)) || sentenceEnd.test(prefix.replace(senderSuffix, ""))) {
+          append(false, line);
+          continue;
+        }
         // Some plain-text clients retain the attribution but omit the > prefixes.
-        if (!lines.slice(end + 1).some(rest => /^\s*>/.test(rest))) {
-          append(true, lines.slice(i).join("\n"));
+        let first = end + 1;
+        while (first < lines.length && !lines[first].trim()) first++;
+        if (inline || !/^\s*>/.test(lines[first] ?? "")) {
+          append(true, text.slice(offset));
           break;
         }
         while (i <= end) append(true, lines[i++]);
@@ -27,13 +52,14 @@ export function messageSections(text) {
         continue;
       }
     }
-    if (/^\s*-{2,}\s*(?:original|forwarded) message\s*-{2,}\s*$/i.test(line)) {
-      append(true, lines.slice(i).join("\n"));
+    if (/^\s*(?:-+\s*)?(?:original|(?:begin )?forwarded) message[-\s:]*$/i.test(line)) {
+      append(true, text.slice(offset));
       break;
     }
-    append(/^\s*>/.test(line) || (!line.trim() && sections.at(-1)?.quoted === true), line);
+    append(/^\s*>/.test(line) || (!line.trim() && quoted), line);
   }
-  return sections.map(({quoted, lines}) => ({quoted, text: lines.join("\n").trim()})).filter(section => section.text);
+  flush();
+  return sections.length > 20_000 ? null : sections;
 }
 
 export const activeRequest = kind => ["action", "decision", "reply"].includes(kind);

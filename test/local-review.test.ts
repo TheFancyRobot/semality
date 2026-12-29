@@ -113,6 +113,12 @@ test("local review credentials rotate, revoke and disclose only explicitly redac
     method:"POST",headers:headers(token),body:JSON.stringify([{accountId:fixture.account,messageId:fixture.receipt}]),
   });
   const [card] = await (await cards(current)).json();
+  const ref = { accountId: fixture.account, messageId: fixture.receipt };
+  const duplicate = await fetch(base + "/v1/review/cards", {
+    method: "POST", headers: headers(current),
+    body: JSON.stringify([ref, ref, { ...ref, accountId: randomUUID() }]),
+  });
+  assert.deepEqual(await duplicate.json(), [card]);
   assert.equal(card.review.kind,"decision");
   assert.equal(card.sourceVersion,first.sourceVersion);
   assert.equal(card.body,undefined);
@@ -171,6 +177,28 @@ test("local review credentials rotate, revoke and disclose only explicitly redac
       ]);
     });
   };
+  for (const body of ["> Already handled.\nPlease review the replacement.", "One of you must approve it before release.",
+    "One of you must approve it by Friday. Please confirm receipt."]) {
+    await rewrite(true, body);
+    await db.exec("RESET ROLE; SET ROLE gateway_writer");
+    await db.query("UPDATE messages SET attention_policy=$1, attention_box=$2 WHERE id=$3", [
+      previousIndexedAttentionPolicy,
+      seal(key, attentionIdentity(identity, previousIndexedAttentionPolicy), Buffer.from(JSON.stringify(card.review))),
+      fixture.receipt,
+    ]);
+    let reread = false;
+    assert.equal(await runtime.runPromise(processIndexedAttention.pipe(
+      Effect.provideService(Attention, mail => {
+        reread = mail.body === body;
+        return Effect.succeed({ ...deferredReview("The second reader did not return a verdict."), missingVerdict: true as const });
+      }),
+    )), "classified");
+    assert.ok(reread);
+  }
+  await db.exec("RESET ROLE; SET ROLE gateway_api");
+  const [incomplete] = await (await cards(current)).json();
+  assert.equal(incomplete.review.kind, "uncertain");
+  assert.equal(incomplete.review.missingVerdict, true);
   await rewrite(true, first.body, true);
   const inPromotions = await (await grant(current)).json();
   assert.equal(inPromotions.providerPromotion, true);
@@ -235,6 +263,37 @@ test("a grouped worker commits successful emails and releases failed work for re
     count(*) FILTER(WHERE attention_due>now() AND attention_box IS NULL)::int AS waiting FROM messages`);
   assert.deepEqual(stored.rows,[{saved:2,leased:0,waiting:1}]);
   assert.deepEqual(await runtime.runPromise(processIndexedAttentionBatch(12)),[]);
+});
+
+test("a queued reader skips an expired source and completes the other message", async t => {
+  const { db, services } = await openEmbeddedDemo();
+  process.env.DEMO_TOKEN = randomBytes(32).toString("hex");
+  process.env.CONTENT_KEY = randomBytes(32).toString("hex");
+  const runtime = ManagedRuntime.make(services);
+  t.after(async () => { await runtime.dispose(); await db.close(); });
+  await db.exec("SET ROLE gateway_writer");
+  const rows = ["Lantern", "Orchid"].map(subject => ({
+    id: randomUUID(), thread: fixture.thread, subject, body: "An update from the team.", approved: true,
+  }));
+  await runtime.runPromise(seedSyntheticMailbox(rows, {embed: false}));
+  const seen: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: URL, req: RequestInit) => {
+    const source = rows.find(row => String(req.body).includes(row.subject))!;
+    seen.push(source.subject);
+    if (seen.length === 1) {
+      const expired = await db.transaction(async tx => {
+        await tx.exec("SET LOCAL ROLE NONE");
+        return tx.query("UPDATE messages SET retention_until=now() WHERE id<>$1 AND attention_lease IS NOT NULL RETURNING id", [source.id]);
+      });
+      assert.equal(expired.rows.length, 1);
+    }
+    const answer = { headline: "", timing: "", condition: "", reason: "", kind: "information", evidence: 1 };
+    return Response.json({ message: { content: JSON.stringify(answer) } });
+  });
+  const outcomes = await runtime.runPromise(processIndexedAttentionBatch(2));
+  assert.equal(new Set(seen).size, 1);
+  assert.deepEqual(outcomes.sort(), ["classified", "superseded"]);
+  assert.ok(seen.length >= 2);
 });
 
 test("a permanent context rejection saves an indexed assessment and leaves the queue", async t => {

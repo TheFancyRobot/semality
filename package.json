@@ -29,7 +29,10 @@
     "retry": "node --env-file=.secrets/writer.env src/main.ts retry",
     "eval:chunks": "node scripts/evaluate-chunks.ts",
     "eval:search": "node scripts/evaluate-search.ts",
+    "eval:search-redaction": "node scripts/evaluate-search-redaction.ts",
+    "eval:privacy": "node scripts/evaluate-privacy.ts",
     "mailbox:setup": "node scripts/mailbox-setup.mjs",
+    "mailbox:health": "node --env-file=.secrets/mailbox/worker.env --env-file=.secrets/mailbox/operator.env scripts/mailbox-health.ts",
     "mailbox:up": "docker compose --env-file .secrets/mailbox/compose.env -f compose.mailbox.yaml up -d --wait && npm run mailbox:migrate",
     "mailbox": "node --env-file=.secrets/mailbox/worker.env --env-file=.secrets/mailbox/operator.env --env-file=.secrets/mailbox/owner.env --env-file=.secrets/mailbox/providers.env --env-file-if-exists=.secrets/mailbox/inference.env scripts/mailbox.ts",
     "mailbox:serve": "node --env-file=.secrets/mailbox/api.env --env-file-if-exists=.secrets/mailbox/inference.env src/main.ts serve",
@@ -47,12 +50,18 @@
     "test:mailbox-pgbouncer": "node scripts/native-mailbox-smoke.ts --pgbouncer --gmail-tasks --gmail-report --report-worker",
     "test:mailbox-recovery": "node scripts/native-mailbox-smoke.ts --recovery",
     "mailbox:migrate": "node scripts/mailbox-migrate.mjs",
+    "mailbox:rotate-refresh-key": "node --env-file=.secrets/mailbox/worker.env --env-file=.secrets/mailbox/operator.env --env-file-if-exists=.secrets/mailbox/next-refresh.env scripts/rotate-refresh-key.ts",
     "eval:categories": "node scripts/evaluate-categories.ts",
+    "eval:quality": "node scripts/evaluate-quality.ts",
+    "eval:mailbox": "node scripts/evaluate-mailbox.ts",
     "eval:attention": "node scripts/evaluate-attention.ts",
+    "eval:queue": "node scripts/evaluate-queue.ts",
+    "eval:summaries": "node scripts/evaluate-summaries.ts",
     "mailbox:accounts": "node --env-file=.secrets/mailbox/worker.env --env-file=.secrets/mailbox/operator.env --env-file=.secrets/mailbox/dashboard.env src/main.ts accounts",
     "mailbox:accounts:legacy": "node --env-file=.secrets/mailbox/worker.env --env-file=.secrets/mailbox/operator.env --env-file=.secrets/mailbox/owner.env --env-file=.secrets/mailbox/dashboard.env src/main.ts accounts",
-    "test:accounts": "node --test test/accounts.test.ts test/opaque-account.test.ts test/organization-workflows.test.ts",
+    "test:accounts": "node --test test/accounts.test.ts test/opaque-account.test.ts test/organization-workflows.test.ts test/web-oauth.test.ts",
     "test:accounts-native": "node --test scripts/accounts-postgres.test.ts",
+    "test:https": "node --test scripts/https-dashboard.test.ts",
     "test:accounts-browser": "node --test --test-concurrency=1 scripts/accounts-browser.test.ts"
   },
   "dependencies": {
@@ -84,5 +93,6 @@
     "@types/node": "26.6.11",
     "playwright": "1.62.1",
     "typescript": "7.0.2"
-  }
+  },
+  "license": "Apache-2.0"
 }

@@ -9,6 +9,7 @@ import type { ReviewPublicKey } from "./review-keys.ts";
 import { Attention } from "./attention.ts";
 import type { ReviewAssessment } from "./review/triage.js";
 import type { Provider } from "./providers/oauth.ts";
+import { providerOriginal } from "./review/original.js";
 
 // keyId is the stable recipient profile referenced by historical rows. The
 // selected encryption key has its own ID inside each v2 envelope.
@@ -96,11 +97,7 @@ export const storePrivateReview = (
     const review = preparedReview ?? (yield* (yield* Attention)(change.clean));
     if (review.marketingPending) return yield* failure(503,"attention_model_unavailable");
     const subject = change.clean.subject.slice(0, 256);
-    const original =
-      provider === "gmail"
-        ? "https://mail.google.com/mail/#all/" +
-          encodeURIComponent(change.providerMessage)
-        : (change.webLink ?? null);
+    const original = providerOriginal(provider, change.providerMessage, change.webLink);
     const record = {
       subject,
       categories: reviewCategories(change.clean),

@@ -1,4 +1,5 @@
 import { cachedCard, saveCard, expireOldCards } from "./queue-cache.js";
+import { originalURL } from "./original.js";
 import { el, icon, button, empty, setText, setAttribute } from "./dom.js";
 import { createQueueList } from "./queue-list.js";
 import { activeRequest, conversationReviewState, conversationKey, messageSections } from "./conversation.js";
@@ -81,6 +82,7 @@ export function mountReview(root) {
     return typeof node !== "string" && (node.quoted || node.children.some(containsQuote));
   }
   function clearMessageContext() {
+    if ($("details").querySelector(".review-labels")) $("details").close();
     clearConversation();
     selectedPreview?.controller.abort();
     selectedPreview = selectedReceipt = null;
@@ -124,21 +126,28 @@ export function mountReview(root) {
     const heading = el("h3","section-label","Message preview");
     section.append(heading, body);
     body.textContent = "Loading original message…";
+    function showSavedPassage(reason) {
+      heading.textContent = "Saved passage";
+      body.replaceChildren(el("p","saved-passage",item.passage || "No saved passage."),
+        el("p","hint",reason));
+    }
     originalPreview(item).then(preview => {
       if (!section.isConnected || ui.selected !== item.key) return;
       subject.textContent = preview.subject || "(No subject)";
       sender.textContent = "From " + (preview.sender || "unknown sender");
       if (actions && preview.original) {
-        const url = new URL(preview.original);
-        if (url.protocol === "https:" && ["mail.google.com","outlook.live.com","outlook.office.com","outlook.office365.com"].includes(url.hostname)) {
+        const provider = ui.accounts.find(a => a.accountId === item.ref.accountId)?.provider;
+        const url = originalURL(provider, preview.original);
+        if (url) {
           const existing = actions.querySelector(".open-original");
           const link = existing ?? el("a","button outline open-original","Open original");
-          link.href = url.href; link.target = "_blank"; link.rel = "noopener noreferrer";
+          link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer";
           if (!existing) { link.append(icon("external-link",true)); actions.prepend(link); }
         }
       }
-      body.replaceChildren();
       const sections = messageSections(preview.text || "");
+      if (!sections) return showSavedPassage("This message is too complex to preview here. Open the original in your mailbox.");
+      body.replaceChildren();
       if (preview.formatted?.length && (preview.formatted.some(containsQuote) || !sections.some(s => s.quoted))) {
         const host = el("div","mail-document");
         const root = host.attachShadow({mode:"open"});
@@ -160,14 +169,12 @@ export function mountReview(root) {
     }).catch(error => {
       if (!section.isConnected || ui.selected !== item.key) return;
       sender.textContent = "Sender unavailable";
-      heading.textContent = "Saved passage";
       const reason = error.status === 401 ? "Sign in to the dashboard to load the original." :
         error.code === "reauthorize" ? "Reconnect this mailbox in Integrations to load the original." :
         error.code === "not_found" ? "The original is unavailable in the connected folders." :
         error.code === "rate_limited" ? "The provider is receiving too many requests. Try again shortly." :
         "The original is temporarily unavailable.";
-      body.replaceChildren(el("p","saved-passage",item.passage || "No saved passage."),
-        el("p","hint",reason));
+      showSavedPassage(reason);
       body.append(button("Retry preview",null,"link-button",() => {
         selectedPreview = null;
         section.replaceWith(mailPreview(item,subject,sender,actions));
@@ -225,7 +232,7 @@ export function mountReview(root) {
     });
   const keyOf = (ref) => ref.accountId + "/" + ref.messageId;
   const providerName = (p) =>
-    ({ gmail: "Gmail", hotmail: "Outlook.com", synthetic: "Sample inbox" })[p] ??
+    ({ gmail: "Gmail", hotmail: "Outlook.com", microsoft365: "Microsoft 365", synthetic: "Sample inbox" })[p] ??
     "Mailbox";
 
   const views = [
@@ -276,6 +283,24 @@ export function mountReview(root) {
   };
   let toastTimer;
   let pendingImportTimer;
+  let expiryTimer, nextExpiry = Infinity;
+  function checkExpiry() {
+    clearTimeout(expiryTimer);
+    nextExpiry = Infinity;
+    let expired = false;
+    const now = Date.now();
+    for (const [id, note] of ui.notes) {
+      if (note.expires <= now) {
+        ui.notes.delete(id);
+        expired = true;
+      } else if (note.expires < nextExpiry) nextExpiry = note.expires;
+    }
+    if (nextExpiry < Infinity) expiryTimer = setTimeout(checkExpiry, Math.min(nextExpiry - now, 2_147_483_647));
+    if (expired && ui.token) {
+      hideMail();
+      if (!document.hidden && active()) void loadReview();
+    }
+  }
   let threadController;
   function clearToast() {
     clearTimeout(toastTimer);
@@ -351,6 +376,7 @@ export function mountReview(root) {
         signal, undefined, cache,
       );
       const source = await keyring.openReview(vault, ref, box.envelope, box.labelEnvelope);
+      if (box.retentionDeadline) source.retentionDeadline = box.retentionDeadline;
       if (cache && ref.cacheKey && box.cacheKey === ref.cacheKey && !signal?.aborted)
         await saveCard(ref, vault, source, box).catch(() => {});
       return source;
@@ -379,9 +405,10 @@ export function mountReview(root) {
     if (prerequisite) return "Only if " + prerequisite[1] + " and you want to " + goal + ".";
     return ["Only if you want to " + goal + ".", condition].filter(Boolean).join(" ");
   }
-  function accept(ref, source, destination = ui.items) {
+  function trackSource(ref, source) {
+    const expires = source.retentionDeadline ? Date.parse(source.retentionDeadline) : Infinity;
+    if (!(expires > Date.now())) throw new RequestError(404);
     const key = keyOf(ref);
-    const analysis = queueAssessment(source);
     let note = ui.notes.get(key);
     if (note?.version !== source.sourceVersion) {
       ui.notes.delete(key);
@@ -392,22 +419,31 @@ export function mountReview(root) {
       ui.notes.set(key, note);
     }
     note.ref = ref;
+    note.expires = expires;
+    if (expires < nextExpiry) checkExpiry();
+    return note;
+  }
+  function accept(ref, source, destination = ui.items) {
+    const note = trackSource(ref, source);
+    const key = keyOf(ref);
+    const analysis = queueAssessment(source);
     note.status = storedFollowUps.get(key)?.status || "";
     const labels = source.humanLabels;
     const categories = (source.categories ?? []).filter(value => Object.hasOwn(emailTypes,value));
-    const marketing = labels ? labels.emailType === "promotion" :
-      Boolean(analysis.promotion || source.providerPromotion || categories.includes("promotion"));
-    const transaction = categories.find(type => ["payment","bill","refund","order","shipping","subscription","appointment","security"].includes(type));
-    const emailType = labels?.emailType ?? (analysis.primaryPromotion ? "promotion" : transaction) ?? (marketing ? "promotion" : categories[0] ?? "");
+    const suggestedMarketing = Boolean(analysis.promotion || source.providerPromotion || categories.includes("promotion"));
+    const assigned = note.topic ?? labels?.emailType;
+    const marketing = assigned ? assigned === "promotion" : suggestedMarketing;
+    const transaction = categories.find(type => ["payment","bill","invoice","refund","order","shipping","subscription","appointment","security"].includes(type));
+    const emailType = labels?.emailType ?? (analysis.primaryPromotion ? "promotion" : transaction) ??
+      (suggestedMarketing ? "promotion" : categories[0] ?? "");
     const chosenKind = labels?.label === "attention" ? (activeRequest(analysis.kind) ? analysis.kind : "action") : labels?.label;
     const kind = note.correction ?? chosenKind ?? (analysis.assessmentPending && !ref.encryptedReview ? "pending" : analysis.kind);
-    note.carry = activeRequest(kind) && !note.status;
     let original = null;
     if (ref.encryptedReview) {
       original =
         ui.sample
           ? "/review/sample-original/" + encodeURIComponent(ref.messageId)
-          : keyring.originalURL(source.provider, source.original);
+          : originalURL(source.provider, source.original);
     }
     const item = {
       ...analysis,
@@ -417,6 +453,9 @@ export function mountReview(root) {
       kind,
       label: kind === "information" && marketing ? "Marketing" : kinds[kind].label,
       deadline: activeRequest(kind) ? analysis.deadline : "",
+      ...(note.correction === "uncertain" && {
+        headline: "", applicability: "", hint: "You marked this as uncertain. Check the source before acting.",
+      }),
       subject: source.subject.trim() || "(No subject)",
       ref,
       key,
@@ -827,6 +866,10 @@ export function mountReview(root) {
     }
     if (summariesAvailable) messageActions.append(button("Summarize message", null, "button outline",
       () => openSummary(item, "message")));
+    const edit = button("Edit labels", null, "button outline", () => editLabels(item));
+    edit.id = "edit-labels";
+    edit.setAttribute("aria-haspopup", "dialog");
+    messageActions.append(edit);
     const provider = ui.accounts.find(a => a.accountId === item.ref.accountId)?.provider;
     let contribution;
     if (training?.consent && ui.token && (provider === "hotmail" || (training.personal && provider === "gmail")))
@@ -850,7 +893,11 @@ export function mountReview(root) {
       evidence.append(el("p", "hint", "Timing in source · " + item.deadline));
     else if (item.kind === "uncertain")
       evidence.append(el("p", "hint", item.hint));
-    if (item.humanLabeled) evidence.append(el("p","metadata-note","Labeled by you · " + emailTypes[item.emailType]));
+    const topic = emailTypes[note.topic || item.emailType];
+    if (note.topic || note.correction)
+      evidence.append(el("p", "metadata-note", ["Edited in this tab", topic].filter(Boolean).join(" · ")));
+    else if (topic)
+      evidence.append(el("p", "metadata-note", (item.humanLabeled ? "Labeled by you · " : "Suggested topic · ") + topic));
     if (ui.fullText !== null)
       evidence.append(
         el("div", "full-body", ui.fullText || "The source has no body text."),
@@ -933,6 +980,21 @@ export function mountReview(root) {
       actions,
     );
   }
+  function replaceChangedSource(ref, source) {
+    const key = keyOf(ref);
+    const updated = accept(ref, source, ui.items.has(key) ? ui.items : conversation?.extra);
+    paintQueue();
+    if (ui.selected === key) {
+      // Invalidate pending actions and edits for the previous version.
+      ui.interaction++;
+      ui.fullText = null;
+      if ($("details").querySelector(".review-labels")) $("details").close();
+      chooseDefault();
+      if (ui.selected === key) paintReader();
+      toast("The source changed. Review the updated passage.");
+    }
+    return updated;
+  }
   async function verified(item, work, isTarget = () => ui.selected === item.key) {
     const turn = ++ui.interaction,
       token = ui.token;
@@ -945,14 +1007,10 @@ export function mountReview(root) {
       const source = await sourceFor(item.ref, token, ui.loading?.signal);
       if (!current()) return false;
       if (source.sourceVersion !== item.version) {
-        accept(item.ref, source, ui.items.has(item.key) ? ui.items : conversation?.extra);
-        ui.fullText = null;
-        paintQueue();
-        chooseDefault();
-        paintReader();
-        toast("The source changed. Review the updated passage.");
+        replaceChangedSource(item.ref, source);
         return false;
       }
+      trackSource(item.ref, source);
       await work(source);
       return true;
     } catch (err) {
@@ -1056,7 +1114,40 @@ export function mountReview(root) {
       );
     });
   }
-  function setAttentionCorrection(item, source, correction) {
+  function editLabels(item) {
+    const note = ui.notes.get(item.key);
+    const form = el("form", "review-labels");
+    const field = (label, options, value) => {
+      const group = el("label", "training-type", label);
+      const select = el("select");
+      select.append(new Option("Use original", ""));
+      for (const [id, text] of Object.entries(options)) select.append(new Option(text, id));
+      select.value = value ?? "";
+      group.append(select);
+      form.append(group);
+      return select;
+    };
+    const topic = field("Topic", { ...emailTypes, correspondence: "Conversation" }, note.topic);
+    const attention = field("Attention", {action: "Needs action", information: "No action needed", uncertain: "Uncertain"}, note.correction);
+    const save = el("button", "button primary", "Apply labels");
+    save.type = "submit";
+    form.append(
+      el("p", "hint", "Choose Uncertain if the passage doesn’t support the request or deadline. These edits stay in this tab. Applying them doesn’t share a training example."),
+      save,
+    );
+    form.onsubmit = event => {
+      event.preventDefault();
+      $("details").close();
+      void verified(item, source => {
+        note.topic = topic.value || undefined;
+        setAttentionCorrection(item, source, attention.value || undefined, "edit-labels");
+        toast(note.topic || note.correction ? "Labels updated in this tab." : "Original labels restored.");
+      }, () => ui.selected === item.key && ui.notes.get(item.key) === note);
+    };
+    dialog("Edit labels", [form]);
+    topic.focus();
+  }
+  function setAttentionCorrection(item, source, correction, focusId = "toggle-attention") {
     ui.notes.get(item.key).correction = correction;
     const updated = accept(item.ref, source, ui.items.has(item.key) ? ui.items : conversation?.extra);
     queue = conversationReviewState(ui.items.values(),ui.notes);
@@ -1073,7 +1164,7 @@ export function mountReview(root) {
     const queueFocus = $("rows").querySelector('[aria-current="true"]') ??
       $("views").querySelector('[aria-pressed="true"]');
     const focus = visible && $("reader").getClientRects().length
-      ? $("toggle-attention")
+      ? $(focusId)
       : queueFocus;
     focus?.focus({ preventScroll: true });
   }
@@ -1082,8 +1173,12 @@ export function mountReview(root) {
       const note = ui.notes.get(item.key);
       const removing = activeRequest(item.kind);
       const before = note.correction;
-      let after;
-      if (!before) after = removing ? "information" : "action";
+      let after = removing ? "information" : "action";
+      if (before) {
+        delete note.correction;
+        const original = accept(item.ref, source, ui.items.has(item.key) ? ui.items : conversation?.extra);
+        if (activeRequest(original.kind) !== removing) after = undefined;
+      }
       setAttentionCorrection(item, source, after);
       const sameChange = () =>
         ui.notes.get(item.key) === note &&
@@ -1292,7 +1387,7 @@ export function mountReview(root) {
     };
     let store;
     async function rememberRequest(item) {
-      if (!store || !activeRequest(item.kind) || storedFollowUps.has(item.key)) return;
+      if (!store || !activeRequest(item.kind) || storedFollowUps.has(item.key) || ui.notes.get(item.key)?.correction) return;
       try {
         await store.save(item.ref, "", true);
         if (current() && !storedFollowUps.has(item.key)) storedFollowUps.set(item.key, {ref:item.ref,status:""});
@@ -1814,7 +1909,10 @@ export function mountReview(root) {
         if (!current()) return;
         if (saved && ui.selected === item.key) {
           const note = ui.notes.get(item.key);
-          if (note) delete note.correction;
+          if (note) {
+            delete note.correction;
+            delete note.topic;
+          }
           accept(item.ref, saved, ui.items.has(item.key) ? ui.items : conversation?.extra);
           paintQueue();
           chooseDefault();
@@ -1855,6 +1953,8 @@ export function mountReview(root) {
     ui.interaction++;
     unlockAttempt++;
     clearTimeout(pendingImportTimer);
+    clearTimeout(expiryTimer);
+    nextExpiry = Infinity;
     vaultProfile = null;
     unlockedVault?.hybrid?.clear();
     unlockedVault = null;
@@ -1951,6 +2051,8 @@ export function mountReview(root) {
       if (result.limitedHistory) coverage.push("Mailbox history is limited.");
       if (result.incomplete || result.unavailable) coverage.push("Some mail may be missing.");
       if (result.clipped) coverage.push("Only part of the text was assessed.");
+      if (result.omittedDeadline) coverage.push("A passage with a possible deadline was left out. Check the " +
+        (kind === "message" ? "original message." : "conversation."));
       status.textContent = coverage.join(" ");
       const labels = {update:"Update",request:"Outstanding request",context:"Earlier context",unclear:"Needs clarification"};
       for (const point of result.points) {
@@ -2028,13 +2130,31 @@ export function mountReview(root) {
           thread: {accountId:item.ref.accountId, threadId:item.ref.threadId}, limit:8, queueCache:true, ...(cursor && {cursor}),
         });
         if (!current()) return;
-        for (const ref of page.messages) {
+        for (let ref of page.messages) {
           const id = keyOf(ref);
           if (members.has(id)) continue;
-          const known = ui.items.get(id);
+          const known = currentItem(id);
           let subject = ref.cacheKey && known?.ref.cacheKey === ref.cacheKey ? known.subject : null;
           if (!subject) {
-            try { subject = (await sourceFor(ref,token,controller.signal)).subject || "(No subject)"; }
+            try {
+              const source = await sourceFor(ref, token, controller.signal);
+              if (!current()) return;
+              const accepted = currentItem(id);
+              if (accepted !== known) {
+                // Source versions are opaque. Keep the copy accepted during this lookup.
+                if (!accepted || accepted.version !== ui.notes.get(id)?.version) {
+                  partial = true;
+                  continue;
+                }
+                ref = accepted.ref;
+                subject = accepted.subject;
+              } else if (known && known.version !== source.sourceVersion) {
+                subject = replaceChangedSource(ref, source).subject;
+              } else {
+                trackSource(ref, source);
+                subject = source.subject || "(No subject)";
+              }
+            }
             catch (error) {
               if (![403,404].includes(error.status)) throw error;
               partial = true;
@@ -2265,22 +2385,26 @@ export function mountReview(root) {
     // Recheck the account before reloading mail content after a long absence.
     if (active() && ui.managed && document.visibilityState === "visible") void boot();
   }, { signal: lifetime.signal });
+  function hideMail() {
+    clearMessageContext();
+    ui.loading?.abort();
+    ui.busy = false;
+    $("rows").removeAttribute("aria-busy");
+    ui.interaction++;
+    clearToast();
+    ui.items.clear();
+    ui.fullText = null;
+    queueList.clear();
+    $("reader").replaceChildren();
+    $("views").replaceChildren();
+    $("summary").textContent = "";
+    if ($("details").open) $("details").close();
+    $("dialog-content").replaceChildren();
+  }
   document.addEventListener("visibilitychange", () => {
     if (!ui.token || !$("vault").hidden || !ui.range) return;
-    if (document.hidden) {
-      clearMessageContext();
-      ui.loading?.abort();
-      ui.interaction++;
-      clearToast();
-      ui.items.clear();
-      ui.fullText = null;
-      queueList.clear();
-      $("reader").replaceChildren();
-      $("views").replaceChildren();
-      $("summary").textContent = "";
-      if ($("details").open) $("details").close();
-      $("dialog-content").replaceChildren();
-    } else loadReview();
+    if (document.hidden) hideMail();
+    else loadReview();
   }, { signal: lifetime.signal });
   // Recheck visible sources even if this tab stays in front while grants change.
   // A stable selected source preserves the owner's current edit and caret.

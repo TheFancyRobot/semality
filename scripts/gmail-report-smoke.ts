@@ -6,6 +6,7 @@ import { SqlClient } from "effect/sql";
 import * as identity from "../src/identity/store.ts";
 import { sha256Digest } from "../src/identity/auth.ts";
 import { folderKeys } from "../src/mail-projection.ts";
+import { expireMail } from "../src/mailbox-sync.ts";
 import { BillSelector } from "../src/tasks/bills-report.ts";
 import { reportTemplate } from "../src/tasks/report-definition.ts";
 import {
@@ -22,6 +23,7 @@ import { openReportCitation, openReportRun, processReportRun } from "../src/task
 import { scoped, type WorkspaceEnv } from "../src/workspace/actions.ts";
 import { initialize, type Owner } from "../src/workspace/store.ts";
 import { interruptReportWorker } from "./report-worker-smoke.ts";
+import { verifyUnopenedReportRecovery } from "./mailbox-recovery-drill.ts";
 
 type Run = <A, E>(effect: Effect.Effect<A, E, WorkspaceEnv>) => Promise<A>;
 const exactSelector: typeof BillSelector.Service = (stage, prompt, calendar, sources, bills) => {
@@ -63,8 +65,13 @@ export async function verifyGmailReport(
   syntheticId: (id: string) => string,
   providerCalls: () => number,
   workerDatabase?: string,
+  recoveryContainer?: string,
 ) {
   const initialProviderCalls = providerCalls();
+  await run(Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    yield* db`UPDATE accounts SET retention_days=36500 WHERE tenant_id=${o.tenant} AND id=${accountId}`;
+  }));
   await run(initialize(o));
   const user = randomUUID();
   const setup = await dashboard(Effect.gen(function* () {
@@ -133,7 +140,7 @@ export async function verifyGmailReport(
   const excluded = await run(searchForReport({
     tenantId: o.tenant, ownerId: grant.mailbox.owner, accountId,
     collectionId: grant.mailbox.collection_id, historyStart: grant.mailbox.history_start,
-    folderKeys: grant.folderKeys,
+    folderKeys: grant.folderKeys, beforeInference: Effect.void,
   }, { mode: "keyword", query: "dentist OR gym", receivedRange: preview.calendar.received }));
   assert.deepEqual(excluded.hits, []);
   assert.equal(excluded.coverage[0].missingEmbeddings, 0);
@@ -205,6 +212,22 @@ export async function verifyGmailReport(
     return yield* db`SELECT calendar,snapshot_box,envelope FROM report_runs WHERE tenant_id=${o.tenant}`;
   }));
   assert.doesNotMatch(JSON.stringify(storage), /Cedar Water|CW-4827|furnace|Find bills|John Smith/i);
+  await run(Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    const [row] = yield* db`SELECT r.retention_until>now() AND r.retention_until<=m.retention_until AS bounded
+      FROM report_runs r JOIN messages m ON m.tenant_id=r.tenant_id AND m.account_id=${accountId} AND m.id=${syntheticId("water-failure")}
+      WHERE r.tenant_id=${o.tenant} AND r.id=${later!.id}`;
+    assert.equal(row.bounded, true);
+    yield* db`UPDATE report_runs SET retention_until=statement_timestamp() WHERE tenant_id=${o.tenant} AND id=${later!.id}`;
+  }));
+  await assert.rejects(open(later!.id), { code: "report_unavailable" });
+  assert.equal((await run(reportTasksState(o))).runs.find(r => r.id === later!.id)?.saved, false);
+  assert.equal((await run(expireMail)).removed, 1);
+  await run(Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    const [row] = yield* db`SELECT envelope,snapshot_box,key_id FROM report_runs WHERE tenant_id=${o.tenant} AND id=${later!.id}`;
+    assert.deepEqual(row, { envelope: null, snapshot_box: null, key_id: null });
+  }));
   const mapping = await run(identity.workspaceMapping(user));
   assert.ok(mapping);
   const original = () => restart(scoped(openReportCitation(o, firstClaim!.id, task.id, syntheticId("water-failure")), {
@@ -221,6 +244,20 @@ export async function verifyGmailReport(
   await invalidateSource(false);
   await assert.rejects(open(firstClaim!.id), { code: "report_source_changed" });
   await invalidateSource(true);
+
+  // Pausing after the first selection must stop even the next derived query.
+  const paused = await run(queueReportRun(o, task.id, "2026-12-03T19:30:00Z"));
+  let selections = 0;
+  const pauseAfterFind: typeof exactSelector = (stage, ...parameters) => Effect.gen(function* () {
+    selections++;
+    const rows = yield* exactSelector(stage, ...parameters);
+    yield* saveReportTask(o, task.id, { ...definition, enabled: false }, false);
+    return rows;
+  });
+  await run(execute(pauseAfterFind));
+  assert.equal(selections, 1);
+  assert.equal((await run(reportTasksState(o))).runs.find(r => r.id === paused!.id)?.error_code, "report_grant_changed");
+  await run(saveReportTask(o, task.id, definition, false));
 
   // The same inference call can finish after an authorized folder change, but
   // neither it nor a historical report can disclose mail under the old grant.
@@ -239,5 +276,28 @@ export async function verifyGmailReport(
   const afterRevocation = providerCalls();
   await assert.rejects(original(), { code: "report_grant_changed" });
   assert.equal(providerCalls(), afterRevocation);
+  if (recoveryContainer) {
+    // Reauthorize the new scope. Shorten one source's lifetime before the worker takes its snapshot.
+    await run(saveReportTask(o, task.id, definition, true));
+    const early = syntheticId("heat-notice");
+    const late = syntheticId("water-failure");
+    const unopened = await run(queueReportRun(o, task.id, "2026-12-03T20:30:00Z"));
+    assert.ok(unopened);
+    await run(Effect.gen(function* () {
+      const db = yield* SqlClient.SqlClient;
+      yield* db`UPDATE messages SET retention_until=date_trunc('second',clock_timestamp())+interval '30 seconds'
+        WHERE tenant_id=${o.tenant} AND account_id=${accountId} AND id=${early}`;
+    }));
+    await run(execute());
+    const state = await run(reportTasksState(o));
+    assert.equal(state.runs.find(r => r.id === unopened.id)?.saved, true);
+    await verifyUnopenedReportRecovery(recoveryContainer, {
+      tenant: o.tenant, gmail: accountId, report: unopened.id, early, late,
+    });
+    await assert.rejects(open(unopened.id), { code: "report_unavailable" });
+    assert.equal((await run(expireMail)).removed, 2);
+    assert.equal((await run(expireMail)).removed, 0);
+    console.log("The unopened report and its first expiring source were removed on both live and restored fixture databases.");
+  }
   console.log("Scheduled Gmail report passed for fixed retry dates, database claims, cited status updates, encrypted reopening, coverage, and grant narrowing.");
 }

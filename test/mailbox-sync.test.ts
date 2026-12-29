@@ -44,9 +44,11 @@ test("personal mail resumes after a failed page, enforces owner grants, reconcil
   let detectorDown = true,
     reset = false,
     tokenRevoked = false,
+    approvalMissing = false,
     withhold = false,
     gap = false;
   let quotaReplies: number[] = [];
+  let sanitizations = 0;
   const cursors: (string | null)[] = [];
   let pending = Promise.withResolvers<void>(),
     entered = Promise.withResolvers<void>();
@@ -68,6 +70,7 @@ test("personal mail resumes after a failed page, enforces owner grants, reconcil
       Effect.gen(function* () {
         assert.equal(access, "scoped-access");
         cursors.push(cursor);
+        if (approvalMissing) return yield* new MailboxError({ code: "reauthorize" });
         if (quotaReplies.length)
           return yield* new MailboxError({ code: "rate_limited", retryAfterSeconds: quotaReplies.shift() });
         if (withhold) {
@@ -109,10 +112,12 @@ test("personal mail resumes after a failed page, enforces owner grants, reconcil
                 };
         return page;
       }),
-    sanitize: (subject, body) =>
-      detectorDown && body === later.body
+    sanitize: (subject, body) => {
+      sanitizations++;
+      return detectorDown && body === later.body
         ? Effect.fail(failure(503, "detector_offline"))
-        : Effect.succeed({ subject, body: sanitize(body) }),
+        : Effect.succeed({ subject, body: sanitize(body) });
+    },
   };
   const runtime = ManagedRuntime.make(
     Layer.merge(services, Layer.succeed(MailSource, dependency)),
@@ -193,7 +198,18 @@ test("personal mail resumes after a failed page, enforces owner grants, reconcil
     ).rows[0],
     { revision: 1, category_labels: null },
   );
+  const checkpoint = async () => (await db.query("SELECT cursor_box FROM mailbox_connections")).rows;
+  const beforeDenial = await checkpoint(), count = sanitizations, attemptsBefore = cursors.length;
+  approvalMissing = true;
+  await assert.rejects(runtime.runPromise(syncMailbox("gmail")), { code: "reauthorize" });
+  assert.deepEqual(cursors.slice(attemptsBefore), ["cursor2", "cursor2"]);
+  assert.equal(sanitizations, count);
+  assert.deepEqual(await checkpoint(), beforeDenial);
+  assert.equal((await runtime.runPromise(mailboxStatus))[0].last_sync_error, "reauthorize");
+  approvalMissing = false;
   await runtime.runPromise(syncMailbox("gmail"));
+  assert.equal(cursors.at(-1), "cursor2");
+  assert.equal((await runtime.runPromise(mailboxStatus))[0].last_sync_error, null);
   await role("gateway_api");
   assert.deepEqual((await query("sprocket")).hits, []);
   assert.equal((await query("pulley")).hits.length, 1);
@@ -246,6 +262,7 @@ test("personal mail resumes after a failed page, enforces owner grants, reconcil
   });
   let drained = false;
   const draining = jobs.drain().then(() => { drained = true; });
+  const beforeDisconnect = sanitizations;
   await runtime.runPromise(disconnectMailbox("hotmail"));
   assert.equal(drained, false);
   withhold = false;
@@ -253,6 +270,7 @@ test("personal mail resumes after a failed page, enforces owner grants, reconcil
   await assert.rejects(syncing, { code: "sync_lease_expired" });
   await draining;
   assert.equal(drained, true);
+  assert.equal(sanitizations, beforeDisconnect);
   await assert.rejects(jobs.start("hotmail", effect => runtime.runPromise(effect)), { code: "not_connected_or_sync_busy" });
   assert.ok(
     !(await runtime.runPromise(mailboxStatus)).some(

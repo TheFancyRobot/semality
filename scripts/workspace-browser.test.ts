@@ -4,6 +4,51 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chromium } from "playwright";
 import { openDashboardDemo } from "./dashboard-demo.ts";
 
+test("Action Items resumes its periodic refresh after expiry interrupts a hidden panel", {timeout:45_000}, async t => {
+  const demo = await openDashboardDemo(0, {fixtureAttention:true});
+  t.after(demo.close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  const now = Date.now();
+  await page.clock.install({time:now});
+  await page.goto("http://127.0.0.1:" + demo.port + "/dashboard/");
+  const go = (name:string) => page.getByRole("navigation").getByRole("link",{name,exact:true}).click();
+  await go("Action Items");
+  const review = page.locator("#review-pane");
+  const pass = randomBytes(24).toString("base64url");
+  await review.getByLabel("Review passphrase",{exact:true}).fill(pass);
+  await review.getByLabel("Confirm passphrase").fill(pass);
+  await review.getByRole("button",{name:"Create encryption key"}).click();
+  const cover = review.locator("#rows").getByRole("button",{name:/Field guide cover approval/});
+  await cover.waitFor();
+  await review.locator('#rows[aria-busy="false"]').waitFor();
+  // Only the selected source expires. Keep the next chronological page pending.
+  await page.route("**/v1/review/items/**", async route => {
+    const response = await route.fetch();
+    await route.fulfill({response,json:{...await response.json(),retentionDeadline:new Date(now + 60_000).toISOString()}});
+  }, {times:1});
+  await cover.click();
+  await review.getByLabel("Reply draft").fill("Temporary edit");
+  const release = Promise.withResolvers<void>();
+  await page.route("**/v1/messages/list", async route => {
+    if (route.request().postDataJSON().receivedRange) await release.promise;
+    await route.continue();
+  });
+  try {
+    await review.getByRole("button",{name:"Refresh",exact:true}).click();
+    await review.locator('#rows[aria-busy="true"]').waitFor();
+    await go("Custom tasks");
+    await page.clock.fastForward(61_000);
+    await review.locator("#reply-draft").waitFor({state:"detached"});
+  } finally { release.resolve(); }
+  await go("Action Items");
+  await page.clock.fastForward(120_000);
+  await cover.waitFor();
+  await review.locator('#rows[aria-busy="false"]').waitFor();
+});
+
 test(
   "an owner can review fictional mail, manage accounts, configure tasks and receive signed events from the dashboard",
   { timeout: 90000 },
@@ -116,6 +161,7 @@ test(
     await review.getByRole("button",{name:"Summarize conversation"}).click();
     const threadSummary = review.getByRole("dialog",{name:"Conversation summary"});
     await threadSummary.getByText(/Based on 2 readable messages/).waitFor();
+    await threadSummary.getByRole("status").filter({ hasText: "A passage with a possible deadline was left out. Check the conversation." }).waitFor();
     await threadSummary.getByRole("button",{name:"Close"}).click();
     const [original] = await Promise.all([
       page.waitForEvent("popup"),
@@ -202,8 +248,10 @@ test(
     await notice.waitFor({ state: "hidden" });
     await outlook.getByRole("button", { name: "Configure" }).click();
     await dlg.getByLabel("Folders to sync").selectOption("paused");
+    await dlg.getByLabel("Rolling retention (days)").fill("7");
     await dlg.getByRole("button", { name: "Save mailbox scope" }).click();
     await outlook.getByText("Paused", { exact: true }).waitFor();
+    await outlook.getByText(/7 UTC days/).waitFor();
     await go("Workspace settings");
     await page.getByLabel("Workspace name").fill("Field studio");
     await page.getByRole("button", { name: "Save workspace" }).click();
@@ -535,11 +583,23 @@ for (const mode of ["shared", "personal"]) test(mode + " collector accepts an ap
   await frame.locator("#rows").getByRole("button",{name:/Fictional proof/}).click();
   await frame.getByText("Contributed",{exact:true}).waitFor();
   assert.equal(await frame.getByRole("button",{name:"Label for training"}).count(),0);
+  let shared = 0;
+  await page.route(actionsUrl, route => {
+    if (route.request().postDataJSON().action === "training.send") shared++;
+    return route.continue();
+  });
+  await frame.getByRole("button", { name: "Edit labels", exact: true }).click();
+  await frame.getByRole("combobox", { name: "Topic" }).selectOption("order");
+  await frame.getByRole("button", { name: "Apply labels" }).click();
+  await frame.getByText("Edited in this tab · Order confirmation").waitFor();
+  assert.equal(shared, 0);
+  await page.unroute(actionsUrl);
   await frame.getByRole("button",{name:"View receipt"}).click();
   assert.equal(await frame.locator("#dialog-content code").innerText(),secondReceipt);
   await frame.getByRole("dialog").getByRole("button", {name:"Close", exact:true}).click();
   await frame.getByRole("button",{name:"Update labels"}).click();
   await update.waitFor();
+  assert.equal(await update.getByLabel("What kind of email is this?").inputValue(), "promotion");
   assert.equal(await update.getByLabel("What priority should this email have?").inputValue(), "high");
   await update.getByLabel("What priority should this email have?").selectOption("low");
   await update.getByLabel("What action should the model recommend?").selectOption("archive");

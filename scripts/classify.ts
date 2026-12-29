@@ -36,7 +36,7 @@ export function queueClassification(
     }
     const selector =
       command === "retry"
-        ? db`category_labels IS NULL AND category_attempts=5 AND category_due<=now()`
+        ? db`category_labels IS NULL AND category_attempts>=5 AND category_due<=now()`
         : db`(category_source='regex-fallback' OR (category_source IN ('rules+model','regex','llm') AND category_version IS DISTINCT FROM ${version}))`;
     const [result] = yield* db<{ queued: number }>`
       WITH queued AS (
@@ -78,8 +78,8 @@ const run = Effect.gen(function* () {
   if (command === "status")
     return yield* db`SELECT count(*) FILTER(WHERE cardinality(category_labels)>0)::int AS labeled,
     count(*) FILTER(WHERE cardinality(category_labels)=0)::int AS uncertain,
-    count(*) FILTER(WHERE category_labels IS NULL AND category_attempts<5)::int AS pending,
-    count(*) FILTER(WHERE category_labels IS NULL AND category_attempts=5 AND category_due<=now())::int AS failed,
+    count(*) FILTER(WHERE category_labels IS NULL AND (category_attempts<5 OR (category_lease IS NOT NULL AND category_due>now())))::int AS pending,
+    count(*) FILTER(WHERE category_labels IS NULL AND category_attempts>=5 AND (category_lease IS NULL OR category_due<=now()))::int AS failed,
     count(*) FILTER(WHERE category_source='regex-fallback' OR (category_source IN ('rules+model','regex','llm') AND category_version IS DISTINCT FROM ${classifier.version}))::int AS outdated
     FROM messages WHERE tenant_id=${tenant} AND projection_redacted AND projection_revision=revision`;
   if (command === "reprocess" || command === "retry")

@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
-import { Effect, ManagedRuntime } from "effect";
+import { Effect, Layer, ManagedRuntime } from "effect";
 import { openEmbeddedDemo } from "../scripts/embedded-db.ts";
 import { Content } from "../src/services.ts";
-import { fixture, seed } from "../src/demo.ts";
+import { fixture, seed, seedSyntheticMailbox } from "../src/demo.ts";
+import { processIndexedAttention } from "../src/attention-worker.ts";
+import { Classifier } from "../src/classifier.ts";
+import { processClassification } from "../src/classification-worker.ts";
+import { queueClassification } from "../scripts/classify.ts";
 import {
   embeddingStatus,
   processEmbedding,
@@ -141,6 +145,168 @@ test(
     assert.deepEqual(await status(), []);
   },
 );
+
+test("disabled workspaces pause indexing and a lost lease stops further embedding chunks", async t => {
+  process.env.CONTENT_KEY = randomBytes(32).toString("hex");
+  process.env.DEMO_TOKEN = randomBytes(32).toString("hex");
+  const { db, services } = await openEmbeddedDemo();
+  const runtime = ManagedRuntime.make(Classifier.layer.pipe(Layer.provideMerge(services)));
+  t.after(async () => { await runtime.dispose(); await db.close(); });
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    await db.exec("UPDATE embedding_jobs SET lease_until=now()-interval '1 second'");
+    return new Response(null, { status: 413 });
+  });
+  await runtime.runPromise(seedSyntheticMailbox([{
+    id: fixture.receipt, thread: fixture.thread, subject: "Notice", body: "A synthetic document.", approved: true,
+  }], {embed: false}));
+  await db.query("INSERT INTO workspaces(tenant_id,owner_id) VALUES ($1,$2)", [fixture.tenant, fixture.principal]);
+  await db.exec(`INSERT INTO user_accounts(id,username,password_hash,global_role,disabled_at)
+    VALUES (gen_random_uuid(),'inactive.user','test','user',now())`);
+  await db.query("INSERT INTO user_workspaces SELECT id,$1,gen_random_uuid() FROM user_accounts", [fixture.tenant]);
+  await db.exec("SET ROLE gateway_writer");
+  assert.equal(await runtime.runPromise(processEmbedding()), "idle");
+  assert.equal(await runtime.runPromise(processIndexedAttention), "idle");
+  assert.equal(await runtime.runPromise(processClassification()), "idle");
+  assert.equal(fetch.mock.callCount(), 0);
+  const disable = () => db.exec("SET ROLE gateway_dashboard; UPDATE user_accounts SET disabled_at=now(); SET ROLE gateway_writer");
+  const content = await runtime.runPromise(Content);
+  const pauseEmbedding = (pause: () => Promise<unknown>) => runtime.runPromise(processEmbedding().pipe(
+    Effect.provideService(Content, {
+      ...content, current: undefined,
+      embed: (...args) => Effect.andThen(Effect.promise(pause), content.embed(...args)),
+    }),
+  ));
+  await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer");
+  assert.equal(await pauseEmbedding(disable), "superseded");
+  assert.equal(fetch.mock.callCount(), 0, "owner disabled after claim and before initial embedding");
+  await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer");
+  assert.equal(await pauseEmbedding(() => db.exec("UPDATE embedding_jobs SET lease_until=now()-interval '1 second'")), "superseded");
+  assert.equal(fetch.mock.callCount(), 0, "expired document lease before initial embedding");
+  await db.exec("UPDATE embedding_jobs SET attempts=4,lease_id=NULL,lease_until=NULL");
+  let destinations = 0;
+  assert.equal(await runtime.runPromise(processEmbedding().pipe(Effect.provideService(Content, {
+    ...content,
+    current: Effect.sync(() => ++destinations === 1 ? content : { ...content, model: "replacement" }),
+  }))), "deferred");
+  assert.equal(fetch.mock.callCount(), 0, "destination changed before embedding");
+  assert.equal((await runtime.runPromise(embeddingStatus))[0].attempts, 4);
+  await db.exec("UPDATE embedding_jobs SET available_at=now()");
+  const breakCheck = () => db.exec(
+    "RESET ROLE; REVOKE EXECUTE ON FUNCTION public.lock_index_owner(uuid) FROM gateway_writer; SET ROLE gateway_writer",
+  );
+  const restoreCheck = () => db.exec(
+    "RESET ROLE; GRANT EXECUTE ON FUNCTION public.lock_index_owner(uuid) TO gateway_writer; SET ROLE gateway_writer",
+  );
+  assert.equal(await pauseEmbedding(breakCheck), "failed");
+  assert.equal(fetch.mock.callCount(), 0);
+  const [blocked] = await runtime.runPromise(embeddingStatus);
+  assert.equal(blocked.attempts, 5);
+  assert.equal(blocked.last_error, "embedding_check_unavailable");
+  await restoreCheck();
+  await db.exec("UPDATE embedding_jobs SET available_at=now()");
+  assert.equal(await runtime.runPromise(processEmbedding()), "idle");
+  assert.equal(await runtime.runPromise(retryEmbedding(blocked.id)), true);
+  assert.equal(await runtime.runPromise(processEmbedding()), "superseded");
+  assert.equal(fetch.mock.callCount(), 1);
+  await db.exec("UPDATE embedding_jobs SET attempts=4");
+  fetch.mock.mockImplementation(async () => {
+    await disable();
+    return new Response(null, { status: 413 });
+  });
+  assert.equal(await runtime.runPromise(processEmbedding()), "superseded");
+  assert.equal(fetch.mock.callCount(), 2);
+  const [paused] = await runtime.runPromise(embeddingStatus);
+  assert.equal(paused.last_error, "embedding_source_changed");
+  assert.equal(paused.attempts, 4);
+  assert.equal(await runtime.runPromise(processEmbedding()), "idle");
+
+  await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer; UPDATE messages SET category_attempts=4");
+  fetch.mock.mockImplementation(async () => Response.json({ data: [{ embedding: Array(384).fill(1) }] }));
+  assert.equal(await runtime.runPromise(processEmbedding()), "indexed");
+  assert.equal(fetch.mock.callCount(), 3);
+  const classify = processClassification({ tenant: fixture.tenant, method: "regex" });
+  const service = await runtime.runPromise(Classifier);
+  destinations = 0;
+  assert.equal(await runtime.runPromise(processClassification({ tenant: fixture.tenant, method: "auto" }).pipe(
+    Effect.provideService(Classifier, {
+      ...service,
+      current: Effect.sync(() => ++destinations === 1 ? service : { ...service, version: "replacement" }),
+    }),
+  )), "deferred");
+  assert.equal(fetch.mock.callCount(), 3, "destination changed before classification");
+  assert.deepEqual((await db.query("SELECT category_attempts,category_labels FROM messages")).rows,
+    [{ category_attempts: 4, category_labels: null }]);
+  await db.exec("UPDATE messages SET category_due=now()");
+  // An owner can withdraw access or a lease can expire after the claim, before dispatch.
+  const attempt = (method: "auto" | "llm", pause: () => Promise<unknown>) =>
+    runtime.runPromise(processClassification({ tenant: fixture.tenant, method }).pipe(
+      Effect.provideService(Classifier, {
+        ...service, current: undefined,
+        classify: (...args) => Effect.andThen(Effect.promise(pause), service.classify(...args)),
+      }),
+    ));
+  for (const method of ["auto", "llm"] as const) {
+    assert.equal(await attempt(method, disable), "superseded");
+    assert.equal(fetch.mock.callCount(), 3);
+    await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer; UPDATE messages SET category_due=now()");
+    assert.equal(await attempt(method, () => db.exec("UPDATE messages SET category_due=now()-interval '1 second'")), "superseded");
+    assert.equal(fetch.mock.callCount(), 3);
+    await db.exec("UPDATE messages SET category_attempts=4, category_lease=NULL");
+  }
+  for (const change of ["projection_redacted=false", "category_labels=ARRAY['order'],category_source='owner'"]) {
+    assert.equal(await attempt("auto", () => db.exec("UPDATE messages SET " + change)), "superseded");
+    assert.equal(fetch.mock.callCount(), 3);
+    await db.exec(`UPDATE messages SET projection_redacted=true,category_labels=NULL,category_source=NULL,
+      category_attempts=4,category_lease=NULL,category_due=now()`);
+  }
+  assert.equal(await attempt("auto", breakCheck), "deferred");
+  assert.equal(fetch.mock.callCount(), 3);
+  assert.deepEqual((await db.query("SELECT category_attempts,category_labels,category_lease FROM messages")).rows,
+    [{ category_attempts: 5, category_labels: null, category_lease: null }]);
+  await restoreCheck();
+  await db.exec("UPDATE messages SET category_due=now()");
+  assert.equal(await runtime.runPromise(classify), "idle");
+  const retry = queueClassification("retry", fixture.tenant, service.version, undefined);
+  assert.equal((await runtime.runPromise(retry)).queued, 1);
+  await db.exec("UPDATE messages SET category_attempts=4");
+  fetch.mock.mockImplementation(async () => {
+    await disable();
+    return Response.json({ choices: [{ message: { content: JSON.stringify({ findings: [] }) } }] });
+  });
+  assert.equal(await runtime.runPromise(processClassification({ tenant: fixture.tenant, method: "llm" })), "superseded");
+  assert.equal(fetch.mock.callCount(), 4);
+  await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer; UPDATE messages SET category_due=now()");
+  const interrupted = classify.pipe(Effect.provideService(Classifier, {
+    ...service, current: undefined,
+    classify: (...args) => Effect.andThen(Effect.promise(disable), service.classify(...args)),
+  }));
+  assert.equal(await runtime.runPromise(interrupted), "superseded");
+  assert.deepEqual((await db.query("SELECT category_attempts,category_lease FROM messages")).rows,
+    [{ category_attempts: 4, category_lease: null }]);
+  await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer");
+  assert.equal(await runtime.runPromise(classify), "idle");
+  await db.exec("UPDATE messages SET category_due=now()-interval '1 second'");
+  assert.equal(await runtime.runPromise(classify), "classified");
+  await db.exec("UPDATE messages SET category_labels=NULL,category_due=now()-interval '1 second'");
+  assert.equal(await runtime.runPromise(classify), "idle");
+
+  await db.exec("UPDATE messages SET category_attempts=4");
+  const expired = classify.pipe(Effect.provideService(Classifier, {
+    ...service, current: undefined,
+    classify: (...args) => Effect.gen(function* () {
+      assert.equal((yield* Effect.promise(() => runtime.runPromise(retry))).queued, 0);
+      yield* Effect.promise(() => db.exec("UPDATE messages SET category_due=now()-interval '1 second'"));
+      return yield* service.classify(...args);
+    }),
+  }));
+  assert.equal(await runtime.runPromise(expired), "superseded");
+  assert.equal(await runtime.runPromise(classify), "idle");
+  await disable();
+  await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer");
+  assert.equal(await runtime.runPromise(classify), "idle");
+  assert.equal((await runtime.runPromise(retry)).queued, 1);
+  assert.equal(await runtime.runPromise(classify), "classified");
+});
 
 test("an interrupted final attempt can be retried after its lease expires", async (t) => {
   process.env.CONTENT_KEY = randomBytes(32).toString("hex");

@@ -6,7 +6,8 @@ import {
   type ClassificationMethod,
 } from "./classifier.ts";
 import { decrypt } from "./privacy.ts";
-import { Content, failure } from "./services.ts";
+import { Content, failure, withInferenceCheck } from "./services.ts";
+import { disabledWorkspaces } from "./workspace/owner.ts";
 
 /**
  * Claim and classify at most one due message revision.
@@ -25,7 +26,8 @@ export const processClassification = (scope?: {
 }) =>
   Effect.gen(function* () {
     const db = yield* SqlClient.SqlClient;
-    const classifier = yield* Classifier.use(service => service.current ?? Effect.succeed(service));
+    const service = yield* Classifier;
+    const classifier = service.current ? yield* service.current : service;
     // Reject a forbidden batch method before consuming a job attempt.
     const method = yield* resolveMethod(classifier.mode, scope?.method);
     const content = yield* Content;
@@ -43,18 +45,29 @@ export const processClassification = (scope?: {
     WITH due AS (
       SELECT tenant_id,account_id,id FROM messages
       WHERE category_labels IS NULL AND category_attempts<5 AND category_due<=now()
+      AND tenant_id NOT IN (${disabledWorkspaces(db)})
       AND projection_redacted AND projection_revision=revision
       ${tenant} ${account} ${message}
       ORDER BY category_due,received_at DESC,id LIMIT 1 FOR UPDATE SKIP LOCKED
     ) UPDATE messages m SET category_lease=gen_random_uuid(),category_due=now()+interval '90 seconds',
       category_attempts=category_attempts+1 FROM due
-      WHERE (m.tenant_id,m.account_id,m.id)=(due.tenant_id,due.account_id,due.id) RETURNING m.tenant_id,m.account_id,m.id,m.revision,m.payload,m.category_lease`;
+      WHERE (m.tenant_id,m.account_id,m.id)=(due.tenant_id,due.account_id,due.id)
+        AND public.lock_index_owner(due.tenant_id)
+      RETURNING m.tenant_id,m.account_id,m.id,m.revision,m.payload,m.category_lease`;
     if (!job) return "idle";
     // A slow model response must still own the live lease for this revision.
     // An owner correction can clear the lease while inference is running.
     const current = db`tenant_id=${job.tenant_id} AND account_id=${job.account_id} AND id=${job.id} AND revision=${job.revision}
+    AND tenant_id NOT IN (${disabledWorkspaces(db)})
     AND projection_redacted AND projection_revision=revision
-    AND category_lease=${job.category_lease} AND category_due>now()`;
+    AND category_labels IS NULL AND category_lease=${job.category_lease} AND category_due>clock_timestamp()`;
+    const check = Effect.gen(function* () {
+      if (service.current && classifier !== (yield* service.current))
+        return yield* failure(409, "inference_destination_changed");
+      const rows = yield* db`SELECT 1 FROM messages WHERE ${current}
+        AND public.lock_index_owner(tenant_id) FOR SHARE SKIP LOCKED`;
+      if (!rows.length) return yield* failure(409, "classification_source_changed");
+    });
     const result = yield* Effect.result(
       Effect.try({
         try: () => {
@@ -69,10 +82,16 @@ export const processClassification = (scope?: {
         catch: () => failure(500, "invalid_payload"),
       }).pipe(
         Effect.flatMap((mail) =>
-          classifier.classify(mail, method, job.tenant_id),
+          withInferenceCheck(check, send => classifier.classify(mail, method, job.tenant_id, send)),
         ),
       ),
     );
+    if (result._tag === "Failure" &&
+        ["classification_source_changed", "inference_destination_changed"].includes(result.failure.code)) {
+      const rows = yield* db`UPDATE messages SET category_lease=NULL,category_due=now()+interval '30 seconds',
+        category_attempts=greatest(0,category_attempts-1) WHERE ${current} RETURNING id`;
+      return rows.length ? "deferred" : "superseded";
+    }
     if (result._tag === "Failure") {
       yield* db`UPDATE messages SET category_lease=NULL,category_due=now()+interval '30 seconds'*power(2,category_attempts),
       category_attempts=CASE WHEN ${result.failure.code}='invalid_payload' THEN 5 ELSE category_attempts END WHERE ${current}`;

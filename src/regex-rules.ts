@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { Config, Effect, Schema } from "effect";
 import { RE2JS } from "re2js";
 import { failure } from "./services.ts";
-import { classificationMode, Label, ruleLabels } from "./taxonomy.ts";
+import { classificationMode, confirmedEvent, Label, passwordChange, ruleLabels } from "./taxonomy.ts";
 import type { Payload } from "./privacy.ts";
 import { offerLanguage } from "./review/triage.js";
 
@@ -19,47 +19,47 @@ const defaults: (typeof ruleSchema.Type)[] = [
   {
     label: "order",
     fields: ["subject", "body"],
-    pattern: String.raw`(?im)(?:^|[.!?]\s+)(?:your order (?:is |has been )?confirmed|order #[\w\[\]-]+ (?:is )?confirmed|order confirmation|thank you for your (?:order|purchase))\b`,
+    pattern: String.raw`(?im)(?:^|[.!?]\s+)(?:your order (?:(?:for [^.!?\n]{1,90} )?(?:is |has been ))?confirmed|order (?:#[\w\[\]-]+|\d+) (?:is |was )?(?:confirmed|placed)|order confirmation|thank you for your (?:order|purchase))\b`,
   },
   {
     label: "shipping",
     fields: ["subject", "body"],
-    pattern: String.raw`(?im)^(?:your (?:order|package|shipment) (?:has shipped|is (?:out for delivery|on its way)|was delivered)\b|tracking (?:number|id)\s*[:#])`,
+    pattern: String.raw`(?im)(?:^|[.!?]\s+)(?:your (?:order|package|parcel|shipment) (?:has (?:been )?shipped|is (?:out for delivery|on its way)|(?:was|has been) delivered)\b|tracking (?:number|id)(?:\s*[:#]|\s+[\w-]*\d))`,
   },
   {
     label: "newsletter",
     fields: ["subject"],
-    pattern: String.raw`(?i)\b(?:newsletter|(?:daily|weekly|monthly) (?:digest|roundup))\b`,
+    pattern: String.raw`(?i)\b(?:newsletter|(?:daily|weekly|monthly|quarterly) (?:[\w-]+ ){0,3}(?:digest|roundup|bulletin)|[\w-]+day digest)\b`,
   },
   {
     label: "appointment",
     fields: ["subject", "body"],
-    pattern: String.raw`(?im)^(?:(?:your )?appointment (?:confirmation|reminder|is confirmed|has been rescheduled)\b|invitation:|updated invitation:)`,
+    pattern: String.raw`(?im)^(?:(?:your )?(?:meeting|appointment|reservation) (?:confirmation|reminder|confirmed|is confirmed|has been rescheduled)\b|your (?:[\w-]+ ){0,2}(?:meeting|appointment|room)(?: with [^.!?\n]{1,80})? (?:is (?:booked|today|tomorrow|on)|has moved to)\b|(?:updated )?invitation:)`,
   },
   {
     label: "travel",
     fields: ["subject", "body"],
-    pattern: String.raw`(?im)^(?:your (?:flight itinerary|boarding pass|hotel reservation)|flight confirmation|hotel booking confirmation|check in for your flight)\b`,
+    pattern: String.raw`(?im)^(?:(?:your )?(?:(?:flight|train|bus|travel) itinerary|boarding pass|hotel reservation|flight confirmation|hotel booking confirmation)|check in for your flight|flight (?:[a-z0-9]{2}\s?\d{1,4}|\[PII\]) (?:to|from|departs|arrives|is (?:delayed|cancel(?:l)?ed))|your (?:train|flight) (?:now )?(?:departs|leaves|arrives))\b`,
   },
   {
     label: "subscription",
     fields: ["subject", "body"],
-    pattern: String.raw`(?im)^(?:(?:your )?(?:subscription|membership) (?:will renew|has (?:renewed|expired|been cancel(?:l)?ed)|renewal|expires)|renewal reminder)\b`,
+    pattern: String.raw`(?im)^(?:(?:your )?(?:[\w-]+ )?(?:subscription|membership) (?:will renew|has (?:renewed|expired|been cancel(?:l)?ed)|was cancel(?:l)?ed|renewal|renews|expires)|renewal reminder)\b|^(?:your|invoice|receipt|thank you for (?:paying|renewing)) [^.!?\n]{0,60}\b(?:annual|monthly|yearly) (?:[\w-]+ ){0,2}(?:subscription|membership)\b`,
   },
   {
     label: "security",
     fields: ["subject", "body"],
-    pattern: String.raw`(?im)^(?:(?:new|unusual) sign[- ]in|password reset (?:request|code)|(?:your |one.time )?verification code|security alert|two.factor authentication code)\b`,
+    pattern: String.raw`(?im)^(?:(?:new|unusual) sign[- ]in|password reset(?:$| (?:request|code|confirmation))|${passwordChange.source}|(?:your |one.time |enter (?:your|the) )?verification code|security alert|two.factor authentication code)\b`,
   },
   {
     label: "development",
-    fields: ["subject"],
-    pattern: String.raw`(?i)(?:^\[[\w.-]+/[\w.-]+\].*\(#\d+\)|\b(?:pull request|merge request|build failed|ci pipeline failed)\b)`,
+    fields: ["subject", "body"],
+    pattern: String.raw`(?i)(?:^\[[\w.-]+/[\w.-]+\].*\(#\d+\)|\b(?:(?:pull|merge) requests?|build failed|ci pipeline failed|issue tracking system|bug #?\d+ (?:as |is )?(?:resolved|fixed))\b)`,
   },
   {
     label: "healthcare",
     fields: ["subject", "body"],
-    pattern: String.raw`(?im)^(?:your (?:prescription (?:is ready|refill)|lab results|test results are available)|prescription refill (?:ready|reminder)|new message from your care team)\b`,
+    pattern: String.raw`(?im)^(?:your (?:prescription (?:is ready|refill)|lab results|test results are available)|prescription refill (?:ready|reminder)|new message from your care team|your (?:annual )?(?:checkup|dental|medical|vaccination) appointment)\b`,
   },
   {
     label: "correspondence",
@@ -67,9 +67,14 @@ const defaults: (typeof ruleSchema.Type)[] = [
     pattern: String.raw`(?i)^\s*re:\s*\S`,
   },
   {
+    label: "correspondence",
+    fields: ["subject", "body"],
+    pattern: String.raw`(?im)(?:^|[.!?][ \t]+)(?:(?:would you like|do you want) me to|shall I) [^.!?\n]+\?`,
+  },
+  {
     label: "promotion",
     fields: ["subject", "body"],
-    pattern: "(?i)" + offerLanguage.source,
+    pattern: "(?i)" + offerLanguage.source + String.raw`|(?m)^sale ends (?:today|tonight|tomorrow|in \d+ hours)\b`,
   },
 ];
 const hash = (value: unknown) =>
@@ -87,9 +92,10 @@ export function compileRules(input: unknown) {
   const specs = Schema.decodeUnknownSync(Schema.Array(ruleSchema))(input, {
     onExcessProperty: "error",
   });
-  const rules = [...defaults, ...specs].map(({ label, fields, pattern }) => ({
+  const rules = [...defaults, ...specs].map(({ label, fields, pattern }, index) => ({
     label,
     fields,
+    checkEvent: index < defaults.length && (label === "order" || label === "shipping"),
     id: hash([label, [...new Set(fields)].sort(), pattern]),
     expression: RE2JS.compile(pattern),
   }));
@@ -129,11 +135,14 @@ export function compileRules(input: unknown) {
       for (const rule of rules) {
         if (
           mail.addressMatches?.includes(rule.id) ||
-          rule.fields.some(
-            (f) =>
-              (f === "subject" || f === "body") &&
-              rule.expression.test(mail[f]),
-          )
+          rule.fields.some(f => {
+            if (f !== "subject" && f !== "body") return false;
+            if (!rule.checkEvent) return rule.expression.test(mail[f]);
+            const matcher = rule.expression.matcher(mail[f]);
+            while (matcher.find())
+              if (confirmedEvent(mail[f], matcher.start(), matcher.end())) return true;
+            return false;
+          })
         )
           labels.add(rule.label);
       }

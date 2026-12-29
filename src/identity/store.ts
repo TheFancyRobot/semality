@@ -11,6 +11,7 @@ import { SqlClient } from "effect/sql";
 import { failure } from "../errors.ts";
 import { reviewPrincipal, rotateReviewCredential } from "../review-grant.ts";
 import { identifier } from "../workspace/store.ts";
+import { workAwaitingReview } from "../workspace/owner.ts";
 import type { GlobalRole } from "./rbac.ts";
 
 export type { GlobalRole } from "./rbac.ts";
@@ -668,8 +669,8 @@ export const verifiedSessionRole = (
   });
 // Legacy adoption: rotate the disclosed owner bearer and this workspace's review
 // credential in place, storing a new independent bearer in the existing
-// encrypted review box. Access grant rows, keys, ciphertext, settings, tasks,
-// hooks and mail identifiers are untouched.
+// encrypted review box. The workspace mapping retires delegated applications.
+// Owner and review grants, keys, ciphertext, settings, tasks, hooks and mail IDs stay intact.
 export const tokenHex = (token: string) =>
   createHash("sha256").update(token).digest("hex");
 export const adoptWorkspace = (tenant: string, owner: string, key: Buffer) =>
@@ -704,6 +705,21 @@ export const mappedOwners = () =>
     JOIN workspaces w ON w.tenant_id=u.tenant_id
     WHERE a.disabled_at IS NULL ORDER BY u.tenant_id,u.user_id`;
   });
+// Run again in the connection transaction after the last provider request.
+// Sign-out and workspace reassignment serialize with the credential write.
+export const confirmMailboxSession = (session: Buffer, tenant: string, owner: string | null, expires: number) =>
+  Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    const [live] = yield* db`SELECT 1 FROM user_sessions s
+      JOIN user_accounts a ON a.id=s.user_id
+      JOIN user_workspaces u ON u.user_id=s.user_id
+      JOIN workspaces w ON w.tenant_id=u.tenant_id
+      WHERE s.digest=${session} AND s.expires_at>clock_timestamp() AND a.disabled_at IS NULL
+        AND s.last_seen_at>clock_timestamp()-interval '30 minutes'
+        AND u.tenant_id=${tenant} AND w.owner_id=${owner}
+      FOR SHARE`.pipe(Effect.mapError(() => failure(503, "workspace_unavailable")));
+    if (!live || expires <= Date.now()) return yield* failure(401, "account_session_required");
+  });
 // Provider sign-in refuses an already-connected workspace before starting a
 // browser redirect.
 export const connectionExists = (tenant: string, provider: string) =>
@@ -723,7 +739,8 @@ export const accountConnections = () =>
     FROM user_workspaces u JOIN user_accounts a ON a.id=u.user_id
     JOIN workspaces w ON w.tenant_id=u.tenant_id
     JOIN mailbox_connections c ON c.tenant_id=u.tenant_id
-    WHERE a.disabled_at IS NULL ORDER BY c.tenant_id,c.provider`;
+    WHERE a.disabled_at IS NULL AND (c.tenant_id,c.account_id) NOT IN (${workAwaitingReview(db)})
+    ORDER BY c.tenant_id,c.provider`;
   });
 export const liveMapping = (tenant: string) =>
   Effect.gen(function* () {

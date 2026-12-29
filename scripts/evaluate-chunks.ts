@@ -92,7 +92,7 @@ try {
       "-character input limit",
   );
   const rows = [];
-  for (const [query, expected] of cases) {
+  for (const [index, [query, expected]] of cases.entries()) {
     const q = unit(await runtime.runPromise(embed(query, "query")));
     const scores = corpus.map((doc) => ({
       name: doc.name,
@@ -104,8 +104,7 @@ try {
         .toSorted((a, b) => b[field] - a[field] || a.name.localeCompare(b.name))
         .findIndex((hit) => hit.name === expected) + 1;
     rows.push({
-      query,
-      expected,
+      case: index + 1,
       "averaged rank": rank("pooled"),
       "best passage rank": rank("passage"),
     });

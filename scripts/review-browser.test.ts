@@ -111,6 +111,40 @@ test("the sample review opens the selected fictional original in another tab", {
   assert.equal(await draft.getAttribute("aria-describedby"), "review-retention");
   await page.getByText(/Completed and dismissed items are remembered in this browser/).waitFor();
   await draft.fill("A draft for this browser tab.");
+  const editLabels = page.getByRole("button", { name: "Edit labels", exact: true });
+  const labels = page.getByRole("dialog", { name: "Edit labels", exact: true });
+  const topic = labels.getByRole("combobox", { name: "Topic" });
+  const attention = labels.getByRole("combobox", { name: "Attention" });
+  const apply = labels.getByRole("button", { name: "Apply labels" });
+  await editLabels.focus();
+  await page.keyboard.press("Enter");
+  await labels.waitFor();
+  assert.ok(await topic.evaluate(el => el.matches(":focus")));
+  await page.keyboard.press("Escape");
+  assert.ok(await editLabels.evaluate(el => el.matches(":focus")));
+  await page.setViewportSize({ width: 320, height: 640 });
+  await editLabels.click();
+  await topic.selectOption("invoice");
+  await attention.selectOption("uncertain");
+  assert.ok(await labels.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await apply.click();
+  await page.getByRole("button", { name: "Uncertain 2", exact: true }).click();
+  await page.locator("#rows").getByRole("button", { name: new RegExp(subject) }).click();
+  await page.getByText("Edited in this tab · Invoice").waitFor();
+  assert.equal(await page.locator("#reader").getByText(/Timing in source/).count(), 0);
+  await page.locator("blockquote.evidence").filter({ hasText: "by tomorrow" }).waitFor();
+  assert.equal(await draft.inputValue(), "A draft for this browser tab.");
+  await editLabels.click();
+  assert.equal(await topic.inputValue(), "invoice");
+  assert.equal(await attention.inputValue(), "uncertain");
+  await topic.selectOption("");
+  await attention.selectOption("");
+  await apply.click();
+  await page.getByText("Original labels restored.").waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: /^Attention \d/ }).click();
+  await page.locator("#rows").getByRole("button", { name: new RegExp(subject) }).click();
+  await page.locator("#reader").getByText(/Timing in source/).waitFor();
   await page.getByRole("button", { name: "Remove from Attention" }).click();
   await page.getByText("Removed from Attention. Find it in All mail.").waitFor();
   assert.equal(await page.locator("#rows").getByRole("button", { name: new RegExp(subject) }).count(), 0);
@@ -430,8 +464,12 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   await page.clock.setFixedTime(reviewTime);
   const sourceReads: string[] = [],
     listingArgs: Record<string, unknown>[] = [];
+  const draftMarker = randomBytes(16).toString("hex");
+  let draftDisclosed = false;
+  page.on("console", (message) => { draftDisclosed ||= message.text().includes(draftMarker); });
   page.on("pageerror", (e) => jsErrors.push(e.message));
   page.on("request", (r) => {
+    draftDisclosed ||= [r.url(), r.postData(), ...Object.values(r.headers())].some(value => value?.includes(draftMarker));
     const u = new URL(r.url());
     if (u.origin !== base) external.push(u.origin);
     if (u.pathname.startsWith("/v1/accounts/")) sourceReads.push(u.search);
@@ -465,16 +503,72 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   assert.match(await page.locator("#reader .source-subject").innerText(), /Studio visit invitation/);
   await page.getByRole("button", {name:"Attention 1",exact:true}).click();
   assert.equal(await page.locator("#rows .row[data-kind=optional_reply]").count(), 0);
+  // Let the database and an already open reader cross the same simulated deadline.
+  const expiring = await browser.newPage();
+  try {
+    const deadline = +reviewTime + 90_000;
+    await db.transaction(async tx => {
+      await tx.exec("SET LOCAL ROLE gateway_writer");
+      await tx.query("UPDATE messages SET retention_until=$1 WHERE id=$2", [new Date(deadline + 180_000).toISOString(),fixture.receipt]);
+      await tx.query("UPDATE messages SET retention_until=$1 WHERE id=$2", [new Date(+reviewTime + 40_000).toISOString(),olderSibling]);
+    });
+    await expiring.clock.install({time: reviewTime});
+    await expiring.goto(base + "/review/");
+    await expiring.getByLabel("Review credential").fill(token);
+    await expiring.getByRole("button",{name:"Open Action Items",exact:true}).click();
+    const visible = expiring.getByRole("heading",{name:"Choose the cover"});
+    await visible.waitFor();
+    const outside = expiring.getByRole("button", {name:/Archived print reference/});
+    await outside.waitFor();
+    await expiring.getByLabel("Reply draft").fill("Retain this while a sibling expires.");
+    const setDeadline = async (id: string, when: Date) => db.transaction(async tx => {
+      await tx.exec("SET LOCAL ROLE NONE");
+      await tx.query("UPDATE messages SET retention_until=$1 WHERE id=$2", [when.toISOString(), id]);
+    });
+    await setDeadline(olderSibling, new Date(0));
+    const refreshed = () => expiring.waitForResponse(r =>
+      r.url().endsWith("/v1/messages/list") && r.request().postDataJSON().receivedRange, { timeout: 5000 });
+    const afterSibling = refreshed();
+    await expiring.clock.fastForward(41000);
+    await afterSibling;
+    await visible.waitFor();
+    await outside.waitFor({ state: "hidden" });
+    assert.equal(await expiring.getByLabel("Reply draft").inputValue(), "Retain this while a sibling expires.");
+    // The message version stays unchanged when a policy edit shortens its lifetime.
+    await setDeadline(fixture.receipt, new Date(deadline));
+    await expiring.getByRole("button", { name: "Full message" }).click();
+    await expiring.getByRole("button", { name: "Hide message" }).waitFor();
+    await expiring.getByLabel("Reply draft").focus();
+    await db.transaction(async tx => {
+      await tx.exec("SET LOCAL ROLE NONE");
+      await tx.query("UPDATE messages SET retention_until=statement_timestamp() WHERE id=$1", [fixture.receipt]);
+    });
+    const reloaded = refreshed();
+    await expiring.clock.fastForward(50000);
+    await reloaded;
+    await visible.waitFor({state:"hidden"});
+    assert.equal(await expiring.getByLabel("Reply draft").count(),0);
+  } finally {
+    await expiring.close();
+    await db.transaction(async tx => {
+      await tx.exec("SET LOCAL ROLE NONE");
+      await tx.query("UPDATE messages SET retention_until=NULL WHERE id IN ($1,$2)", [fixture.receipt,olderSibling]);
+    });
+  }
   // Keep the real gateway cards unchanged and replace only the saved thread
   // assessment. Its condition can change independently of the card and title.
   const assessed = await browser.newPage();
   await assessed.clock.setFixedTime(reviewTime);
   let condition = "Before the first printing.";
   let secondPassage = "Check the paper stock.";
+  let previewUnavailable = true;
   await assessed.route("**/review/session", route => route.fulfill({json:{workspace:true,credential:token}}));
   await assessed.route("**/api/workspace/actions", route => {
     const body = route.request().postDataJSON();
-    if (body.action === "message.preview") return route.fulfill({json:{subject:primary.subject,text:primary.body}});
+    if (body.action === "message.preview") {
+      if (previewUnavailable) return route.fulfill({status:503,json:{}});
+      return route.fulfill({json:{subject:primary.subject, sender:"Studio", text:"A\n> B\n".repeat(10_000) + "C"}});
+    }
     assert.equal(body.action,"thread.reviews");
     const requests = [
       {kind:"decision", headline:"Approve the cover", messageId:fixture.receipt, condition, field:"Message", passage:primary.body},
@@ -487,6 +581,14 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   await assessed.goto(base + "/review/");
   const assessedRows = assessed.locator('#rows[aria-busy="false"]');
   await assessedRows.getByRole("button",{name:/Approve the cover/}).click();
+  const preview = assessed.getByRole("region",{name:"Original message preview"});
+  await preview.getByText("The original is temporarily unavailable.").waitFor({timeout:5000});
+  previewUnavailable = false;
+  await preview.getByRole("button",{name:"Retry preview"}).click();
+  await preview.getByText(/too complex to preview/).waitFor({timeout:5000});
+  await preview.getByText(primary.body,{exact:true}).waitFor({timeout:5000});
+  assert.equal(await preview.getByRole("button",{name:"Retry preview"}).count(),0);
+  await assessed.getByText("From Studio",{exact:true}).waitFor({timeout:5000});
   const applies = assessed.locator("#reader .ask-condition dd");
   await applies.filter({hasText:condition}).waitFor({timeout:5000});
   const assessedDraft = assessed.getByLabel("Reply draft");
@@ -678,6 +780,30 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   assert.equal(await pinnedDraft.inputValue(),"Cross-tab draft.");
   assert.ok(await pinnedEditor!.evaluate(node => node.isConnected));
   await secondTab.getByRole("button",{name:"Reviewed 1"}).click();
+  // This time the conversation itself discovers a changed source. Keep the
+  // saved disposition, but never show the previous version's text or draft.
+  const sourcePattern = "**/messages/" + fixture.receipt + "?*";
+  const withoutCacheKey = async (route: import("playwright").Route) => {
+    if (!route.request().postDataJSON().thread) return route.fallback();
+    const response = await route.fetch(), list = await response.json();
+    for (const ref of list.messages) if (ref.messageId === fixture.receipt) delete ref.cacheKey;
+    await route.fulfill({ response, json: list });
+  };
+  await secondTab.getByLabel("Reply draft").fill("Old version only");
+  await secondTab.getByRole("button",{name:"Full message"}).click();
+  await secondTab.getByRole("button",{name:"Hide message"}).waitFor();
+  await secondTab.route(listPattern, withoutCacheKey);
+  const revisedSubject = "A replacement cover";
+  await secondTab.route(sourcePattern, async route => {
+    const response = await route.fetch();
+    await route.fulfill({response,json:{...await response.json(),sourceVersion:"replacement",subject:revisedSubject}});
+  });
+  await secondTab.getByRole("button",{name:"Refresh",exact:true}).click();
+  const changed = secondTab.getByRole("region",{name:"Conversation",exact:true});
+  await changed.getByRole("button",{name:/A replacement cover.*Completed/}).waitFor({timeout:5000});
+  await secondTab.getByRole("heading",{name:revisedSubject,exact:true}).waitFor({timeout:5000});
+  assert.notEqual(await secondTab.getByLabel("Reply draft").inputValue(),"Old version only");
+  assert.equal(await secondTab.getByRole("button",{name:"Hide message"}).count(),0);
   await secondTab.getByRole("button",{name:"Reopen",exact:true}).click();
   await secondTab.getByText("Item reopened.",{exact:true}).waitFor();
   await secondTab.close();
@@ -707,7 +833,6 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   assert.doesNotMatch(await page.locator("#reader").innerText(), /Archived print reference|blue ink/);
 
   const pending = Promise.withResolvers<void>(), releaseOpening = Promise.withResolvers<void>();
-  const sourcePattern = "**/messages/" + fixture.receipt + "?*";
   let holdOpening = true;
   await page.route(sourcePattern,async route => {
     if (holdOpening) {
@@ -735,11 +860,14 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   await selected();
   await page.getByRole("button", { name: "Full message" }).click();
   await page.getByRole("button", { name: "Hide message" }).click();
-  const edit = "I will check the print proof.";
+  const edit = "I will check the print proof. Private note " + draftMarker;
   await page.getByLabel("Reply draft").fill(edit);
   await page.getByRole("button", { name: "Copy reply" }).click();
   await page.getByText("Reply copied. Your follow-up stays open.").waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), edit);
+  const persisted = await context.storageState({ indexedDB: true });
+  assert.equal(JSON.stringify(persisted).includes(draftMarker), false);
+  assert.equal(await page.evaluate(marker => JSON.stringify(sessionStorage).includes(marker), draftMarker), false);
   await page.getByRole("button", { name: "Mark done" }).click();
   await page.getByRole("button", { name: "Reviewed 1" }).click();
   await page.getByRole("button", { name: "Reopen" }).waitFor();
@@ -787,12 +915,35 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   );
   await page.locator("#rows").getByRole("button", { name: /Choose the cover/ }).click();
   await selected();
+  // Hold a real conversation response across a source replacement and a new label edit.
+  const oldRead = Promise.withResolvers<void>(), deliver = Promise.withResolvers<void>();
+  let captured = false;
+  await page.route(listPattern, withoutCacheKey);
+  await page.route(sourcePattern, async route => {
+    if (captured || route.request().headers()["x-semality-queue-cache"] === "1") return route.continue();
+    captured = true;
+    const response = await route.fetch();
+    oldRead.resolve();
+    await deliver.promise;
+    await route.fulfill({ response });
+  });
+  t.after(() => deliver.resolve());
+  await page.locator("#refresh").click();
+  await ready();
+  await oldRead.promise;
+  await page.unroute(listPattern, withoutCacheKey);
+  const localLabels = page.getByRole("button", { name: "Edit labels", exact: true });
+  await localLabels.click();
+  await page.getByRole("combobox", { name: "Topic" }).selectOption("development");
+  await page.getByRole("button", { name: "Apply labels" }).click();
+  await page.getByText("Edited in this tab · Software development").waitFor();
+  assert.ok(await localLabels.evaluate(el => el.matches(":focus")));
   const replacement = encrypt(
     key,
     [fixture.tenant, fixture.account, fixture.receipt, 1].join("/"),
     {
       redacted: true,
-      subject: primary.subject,
+      subject: "Choose the revised cover",
       body: "Could you approve the new cover by Monday?",
     },
   );
@@ -811,15 +962,51 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
     .getByText("The source changed. Review the updated passage.")
     .waitFor();
   assert.notEqual(await page.getByLabel("Reply draft").inputValue(), edit);
-  await db.transaction(async (tx) => {
+  assert.equal(await page.getByText(/Edited in this tab/).count(), 0);
+  await localLabels.click();
+  const topic = page.getByRole("combobox", { name: "Topic" });
+  const attention = page.getByRole("combobox", { name: "Attention" });
+  await topic.selectOption("invoice");
+  await attention.selectOption("action");
+  await page.getByRole("button", { name: "Apply labels" }).click();
+  await page.getByText("Edited in this tab · Invoice").waitFor();
+  deliver.resolve();
+  await timeline.getByText(/2 available messages/).waitFor();
+  await page.unroute(sourcePattern);
+  await localLabels.click();
+  assert.equal(await topic.inputValue(), "invoice");
+  assert.equal(await attention.inputValue(), "action");
+  await page.keyboard.press("Escape");
+  await timeline.getByRole("button", { name: /Choose the revised cover/ }).waitFor();
+
+  const allowReads = (enabled: boolean) => db.transaction(async (tx) => {
     await tx.exec("SET LOCAL ROLE gateway_writer");
-    await tx.query(
-      "UPDATE access_grants SET read_messages=false WHERE principal_id=$1",
-      [fixture.principal],
-    );
+    await tx.query("UPDATE access_grants SET read_messages=$1 WHERE principal_id=$2", [enabled, fixture.principal]);
   });
-  await page.getByRole("button", { name: "Full message" }).click();
+  const blocked = "Do not copy this private edit " + draftMarker;
+  await page.getByLabel("Reply draft").fill(blocked);
+  await page.route(sourcePattern, async route => {
+    await allowReads(false);
+    await route.continue();
+  }, { times: 1 });
+  await page.getByRole("button", { name: "Copy reply" }).click();
   await page.getByRole("heading", { name: "Review incomplete" }).waitFor();
+  assert.equal(await page.getByLabel("Reply draft").count(), 0);
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), edit);
+  await allowReads(true);
+  await page.locator("#refresh").click();
+  await ready();
+  await page.locator(`#rows .row[data-key="${fixture.account}/${fixture.receipt}"]`).click();
+  await page.getByLabel("Reply draft").waitFor();
+  assert.notEqual(await page.getByLabel("Reply draft").inputValue(), blocked);
+  assert.equal(JSON.stringify(await context.storageState({ indexedDB: true })).includes(draftMarker), false);
+  await localLabels.click();
+  assert.equal(await page.getByRole("combobox", { name: "Topic" }).inputValue(), "");
+  await page.getByRole("combobox", { name: "Topic" }).selectOption("travel");
+  await allowReads(false);
+  await page.getByRole("button", { name: "Apply labels" }).click();
+  await page.getByRole("heading", { name: "Review incomplete" }).waitFor();
+  assert.equal(await page.getByText(/Edited in this tab/).count(), 0);
   assert.equal(await page.getByLabel("Reply draft").count(), 0);
   assert.doesNotMatch(
     await page.locator("main").innerText(),
@@ -854,6 +1041,7 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
     0,
   );
   assert.deepEqual(external, []);
+  assert.equal(draftDisclosed, false, "Draft edit appeared in a browser request or console message");
   assert.deepEqual(jsErrors, []);
   assert.ok(
     sourceReads.length > 0 &&

@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { readFileSync } from "node:fs";
-import { classifyAttention, attentionModel, recallPrompt } from "../src/attention.ts";
+import { assessActionItem, attentionPolicy, attentionReviewer, classifyAttention, attentionModel, recallPrompt } from "../src/attention.ts";
+import { labelMetrics } from "./label-metrics.ts";
 
 // Each pair shares a subject. Only the first body gives the recipient a next step.
 const pairs = [
@@ -65,25 +66,17 @@ const confirmation = [
   ["Lab notes", "J’ai besoin de ta signature sur le formulaire avant vendredi.", "Nous avons déjà reçu le formulaire signé. Merci !", "Quelqu’un doit signer, mais on ne sait pas encore qui."],
 ];
 type Bucket = "attention" | "information" | "uncertain";
-type Judgment = { split: string; subject: string; expected: Bucket; predicted: Bucket; cited: boolean };
+type Judgment = { expected: Bucket; predicted: Bucket; cited: boolean };
 const buckets: Bucket[] = ["attention", "information", "uncertain"];
 const datasets = { original: pairs, development, heldOut, confirmation };
-
-
-
 function summarize(model: string, split: string, rows: Judgment[]) {
-  const errors = rows.filter(row => row.expected !== row.predicted);
-  const scores: number[] = [];
-  for (const bucket of buckets) {
-    const actual = rows.filter(row => row.expected === bucket);
-    const predicted = rows.filter(row => row.predicted === bucket);
-    const denominator = actual.length + predicted.length;
-    if (denominator) scores.push(2 * actual.filter(row => row.predicted === bucket).length / denominator);
-  }
+  const errors = rows.flatMap((row, i) => row.expected === row.predicted ? [] : [{ case: i + 1, ...row }]);
   return {
+    corpus: split === "inbox-triage" ? split : "attention-regression-v1",
     model, split, messages: rows.length, correct: rows.length - errors.length,
     missingModelVerdicts: rows.filter(row => !row.cited).length,
-    macroF1: scores.reduce((sum, score) => sum + score, 0) / scores.length,
+    uncertain: rows.filter(row => row.predicted === "uncertain").length,
+    ...labelMetrics(buckets, rows.map(r => ({ expected: [r.expected], predicted: [r.predicted] }))),
     falseAttention: errors.filter(row => row.predicted === "attention").length,
     missedAttention: errors.filter(row => row.expected === "attention").length,
     routing: Object.fromEntries(buckets.map(expected => [
@@ -96,11 +89,16 @@ function summarize(model: string, split: string, rows: Judgment[]) {
 }
 
 const candidates = process.argv.slice(2);
+const production = candidates[0] === "--production";
+if (production) {
+  if (candidates.length !== 1) throw Error("Use --production alone with the configured local readers.");
+  candidates[0] = [attentionModel, attentionReviewer].filter(Boolean).join(" + ");
+}
 function readReasoningEffort(value = "none"): "none" | "low" {
   if (value === "none" || value === "low") return value;
   throw Error("ATTENTION_EVAL_REASONING accepts none or low");
 }
-const reasoningEffort = readReasoningEffort(process.env.ATTENTION_EVAL_REASONING);
+const reasoningEffort = production ? "none" : readReasoningEffort(process.env.ATTENTION_EVAL_REASONING);
 const recall = candidates[0] === "--recall";
 if (recall) candidates.shift();
 const agreement = candidates[0] === "--agreement";
@@ -115,19 +113,23 @@ if (externalOnly) {
     ["deadline", "attention"], ["needs_reply", "attention"],
     ["might_interest", "information"], ["skippable", "information"],
   ]);
-  externalMessages = readFileSync(path, "utf8").trim().split(/\r?\n/).map(line => {
-    const { subject, body, label } = JSON.parse(line);
-    const expected = expectedByLabel.get(label);
-    if (!expected || typeof subject !== "string" || typeof body !== "string")
-      throw Error("Invalid inbox-triage test case");
-    return { subject, body, expected };
+  externalMessages = readFileSync(path, "utf8").trim().split(/\r?\n/).map((line, i) => {
+    try {
+      const { subject, body, label } = JSON.parse(line);
+      const expected = expectedByLabel.get(label);
+      if (expected && typeof subject === "string" && typeof body === "string")
+        return { subject, body, expected };
+    } catch {
+      // JSON syntax errors can include private source text.
+    }
+    throw Error(`Invalid inbox-triage test case ${i + 1}`);
   });
 }
 if (agreement && new Set(candidates).size < 2) throw Error("--agreement needs at least two distinct model names");
 if (!candidates.length) candidates.push(process.env.ATTENTION_EVAL_MODEL || attentionModel);
 const reference = new Map<string, Judgment[]>();
 function report(model: string, split: string, rows: Judgment[]) {
-  const policy = recall ? "recall" : "default";
+  const policy = production ? attentionPolicy : recall ? "recall" : "default";
   console.log(JSON.stringify({ policy, reasoningEffort, ...summarize(model, split, rows) }));
   if (!agreement) return;
   if (model === candidates[0]) {
@@ -142,18 +144,19 @@ function report(model: string, split: string, rows: Judgment[]) {
   console.log(JSON.stringify({ policy, reasoningEffort, agreement: [candidates[0], model],
     ...summarize(candidates[0] + " + " + model, split, paired) }));
 }
-async function judge(model: string, split: string, subject: string, body: string, expected: Bucket): Promise<Judgment> {
+async function judge(model: string, subject: string, body: string, expected: Bucket): Promise<Judgment> {
   const review = await Effect.runPromise(
-    classifyAttention({ subject, body }, model, process.env.ATTENTION_EVAL_URL, recall ? recallPrompt : undefined, reasoningEffort),
+    production ? assessActionItem({ subject, body }) :
+      classifyAttention({ subject, body }, model, process.env.ATTENTION_EVAL_URL, recall ? recallPrompt : undefined, reasoningEffort),
   );
   const predicted = review.kind === "optional_reply" ? "information" : review.kind === "information" || review.kind === "uncertain" ? review.kind : "attention";
-  return { split, subject, expected, predicted, cited: review.model === model && Boolean(review.passage) };
+  return { expected, predicted, cited: Boolean(review.model && review.passage && !review.missingVerdict) };
 }
 for (const model of candidates) {
   if (externalOnly) {
     const rows = [];
     for (const { subject, body, expected } of externalMessages)
-      rows.push(await judge(model, "inbox-triage", subject, body, expected));
+      rows.push(await judge(model, subject, body, expected));
     report(model, "inbox-triage", rows);
     continue;
   }
@@ -161,7 +164,7 @@ for (const model of candidates) {
     const rows: Judgment[] = [];
     for (const [subject, ...bodies] of cases) {
       for (const [index, body] of bodies.entries()) {
-        rows.push(await judge(model, split, subject, body, buckets[index]));
+        rows.push(await judge(model, subject, body, buckets[index]));
       }
     }
     report(model, split, rows);

@@ -154,4 +154,46 @@ SELECT NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='pu
 \if :needs_mailbox_sync_error
 \i /docker-entrypoint-initdb.d/043-mailbox-sync-error.sql
 \endif
+SELECT NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public'
+  AND table_name='messages' AND column_name='original_box') AS needs_indexed_citations \gset
+\if :needs_indexed_citations
+\i /docker-entrypoint-initdb.d/044-indexed-citations.sql
+\endif
+SELECT to_regclass('public.application_clients') IS NULL AS needs_application_grants \gset
+\if :needs_application_grants
+\i /docker-entrypoint-initdb.d/045-application-grants.sql
+\endif
+\i /docker-entrypoint-initdb.d/046-member-message.sql
+SELECT to_regclass('public.mailbox_refresh_key') IS NULL AS needs_refresh_key \gset
+\if :needs_refresh_key
+\i /docker-entrypoint-initdb.d/047-refresh-key.sql
+\endif
+SELECT NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public'
+  AND table_name='accounts' AND column_name='retention_days') AS needs_retention \gset
+\if :needs_retention
+\i /docker-entrypoint-initdb.d/048-rolling-retention.sql
+\endif
+SELECT to_regprocedure('public.forget_staged_reviews()') IS NULL AS needs_staged_cleanup \gset
+\if :needs_staged_cleanup
+\i /docker-entrypoint-initdb.d/049-staged-review-cleanup.sql
+\endif
+SELECT NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.embedding_jobs'::regclass
+  AND conname='embedding_jobs_last_error_check'
+  AND pg_get_constraintdef(oid) LIKE '%embedding_check_unavailable%') AS needs_interrupted_work \gset
+\if :needs_interrupted_work
+\i /docker-entrypoint-initdb.d/050-interrupted-work.sql
+\endif
+SELECT to_regprocedure('public.pause_indexing()') IS NULL AS needs_pause_indexing \gset
+\if :needs_pause_indexing
+\i /docker-entrypoint-initdb.d/051-pause-indexing.sql
+\endif
+SELECT to_regprocedure('public.lock_inference_settings()') IS NULL AS needs_inference_dispatch \gset
+\if :needs_inference_dispatch
+\i /docker-entrypoint-initdb.d/052-inference-dispatch.sql
+\endif
+SELECT NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.mailbox_connections'::regclass
+  AND conname='mailbox_web_provider') AS needs_microsoft365 \gset
+\if :needs_microsoft365
+\i /docker-entrypoint-initdb.d/053-microsoft365.sql
+\endif
 SELECT pg_advisory_unlock(861275413);

@@ -50,6 +50,7 @@ test("local PostgreSQL retrieval, REST/MCP parity, private reply exclusion and r
   t.after(() => releaseClassification.resolve());
   let externalAttempts = 0;
   let inferenceDown = false;
+  let rotateOnSplit = false;
   const modelInputs: string[] = [];
   // Fail any provider egress. Set REAL_MODEL=1 to run the same assertions against local Ollama.
   globalThis.fetch = async (input, init) => {
@@ -64,6 +65,14 @@ test("local PostgreSQL retrieval, REST/MCP parity, private reply exclusion and r
       if (inferenceDown) return new Response(null, { status: 503 });
       const text: string = JSON.parse(String(init?.body)).input;
       modelInputs.push(text);
+      if (rotateOnSplit) {
+        rotateOnSplit = false;
+        await db.exec("RESET ROLE");
+        await db.query("UPDATE principals SET token_hash=$1 WHERE (tenant_id,id)=($2,$3)",
+          ["0".repeat(64), fixture.tenant, fixture.principal]);
+        await db.exec("SET ROLE gateway_api");
+        return new Response(null, { status: 413 });
+      }
       assert.doesNotMatch(text, /dana@example|123456|Dana Example/i);
       if (process.env.REAL_MODEL !== "1") {
         const numbers = Array(384).fill(0);
@@ -226,15 +235,37 @@ test("local PostgreSQL retrieval, REST/MCP parity, private reply exclusion and r
   );
   assert.equal(analyzed.length, previousAnalyses);
   const question = "how much did I spend on bicycle parts?";
+  await db.exec("RESET ROLE; REVOKE EXECUTE ON FUNCTION public.lock_inference_settings() FROM gateway_api; SET ROLE gateway_api");
+  const unchecked = await rest({ query: question, mode: "hybrid" });
+  assert.equal(unchecked.status, 503);
+  assert.equal((await unchecked.json()).code, "inference_check_unavailable");
+  assert.equal(modelInputs.length, previousCalls);
+  await db.exec("RESET ROLE; GRANT EXECUTE ON FUNCTION public.lock_inference_settings() TO gateway_api; SET ROLE gateway_api");
   const generic = await (
     await rest({ query: question, mode: "semantic" })
   ).json();
   assert.deepEqual(generic.appliedCategories, []);
-  assert.equal(
-    (await rest({ query: addressQuery, mode: "hybrid" })).status,
-    200,
-  );
-  assert.deepEqual(modelInputs.slice(previousCalls), [question, "[EMAIL]"]);
+  for (const query of [addressQuery, person, `"${person}", ${addressQuery}!`]) {
+    const hybrid = { query, mode: "hybrid" };
+    const response = await rest(hybrid);
+    assert.equal(response.status, 200);
+    const hits = await response.json();
+    assert.equal(hits.completeForRequestedMode, false);
+    assert.equal(hits.coverage[0].effectiveMode, "keyword");
+    assert.deepEqual(hits.coverage[0].reasons, ["semantic_query_redacted"]);
+    assert.deepEqual(hits.hits, []);
+    assert.deepEqual((await client.callTool({ name: "search_emails", arguments: hybrid })).structuredContent, hits);
+    const semantic = { query, mode: "semantic" };
+    const error = await rest(semantic);
+    assert.equal(error.status, 422);
+    assert.equal((await error.json()).code, "semantic_query_redacted");
+    const tool = await client.callTool({ name: "search_emails", arguments: semantic });
+    assert.equal(tool.isError, true);
+    assert.deepEqual(tool.content, [{ type: "text", text: "semantic_query_redacted" }]);
+  }
+  assert.equal((await rest({ query: person, mode: "semantic", accountIds: [fixture.other] })).status, 404);
+  assert.deepEqual(modelInputs.slice(previousCalls), [question]);
+  assert.ok(spec.paths["/v1/search"].post.responses["422"]);
   const sensitive = { mode: "hybrid", query: `🚲 chainring for ${person}; password: CanaryPassphrase` };
   const redacted = "🚲 chainring for [PERSON]; [SECRET]";
   const safeResult = await rest(sensitive);
@@ -381,6 +412,46 @@ test("local PostgreSQL retrieval, REST/MCP parity, private reply exclusion and r
     "UPDATE messages SET embedding=$1::vector,model=$2 WHERE tenant_id=$3 AND id=$4",
     [oldVector.vec, oldVector.model, fixture.tenant, fixture.other],
   );
+  const indexState = () => db.query(
+    "SELECT id, synced_at, (SELECT count(*) FROM embedding_jobs) AS jobs FROM accounts ORDER BY id",
+  ).then((r) => r.rows);
+  const imported = await indexState();
+  await db.exec("SET ROLE gateway_api");
+  const offlineSearch = async (args: Record<string, unknown>) => {
+    const response = await rest(args);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    const tool = await client.callTool({ name: "search_emails", arguments: args });
+    assert.deepEqual(tool.structuredContent, result);
+    return result;
+  };
+  for (const mode of ["keyword", "semantic", "hybrid"]) {
+    const args = {
+      query: "workshop", mode, limit: 1,
+      receivedRange: { start: "2025-09-08T00:00:00Z", end: "2099-01-01T00:00:00Z" },
+    };
+    const first = await offlineSearch(args);
+    assert.ok(first.nextCursor);
+    const last = await offlineSearch({ ...args, cursor: first.nextCursor });
+    assert.equal(last.nextCursor, null);
+    for (const result of [first, last]) {
+      assert.equal(result.hits.length, 1);
+      assert.equal(result.coverage[0].effectiveMode, mode);
+      assert.deepEqual(result.coverage[0].reasons, ["stale_checkpoint"]);
+      assert.equal(result.completeForRequestedMode, false);
+    }
+    assert.deepEqual(new Set([first.hits[0].messageId, last.hits[0].messageId]),
+      new Set([fixture.receipt, fixture.other]));
+    const miss = await offlineSearch({
+      ...args, receivedRange: { start: "2010-01-01T00:00:00Z", end: "2010-01-02T00:00:00Z" },
+    });
+    assert.deepEqual(miss.hits, []);
+    assert.equal(miss.nextCursor, null);
+    assert.equal(miss.completeForRequestedMode, true);
+    assert.equal(miss.coverage[0].effectiveMode, mode);
+  }
+  await db.exec("RESET ROLE");
+  assert.deepEqual(await indexState(), imported);
   await db.exec("SET ROLE gateway_api");
   const page = { query: "bicycle parts", mode: "hybrid", limit: 1 };
   const first = await rest(page).then((r) => r.json());
@@ -416,11 +487,13 @@ test("local PostgreSQL retrieval, REST/MCP parity, private reply exclusion and r
     ).rows.length,
     5,
   );
-  assert.equal(externalAttempts, 0);
-  await db.query("UPDATE principals SET token_hash=$1 WHERE (tenant_id,id)=($2,$3)",
-    ["0".repeat(64), fixture.tenant, fixture.principal]);
   await db.exec("SET ROLE gateway_api");
+  rotateOnSplit = true;
+  const beforeSplit = modelInputs.length;
+  assert.equal((await rest(page)).status, 401);
+  assert.equal(modelInputs.length, beforeSplit + 1);
   const revoked = await fetch(base + "/openapi.json", { headers });
   assert.equal(revoked.status, 401);
   assert.equal((await revoked.json()).code, "unauthorized");
+  assert.equal(externalAttempts, 0);
 });

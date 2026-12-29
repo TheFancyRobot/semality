@@ -10,6 +10,7 @@ import {
 } from "../mailbox-sync.ts";
 import { reviewPrincipal, rotateReviewCredential } from "../review-grant.ts";
 import { endpoint, type DeliveryRequest } from "./webhooks.ts";
+import { applicationGrants } from "./applications.ts";
 
 // The personal scope. `token` is the disclosed owner bearer and exists only for
 // the explicit legacy HTTP gate; account mode never depends on it. The owner
@@ -140,6 +141,7 @@ export const workspaceState = (o: Owner) =>
     return {
       profile,
       mailboxes,
+      applications: yield* applicationGrants(o.tenant),
       tasks,
       runs,
       deliveries,
@@ -251,8 +253,8 @@ type Task = {
   cadence: string;
 };
 export type TaskRow = Task & { scope_version: string };
-// Count-only work for one task. Personal runs cover every granted account of the
-// workspace; an organization run counts exactly one consented source account
+// Work mail stays outside existing all-mailbox tasks and webhook deliveries.
+// An organization run counts exactly one consented source account
 // under its original owner principal. Read filter, days window, coverage and
 // empty-folder semantics are unchanged from the original implementation.
 export const countTaskMatches = (
@@ -273,7 +275,8 @@ export const countTaskMatches = (
       account_id: string;
       folder_selection_box: string | null;
     }>`SELECT c.account_id,c.folder_selection_box FROM mailbox_connections c
-JOIN workspaces w ON w.tenant_id=c.tenant_id WHERE c.tenant_id=${tenant} AND (${task.provider}='any' OR c.provider=${task.provider})
+JOIN workspaces w ON w.tenant_id=c.tenant_id WHERE c.tenant_id=${tenant} AND c.provider IN ('gmail','hotmail')
+AND (${task.provider}='any' OR c.provider=${task.provider})
 AND ${accountId ? db`c.account_id=${accountId}` : db`true`}
 AND EXISTS (SELECT FROM access_grants g WHERE (g.tenant_id,g.account_id,g.collection_id)=(c.tenant_id,c.account_id,c.collection_id)
 AND g.principal_id=w.owner_id AND g.read_messages) FOR SHARE OF c`;
@@ -289,7 +292,7 @@ AND g.principal_id=w.owner_id AND g.read_messages) FOR SHARE OF c`;
       accounts: number;
       partial: boolean;
     }>`WITH scope AS (
-SELECT g.tenant_id,g.account_id,g.collection_id,a.history_since,a.synced_at,c.folder_reconciling,c.round_started_at
+SELECT g.tenant_id,g.account_id,g.collection_id,retained_history_start(a.history_since,a.retention_days) AS history_since,a.synced_at,c.folder_reconciling,c.round_started_at
 FROM workspaces w JOIN access_grants g ON (w.tenant_id,w.owner_id)=(g.tenant_id,g.principal_id)
 JOIN mailbox_connections c ON (c.tenant_id,c.account_id,c.collection_id)=(g.tenant_id,g.account_id,g.collection_id)
 JOIN accounts a ON (a.tenant_id,a.id)=(g.tenant_id,g.account_id)

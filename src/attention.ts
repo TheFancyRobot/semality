@@ -1,4 +1,4 @@
-import { invitesResponse } from "./reply-invitation.ts";
+import { directRequest, groupOnly, invitesResponse, requestClauses } from "./reply-invitation.ts";
 import { MailHtmlLimit, visibleMailText } from "./providers/visible-mail-text.ts";
 import { AttentionSchedule } from "./attention-schedule.ts";
 import { createHash } from "node:crypto";
@@ -6,9 +6,10 @@ import { ConfigProvider, Context, Effect, Schema } from "effect";
 import { currentConnection } from "./inference/system-provider.ts";
 import { systemBackend } from "./inference/effect-ai.ts";
 import { type Backend, inferenceBackend, isClassificationInputTooLong, requestFindings } from "./inference.ts";
-import { failure } from "./errors.ts";
+import { failure, GatewayError } from "./errors.ts";
 import type { ReviewAssessment } from "./review/triage.js";
 import { literalDeadline, modelReviewVersion } from "./review/triage.js";
+import { messageSections } from "./review/conversation.js";
 
 export const attentionModel = process.env.ACTION_ITEMS_MODEL?.trim() || "qwen3.5:4b";
 export const attentionReviewer = (process.env.ACTION_ITEMS_REVIEWER_MODEL ?? "gemma4:e2b").trim();
@@ -91,6 +92,37 @@ export function paymentScheduleInstructions(text: string) {
   return paymentSchedule.test(text) ? "\n" + scheduledPaymentGuidance : "";
 }
 
+// Keep topic-specific reminders out of unrelated messages and out of the mail itself.
+const paymentRequest = /\bplease (?:pay|remit)\b/i;
+const contextRules: { when: RegExp; unless?: RegExp; guidance: string }[] = [
+  {
+    when: paymentRequest,
+    guidance: "Distinguish a request to pay from a statement. A personal instruction to pay or remit an amount is action, even on a new invoice. Just an invoice, amount and due date without an instruction or failed payment is information. An automatic collection needs no manual payment unless it failed.",
+  },
+  {
+    when: /\binvoice\b|\bbalance (?:is )?due\b/i, unless: paymentRequest,
+    guidance: "A bill is information unless it actually requests a payment, reports a failed or overdue payment, or assigns another step. “Invoice available. Balance due next week.” gives a date, so choose information. “Please pay the amount on this invoice.” directly asks for payment, so choose action. Keep any instruction for a failed collection.",
+  },
+  {
+    when: /\bwould you like me to\b/i,
+    guidance: "A question about what the sender should do for a personal plan calls for a reply. Use optional_reply for elective outreach that requires an answer only to pursue an offer.",
+  },
+  {
+    when: /\b(?:(?:one|either) of (?:you|us|the)|some(?:one|body)|any(?:one|body)|who (?:should|will)|assignment)\b/i,
+    unless: /\b(?:please|could you|can you|will you|would you)\b/i,
+    guidance: "If only one person in a group needs to do something and no one is selected, use uncertain. This includes asking for a volunteer. If everyone must act, or the recipient is asked to coordinate, check or answer separately, keep that personal request.",
+  },
+  {
+    when: /\b(?:sign[ -]?in|login|new device|security alert)\b/i,
+    guidance: "A routine security notice with advice only if a login was unexpected is information. A confirmed incident, blocked access or an explicit verification requirement may call for action.",
+  },
+];
+
+export function messageGuidance(text: string) {
+  return contextRules.filter(rule => rule.when.test(text) && !rule.unless?.test(text))
+    .map(rule => "\n" + rule.guidance).join("");
+}
+
 // Compare complete source content. A repeated headline or shared citation
 // alone cannot distinguish two different installments or invoices.
 export function messageCopyFingerprint(source: Source) {
@@ -99,11 +131,13 @@ export function messageCopyFingerprint(source: Source) {
 }
 
 const attentionSettings = [automaticPayment.source, autoPayGuidance, paymentSchedule.source, scheduledPaymentGuidance, schema, recallPrompt, marketingPrompt, marketingSchema, actionItemMaxTokens, attentionModel, attentionReviewer, endpoint ?? "default"];
+const answerFormat = '\nReturn one complete JSON object on one line. Include every key in this order: reason, kind, evidence, optionalGoal, headline, condition, timing. Give a short sentence for reason and an integer for evidence. Use "" for each inapplicable text field. Always finish with the timing field and closing brace.';
 export const previousAttentionPolicy = createHash("sha256")
-  .update(JSON.stringify(["action-headlines-v4", ...attentionSettings]))
+  .update(JSON.stringify(["whole-message-v1", wholeMessageContexts, ...attentionSettings]))
   .digest("hex");
 export const attentionPolicy = createHash("sha256")
-  .update(JSON.stringify(["whole-message-v1", wholeMessageContexts, ...attentionSettings]))
+  .update(JSON.stringify(["whole-message-v5-reply-attribution", wholeMessageContexts, ...attentionSettings, answerFormat, directRequest.source,
+    contextRules.map(({ when, unless, guidance }) => [String(when), String(unless), guidance])]))
   .digest("hex");
 
 type Source = { subject: string; body: string; providerPromotion?: boolean };
@@ -133,8 +167,15 @@ function readableBody(body: string) {
 export function passagesFor(source: Source, budget = 7000, subjectBudget = 256) {
   // Quoted history belongs to a different author and may contain completed requests.
   const readable = readableBody(source.body);
-  const current = (readable ?? "").split(/^\s*(?:>|On .+ wrote:|[- ]*(?:Original|Forwarded) Message[- :]*$)/im, 1)[0];
-  const fields = [["Subject", source.subject.slice(0, subjectBudget)], ["Message", current.slice(0, budget)]];
+  const sections = readable === null ? null : messageSections(readable);
+  const fields = [["Subject", source.subject.slice(0, subjectBudget)]];
+  let remaining = budget;
+  for (const section of sections ?? []) {
+    if (section.quoted) continue;
+    fields.push(["Message", section.text.slice(0, remaining)]);
+    remaining -= section.text.length;
+    if (remaining < 0) break;
+  }
   const parts = fields.flatMap(([field, text]) => {
     // Pack adjoining lines into literal citations. Prefer a line or sentence boundary,
     // then a word boundary, then a hard split for uninterrupted text such as a URL.
@@ -142,7 +183,7 @@ export function passagesFor(source: Source, budget = 7000, subjectBudget = 256) 
     const passages = bounded.match(/[\s\S]{1,320}(?=\r?\n|(?<=[.!?])\s|$)|[\s\S]{1,320}(?=\s)|[\s\S]{1,320}/gu) ?? [];
     return passages.map(piece => ({ field, text: piece.trim() })).filter(p => p.text.length > 0);
   });
-  const clipped = readable === null || current.length > budget || source.body.length > 1024 * 1024 || source.subject.length > subjectBudget;
+  const clipped = sections === null || remaining < 0 || source.body.length > 1024 * 1024 || source.subject.length > subjectBudget;
   const input = (source.providerPromotion ? "Gmail category: Promotions\n" : "") +
     parts.map((p, index) => `[${index}] ${p.field}: ${p.text.replace(/\s+/gu, " ")}`).join("\n");
   return { parts, clipped, input };
@@ -178,13 +219,32 @@ export function localBackend(model: string, localEndpoint?: string) {
   ));
 }
 
+export const AttentionSourceCheck = Context.Reference<Effect.Effect<void, GatewayError>>(
+  "semality/AttentionSourceCheck", { defaultValue: () => Effect.void },
+);
+
 export const reviewProvider = Effect.gen(function* () {
   const connection = yield* currentConnection;
   if (connection && !connection.chatModel) return yield* failure(503, "chat_model_unconfigured");
+  const source = yield* AttentionSourceCheck;
+  const check = Effect.gen(function* () {
+    yield* source;
+    if (connection !== (yield* currentConnection)) return yield* failure(409, "inference_destination_changed");
+  });
+  const run = Effect.runPromiseWith(yield* Effect.context());
+  const schedule = yield* AttentionSchedule;
+  // A request can wait behind other messages or retry with a larger context.
+  const checked: typeof schedule = (model, prompt, signal, send) => schedule(model, prompt, signal, async () => {
+    await run(check, { signal });
+    signal.throwIfAborted();
+    return send();
+  });
   return {
+    check,
+    schedule: checked,
     primary: connection?.chatModel ?? attentionModel,
     reviewer: connection?.reviewerModel ?? attentionReviewer,
-    backend: (model: string) => connection ? systemBackend(connection, model, "chat", 5 * 60_000) : undefined,
+    backend: (model: string, timeoutMs = 5 * 60_000) => connection ? systemBackend(connection, model, "chat", timeoutMs) : undefined,
   };
 });
 
@@ -192,6 +252,9 @@ function messageBackend(model: string, localEndpoint = (process.env.INFERENCE_PR
   // The Ollama chat API can reject oversized prompts instead of truncating them.
   return localBackend(model, localEndpoint.replace(/\/v1\/chat\/completions\/?$/, "/api/chat"));
 }
+
+const attentionFailure = (error: unknown) => error instanceof GatewayError && error.status === 409
+  ? error : failure(503, "attention_model_unavailable");
 
 // This pass can add an email type only. The attention kind and its citation remain unchanged.
 export function classifyMarketing(source: Source, model: string, localEndpoint?: string, destination?: Backend) {
@@ -214,7 +277,7 @@ export function classifyMarketing(source: Source, model: string, localEndpoint?:
           throw error;
         }
       },
-      catch: () => failure(503, "attention_model_unavailable"),
+      catch: attentionFailure,
     });
   });
 }
@@ -222,14 +285,17 @@ export function classifyMarketing(source: Source, model: string, localEndpoint?:
 // A single numbered passage can include both a request and invoice metadata.
 // Verify the timing against the request sentence when the source distinguishes them.
 function requestTiming(evidence: string, timing: string, headline: string) {
-  const sentences = evidence.split(/\n+|(?<=[.!?])\s+/u);
-  const requests = sentences.filter(line =>
-    /\b(?:please|you (?:must|need to)|can you|could you|(?:pay|submit|return|send|confirm|sign|respond) (?:by|before|today|tomorrow))\b/i.test(line));
+  const clauses = requestClauses(evidence);
+  const personal = (line: string) => directRequest.test(line) && !groupOnly(line);
+  const continuation = /^(?:(?:it|this|(?:the|your) (?:signed|completed|revised|final) \w+) is due\b|(?:the |your )?deadline is\b)/i;
+  const requests = clauses.filter((line, i) => personal(line) ||
+    (clauses[i - 1]?.endsWith(";") && personal(clauses[i - 1]) && continuation.test(line)));
   const candidates = requests.length ? requests.join(" ") : evidence;
   const verified = timing && /\b\d|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|noon|midnight/i.test(timing) &&
     candidates.replace(/\s+/gu, " ").toLowerCase().includes(timing.toLowerCase()) ? timing : "";
   const deadline = verified || literalDeadline(candidates) || (requests.length ? /\b(?:today|tomorrow)\b/i.exec(candidates)?.[0] : "") || "";
-  const suffix = /\s+(?:by|before|on)\s+((?:(?:sun|mon|tue|wed|thu|fri|sat)\w*,?\s+)?(?:\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,4})?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2}(?:,?\s+\d{4})?))[.!]?$/i.exec(headline);
+  const suffix = /\s+(?:by|before|on)\s+((?:(?:sun|mon|tue|wed|thu|fri|sat)\w*,?\s+)?(?:\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,4})?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2}(?:,?\s+\d{4})?))[.!]?$/i.exec(headline)
+    ?? /\s+(?:by|before|on|no later than)\s+((?:this |next )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|today|tomorrow|noon|midnight)[.!]?$/i.exec(headline);
   if (requests.length && suffix && !candidates.toLowerCase().includes(suffix[1].toLowerCase()))
     headline = headline.slice(0, suffix.index);
   return { deadline, headline };
@@ -263,7 +329,8 @@ export function classifyAttention(source: Source, model = attentionModel, localE
         const evidence = parts[raw.evidence];
         if (!evidence) return deferredReview("The model could not identify a supporting passage.");
         const unsupportedInvitation = raw.kind === "optional_reply" && !invitesResponse(evidence.text);
-        const kind = raw.kind === "promotion" || unsupportedInvitation ? "information" : raw.kind;
+        const proposed = raw.kind === "promotion" || unsupportedInvitation ? "information" : raw.kind;
+        const kind = proposed !== "information" && groupOnly(evidence.text) ? "uncertain" : proposed;
         const hasAsk = kind !== "information" && kind !== "uncertain";
         const clean = (text: string) => text.trim().replace(/\s+/gu, " ");
         const displayText = (text: string) => clean(text)
@@ -272,8 +339,12 @@ export function classifyAttention(source: Source, model = attentionModel, localE
         // An optional outcome needs evidence of the reader's choice in the cited passage.
         // A payment reminder can mention optional extras elsewhere in the email.
         const elective = /\b(?:if you(?:['’]d| would)? (?:like|want|wish|choose|prefer)|would you (?:also )?like|(?:if |when )?you(?:['’]re| are) interested|at your (?:option|discretion)|if interested)\b/i;
-        const optionalGoal = elective.test(clean(evidence.text)) ? displayText(raw.optionalGoal ?? "") : "";
-        const condition = displayText(raw.condition);
+        const offersChoice = elective.test(clean(evidence.text));
+        const optionalGoal = offersChoice ? displayText(raw.optionalGoal ?? "") : "";
+        // If the model mixed an unsupported preference into a real prerequisite, use the quoted clause.
+        const condition = !offersChoice && elective.test(clean(raw.condition))
+          ? /^(?:only )?(?:if|unless|when|provided that)\b[^,;.!?]{1,240}(?=[,;])/i.exec(displayText(evidence.text))?.[0]
+          : displayText(raw.condition);
         return { version: modelReviewVersion, kind, model, ...marketing,
           ...(hasAsk && headline && { headline }),
           ...(hasAsk && condition && { condition }),
@@ -282,14 +353,14 @@ export function classifyAttention(source: Source, model = attentionModel, localE
           deadline: hasAsk && kind !== "optional_reply" ? deadline : "",
           hint: kind === "uncertain" ? "The message does not establish who owes the next step." : "" };
       },
-      catch: () => failure(503, "attention_model_unavailable"),
+      catch: attentionFailure,
     });
   });
 }
 export function assessActionItem(source: Source) {
-  return Effect.gen(function* () {
-    const { primary, reviewer, backend } = yield* reviewProvider;
-    const instructions = recallPrompt + paymentScheduleInstructions(source.subject + "\n" + source.body);
+  return Effect.flatMap(reviewProvider, ({ primary, reviewer, backend, schedule, check }) => Effect.gen(function* () {
+    const text = source.subject + "\n" + source.body;
+    const instructions = recallPrompt + paymentScheduleInstructions(text) + messageGuidance(text) + answerFormat;
     const first = yield* classifyAttention(source, primary, endpoint, instructions, "none", backend(primary));
     let review = first;
     let lastModel = primary;
@@ -309,6 +380,7 @@ export function assessActionItem(source: Source) {
         const hint = second.kind === "uncertain" && second.hint ? second.hint :
           "The two models disagree about whether you owe a next step.";
         review = { ...deferredReview(hint), ...marketing, model, field: first.field,
+          ...(!second.passage && { missingVerdict: true as const }),
           passage: first.passage, clipped: first.clipped || second.clipped,
           inputLimit: first.inputLimit ?? second.inputLimit };
       }
@@ -316,7 +388,9 @@ export function assessActionItem(source: Source) {
     review = { ...review, copyFingerprint: messageCopyFingerprint(source) };
     if (review.promotion || source.providerPromotion || !review.passage) return review;
     const marketing = yield* Effect.result(classifyMarketing(source, lastModel, endpoint, backend(lastModel)));
+    if (marketing._tag === "Failure" && marketing.failure instanceof GatewayError && marketing.failure.status === 409)
+      return yield* marketing.failure;
     return marketing._tag === "Success" ? { ...review, ...marketing.success } : { ...review, marketingPending: true as const };
-  });
+  }).pipe(Effect.provideService(AttentionSchedule, schedule), Effect.tap(() => check)));
 }
 export const Attention = Context.Reference<typeof assessActionItem>("semality/Attention", { defaultValue: () => assessActionItem });

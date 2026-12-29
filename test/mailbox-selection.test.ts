@@ -14,8 +14,31 @@ import {
 import { failure } from "../src/services.ts";
 import { getMessage } from "../src/message.ts";
 import { search } from "../src/search.ts";
-import { sanitize } from "../src/privacy.ts";
+import { sanitize, seal } from "../src/privacy.ts";
+import { openOriginal } from "../src/mail-projection.ts";
+import { providerOriginal } from "../src/review/original.js";
 import type { Provider } from "../src/providers/oauth.ts";
+
+test("original links require an authenticated revision and the matching mail provider", () => {
+  const key = randomBytes(32);
+  const url = "https://outlook.live.com/owa/?ItemID=example";
+  const box = seal(key, "original/T/A/M/1", Buffer.from(url));
+  assert.equal(openOriginal(key, "hotmail", "T/A/M/1", box), url);
+  assert.equal(openOriginal(key, "gmail", "T/A/M/1", box), null);
+  assert.equal(openOriginal(key, "hotmail", "T/A/M/2", box), null);
+  assert.equal(openOriginal(key, "hotmail", "T/A/M/1", null), null);
+  for (const host of ["outlook.office.com", "outlook.office365.com"]) {
+    const work = "https://" + host + "/owa/?ItemID=sample";
+    assert.equal(providerOriginal("microsoft365", "id", work), work);
+  }
+  for (const link of [url, "https://outlook.office.com.example/owa/", "http://outlook.office.com/mail/",
+    "https://user@outlook.office.com/mail/", "https://outlook.office.com/redirect", "https://outlook.office.com:8443/mail/"])
+    assert.equal(providerOriginal("microsoft365", "id", link), null);
+  assert.equal(providerOriginal("gmail", "id/?#"), "https://mail.google.com/mail/#all/id%2F%3F%23");
+  for (const link of [undefined, "http://outlook.live.com/owa/", "https://outlook.live.com.example/owa/",
+    "https://user@outlook.live.com/owa/", "https://outlook.live.com:8080/owa/", "https://outlook.live.com/redirect"])
+    assert.equal(providerOriginal("hotmail", "id", link), null);
+});
 
 test(
   "folder choices fence first import, historical backfill, immediate removal and in-flight writes",
@@ -207,10 +230,28 @@ test(
     const original = await readAllowed("sundial", gmail);
     const shared = await readAllowed("compass", gmail);
     const other = await readAllowed("sextant", hotmail);
+    const source = () => runtime.runPromise(getMessage(token, { accountId: gmail, messageId: original }));
+    const cited = await source();
+    assert.ok("citation" in cited);
+    assert.deepEqual(cited.citation, { provider: "gmail", url: "https://mail.google.com/mail/#all/provider-1" });
+    assert.equal("citation" in await runtime.runPromise(getMessage(token, { accountId: hotmail, messageId: other })), false);
     assert.notEqual(other, original);
     assert.deepEqual((await query("tripod")).hits, []);
     assert.deepEqual((await query("telescope")).hits, []);
 
+    await role("gateway_writer");
+    const projection = () => db.query("SELECT revision,payload,terms::text FROM messages WHERE id=$1", [original]);
+    const beforeLink = await projection();
+    const link = await db.query<{ original_box: string }>("SELECT original_box FROM messages WHERE id=$1", [original]);
+    assert.doesNotMatch(JSON.stringify([link.rows, beforeLink.rows]), /mail\.google|provider-1/);
+    await db.query("UPDATE messages SET original_box=NULL WHERE id=$1", [original]);
+    await role("gateway_api");
+    assert.equal("citation" in await source(), false);
+    await role("gateway_writer");
+    await sync("gmail");
+    assert.deepEqual((await projection()).rows, beforeLink.rows);
+    await role("gateway_api");
+    assert.deepEqual(await source(), cited);
     await role("gateway_writer");
     const settings = await db.query<{ folder_selection_box: string | null }>(
       "SELECT folder_selection_box FROM mailbox_connections WHERE account_id=$1",

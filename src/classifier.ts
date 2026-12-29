@@ -78,6 +78,7 @@ type ClassifierService = {
     mail: Payload,
     method?: ClassificationMethod,
     tenant?: string,
+    send?: typeof fetch,
   ) => Effect.Effect<ClassificationResult, GatewayError>;
 };
 export class Classifier extends Context.Service<Classifier, ClassifierService & { current?: Effect.Effect<ClassifierService, GatewayError> }>()("semality/Classifier") {
@@ -159,6 +160,7 @@ export class Classifier extends Context.Service<Classifier, ClassifierService & 
           mail: Payload,
           destination: NonNullable<typeof backend>,
           tenant?: string,
+          send?: typeof fetch,
         ) =>
           Effect.tryPromise({
             try: async (signal) => {
@@ -180,6 +182,7 @@ export class Classifier extends Context.Service<Classifier, ClassifierService & 
                   format,
                   tenant,
                   signal,
+                  { send },
                 ),
                 text,
                 vocabulary,
@@ -198,6 +201,7 @@ export class Classifier extends Context.Service<Classifier, ClassifierService & 
             mail: Payload,
             method: ClassificationMethod = "auto",
             tenant?: string,
+            send?: typeof fetch,
           ) =>
             Effect.gen(function* () {
               const selected = yield* resolveMethod(mode, method);
@@ -207,13 +211,13 @@ export class Classifier extends Context.Service<Classifier, ClassifierService & 
                 return yield* failure(403, "classification_method_forbidden");
               if (selected === "llm")
                 return {
-                  labels: yield* classifyWithModel(mail, backend, tenant),
+                  labels: yield* classifyWithModel(mail, backend, tenant, send),
                   source: "llm" as const,
                   addressRulesComplete: null,
                 };
               const regex = rules.classify(mail);
               const modelResult = yield* Effect.result(
-                classifyWithModel(mail, backend, tenant),
+                classifyWithModel(mail, backend, tenant, send),
               );
               if (modelResult._tag === "Failure")
                 return { ...regex, source: "regex-fallback" as const };

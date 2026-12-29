@@ -1,13 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { parseEnv } from "node:util";
 
-import { Cause, Config, ConfigProvider, Effect, Exit, Layer, Redacted } from "effect";
+import { Cause, ConfigProvider, Effect, Exit, Layer } from "effect";
 import { failure, type GatewayError, Services } from "../src/services.ts";
 import {
   connectMailbox,
   convertToPrivateReview,
   disconnectMailbox,
   ensureOwner,
+  expireMail,
   editMailboxFolders,
   getMailboxFolders,
   getMailboxHistory,
@@ -18,8 +19,7 @@ import {
 } from "../src/mailbox-sync.ts";
 import type { Provider } from "../src/providers/oauth.ts";
 import { parseIdentityConfig } from "../src/identity/auth.ts";
-import * as identity from "../src/identity/store.ts";
-import { MailboxOwner } from "../src/workspace/owner.ts";
+import { retryDelay, safeError, watchAccounts } from "./mailbox-watch.ts";
 import {
   type FolderOptions,
   folderChooser,
@@ -45,7 +45,7 @@ const redactionNotice = mailboxRedactionEnabled.pipe(
   Effect.map((enabled) =>
     enabled
       ? "Private reviews use redaction. Redaction is also enabled for local indexed mailboxes."
-      : "Private reviews use redaction. Indexed mailboxes have redaction disabled and may send source text to configured inference services.",
+      : "Private reviews use redaction. Indexed mailboxes have redaction disabled. Only signed-in owners can search raw mail by keyword. Apps and model workers require a redacted reimport.",
   ),
 );
 const [command, provider, ...options] = process.argv.slice(2);
@@ -58,19 +58,7 @@ const accountsMode = (() => {
 })();
 const option = options[0];
 const known = (p: unknown): p is Provider => p === "gmail" || p === "hotmail";
-const safeError = (error: unknown) => {
-  if (
-    error &&
-    typeof error === "object" &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    /^[a-z_]{2,64}$/.test(error.code)
-  )
-    return error.code;
-  return "mailbox_operation_failed";
-};
-// Snapshot just the OAuth client settings for each poll. Operators can add the
-// second client after startup without sharing operator credentials with the API.
+// Snapshot just the OAuth client settings for each poll.
 const poll = (provider: Provider) =>
   Effect.gen(function* () {
     const clients = yield* Effect.tryPromise({
@@ -88,6 +76,9 @@ const poll = (provider: Provider) =>
       "GMAIL_WEB_CLIENT_SECRET",
       "HOTMAIL_WEB_CLIENT_ID",
       "HOTMAIL_WEB_CLIENT_SECRET",
+      "MICROSOFT365_TENANT_ID",
+      "MICROSOFT365_WEB_CLIENT_ID",
+      "MICROSOFT365_WEB_CLIENT_SECRET",
     ]) {
       if (key in clients) env[key] = clients[key];
     }
@@ -98,95 +89,28 @@ const poll = (provider: Provider) =>
       ),
     );
   });
-// Accounts-mode watch: one shared loop discovers active (tenant, provider)
-// connections from the database, supplies the stored owner scope per connection,
-// keeps per-connection backoff including provider retry delay, and runs at most
-// four due connections concurrently in round-robin order.
-type Backoff = { next: number; delay: number };
-const retries = new Map<string, Backoff>();
-let roundRobin = 0;
-const watchAccounts = Effect.gen(function* () {
-  const key = Redacted.value(yield* Config.Redacted("OAUTH_STORAGE_KEY"));
-  if (!/^[0-9a-f]{64}$/.test(key))
-    return yield* failure(500, "invalid_owner_config");
-  const storage = Buffer.from(key, "hex");
-  for (;;) {
-    const due = yield* Effect.result(identity.accountConnections());
-    if (due._tag === "Failure") {
-      yield* Effect.sleep("5 seconds");
-      continue;
-    }
-    const now = Date.now();
-    const ready = due.success.filter(
-      (row) => (retries.get(row.tenant + "/" + row.provider)?.next ?? 0) <= now,
-    );
-    const slice: typeof ready = [];
-    for (let n = 0; n < ready.length && slice.length < 4; n++)
-      slice.push(ready[(roundRobin + n) % ready.length]!);
-    roundRobin = slice.length ? (roundRobin + slice.length) % Math.max(ready.length, 1) : 0;
-    yield* Effect.forEach(
-      slice,
-      (row) =>
-        Effect.gen(function* () {
-          // Re-read the mapping so a disabled or unmapped account gains no new
-          // provider work, and keep the existing SQL leases for fencing.
-          const live = yield* identity.liveMapping(row.tenant);
-          if (!live || live.owner !== row.owner) {
-            retries.delete(row.tenant + "/" + row.provider);
-            return;
-          }
-          const outcome = yield* Effect.result(
-            poll(row.provider as Provider).pipe(
-              Effect.provideService(
-                MailboxOwner,
-                { tenant: row.tenant, principalId: row.owner, key: storage, hash: null },
-              ),
-            ),
-          );
-          const id = row.tenant + "/" + row.provider;
-          let delay = 60;
-          if (outcome._tag === "Failure") {
-            const error = outcome.failure,
-              code = safeError(error);
-            if (
-              code !== "not_connected_or_sync_busy" &&
-              code !== "review_key_required" &&
-              code !== "workspace_managed"
-            )
-              console.error(row.provider, code);
-            if (
-              error &&
-              typeof error === "object" &&
-              "retryAfterSeconds" in error &&
-              typeof error.retryAfterSeconds === "number"
-            )
-              delay = Math.max(delay, error.retryAfterSeconds);
-          }
-          // A success also schedules the next pass. Deleting the entry would make
-          // the connection due again immediately, so it would re-import from the
-          // provider every poll and burn its quota far past the legacy 60s floor.
-          retries.set(id, { next: Date.now() + delay * 1000, delay });
-        }),
-      { concurrency: 4, discard: true },
-    );
-    // Discovery is cheap but not free: back off to the legacy floor when nothing
-    // is due, and stay responsive while work remains.
-    yield* Effect.sleep((slice.length ? 1 : 15) * 1000);
-  }
-});
 const program = ({
   folders: optionsForFolders,
   history,
   indexed,
 }: ParsedOptions) =>
   Effect.gen(function* () {
-    if (command === "status" && !provider) {
+    if (command === "watch" && !provider) {
+      yield* Effect.forkScoped(Effect.forever(Effect.gen(function* () {
+        const outcome = yield* Effect.result(expireMail);
+        if (outcome._tag === "Failure") console.error("retention_cleanup_failed");
+        yield* Effect.sleep("1 minute");
+      })));
+    }
+    if (command === "expire" && !provider) {
+      console.log(yield* expireMail);
+    } else if (command === "status" && !provider) {
       console.log(yield* redactionNotice);
       const accounts = yield* mailboxStatus;
       if (accounts.length) console.table(accounts);
       else console.log("No mailboxes connected.");
     } else if (command === "watch" && accountsMode) {
-      yield* watchAccounts;
+      yield* watchAccounts(poll);
     } else if (command === "watch" && !provider) {
       // Legacy watch stays available only with an explicit legacy-local mode.
       yield* ensureOwner;
@@ -196,24 +120,7 @@ const program = ({
         (p) =>
           Effect.forever(
             Effect.gen(function* () {
-              const outcome = yield* Effect.result(poll(p));
-              let delay = 60;
-              if (outcome._tag === "Failure") {
-                const error = outcome.failure,
-                  code = safeError(error);
-                if (
-                  code !== "not_connected_or_sync_busy" &&
-                  code !== "review_key_required"
-                )
-                  console.error(p, code);
-                if (
-                  error &&
-                  typeof error === "object" &&
-                  "retryAfterSeconds" in error &&
-                  typeof error.retryAfterSeconds === "number"
-                )
-                  delay = Math.max(delay, error.retryAfterSeconds);
-              }
+              const delay = retryDelay(p, yield* Effect.exit(poll(p)));
               yield* Effect.sleep(delay * 1000);
             }),
           ),
@@ -372,7 +279,7 @@ const program = ({
       );
     } else {
       console.error(
-        "Usage: npm run mailbox -- connect <gmail|hotmail> [--all | --none | --folder ID ...] [--since YYYY-MM-DD | --days N | --all-history] | history <gmail|hotmail> [--show | --edit | --since YYYY-MM-DD | --days N | --all-history] | folders <gmail|hotmail> [--list | --all | --none | --folder ID ...] | sync <gmail|hotmail> | status | watch | rescan <gmail|hotmail> --rebuild-local | disconnect <gmail|hotmail> --purge-local",
+        "Usage: npm run mailbox -- connect <gmail|hotmail> [--local-index] [--all | --none | --folder ID ...] [--since YYYY-MM-DD | --days N | --all-history] | history <gmail|hotmail> [--show | --edit | --since YYYY-MM-DD | --days N | --all-history] | folders <gmail|hotmail> [--list | --all | --none | --folder ID ...] | sync <gmail|hotmail> | status | expire | watch | rescan <gmail|hotmail> --rebuild-local | disconnect <gmail|hotmail> --purge-local",
       );
       process.exitCode = 2;
     }
@@ -411,6 +318,7 @@ try {
     preflight.pipe(
       Effect.flatMap((parsed) =>
         program(parsed).pipe(
+          Effect.scoped,
           Effect.provide(Layer.merge(Services, MailSource.live)),
         ),
       ),

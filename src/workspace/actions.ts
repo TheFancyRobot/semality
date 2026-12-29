@@ -3,7 +3,6 @@ import { SqlClient } from "effect/sql";
 import { failure } from "../errors.ts";
 import { Content } from "../services.ts";
 import {
-  connectMailbox,
   convertToPrivateReview,
   disconnectMailbox,
   MailSource,
@@ -14,6 +13,7 @@ import {
   workspaceMailboxScope,
 } from "../mailbox-sync.ts";
 import { reviewPrincipal, rotateReviewCredential } from "../review-grant.ts";
+import { mailboxProviders } from "../providers/oauth.ts";
 import { readThreadReviews, readThreadForMessage } from "./thread-reviews.ts";
 import { runMailboxSummary } from "./summaries.ts";
 import {
@@ -25,7 +25,6 @@ import {
 import { MailboxOwner, type OwnerScope } from "./owner.ts";
 import * as store from "./store.ts";
 import type { DeliveryRequest } from "./webhooks.ts";
-import type { Provider } from "../providers/oauth.ts";
 
 // Everything a personal-workspace effect needs beyond the resolved owner scope.
 export type WorkspaceEnv = Content | MailSource | SqlClient.SqlClient;
@@ -33,84 +32,26 @@ export type Runner = <A, E>(
   effect: Effect.Effect<A, E, WorkspaceEnv>,
   signal?: AbortSignal,
 ) => Promise<A>;
-export type ConnectAttempt = {
-  url?: string;
-  error?: string;
-  active: boolean;
-};
-const classify = (err: unknown) =>
-  err && typeof err === "object" && "code" in err
-    ? String(err.code)
-    : "workspace_unavailable";
 // One resolved owner scope for an authenticated request or a scheduled pass.
 export const scoped = <A, E, R>(
   effect: Effect.Effect<A, E, R | MailboxOwner>,
   owner: OwnerScope,
 ) => Effect.provideService(effect, MailboxOwner, owner);
-// Personal workspace actions against one owner scope. The connects map is keyed
-// per workspace and provider so a single shared dashboard serves every account
-// without a listener or worker per signed-in user.
 export function personalActions(deps: {
   o: store.Owner;
   run: Runner;
   owner: OwnerScope;
   collector: Collector | null;
-  connects: Map<string, ConnectAttempt>;
   signal: AbortSignal;
   syncJobs: ReturnType<typeof mailboxSyncJobs>;
   extra?: (f: store.Fields, signal: AbortSignal) => Promise<unknown> | undefined;
 }) {
-  const { o, run, owner, collector, connects, signal } = deps;
+  const { o, run, owner, collector, signal } = deps;
   const own = <A, E>(
     effect: Effect.Effect<A, E, WorkspaceEnv | MailboxOwner>,
   ) => run(scoped(effect, owner), signal);
-  async function connect(provider: Provider) {
-    const key = o.tenant + "/" + provider;
-    const existing = connects.get(key);
-    if (existing?.active && existing.url) return { url: existing.url };
-    if ([...connects.values()].some((c) => c.active))
-      throw failure(409, "connection_in_progress");
-    const first = Promise.withResolvers<void>();
-    const attempt: ConnectAttempt = { active: true };
-    connects.set(key, attempt);
-    void own(
-      connectMailbox(
-        provider,
-        (folders) => {
-          const inbox = folders.find(
-            (f) => f.id === "INBOX" || f.name.toLowerCase() === "inbox",
-          );
-          return inbox
-            ? Effect.succeed([inbox.id])
-            : failure(400, "inbox_unavailable");
-        },
-        undefined,
-        undefined,
-        "private",
-        (url) => {
-          attempt.url = url;
-          first.resolve();
-        },
-      ),
-    )
-      .then(() => {
-        connects.delete(key);
-      })
-      .catch((err) => {
-        attempt.error = classify(err);
-      })
-      .finally(() => {
-        attempt.active = false;
-        delete attempt.url;
-        first.resolve();
-      });
-    await first.promise;
-    if (attempt.error) throw failure(400, attempt.error);
-    return attempt.url ? { url: attempt.url } : {};
-  }
   return async function action(f: store.Fields, request: AbortSignal) {
-    const provider = () =>
-      store.choice(f.provider, ["gmail", "hotmail"] as const);
+    const provider = () => store.choice(f.provider, mailboxProviders);
     const id = () => store.identifier(f.id);
     const account = () => store.identifier(f.accountId);
     const message = () => store.identifier(f.messageId);
@@ -147,15 +88,11 @@ export function personalActions(deps: {
         return run(sendTrainingExample(o, collector, f));
       case "review.grant": {
         const providers = f.providers;
-        if (!Array.isArray(providers) || providers.length > 2)
+        if (!Array.isArray(providers) || providers.length > mailboxProviders.length)
           throw failure(400, "invalid_option");
-        const chosen = providers.map((p) =>
-          store.choice(p, ["gmail", "hotmail"] as const),
-        );
+        const chosen = providers.map((p) => store.choice(p, mailboxProviders));
         return own(grantReviewFor(o, owner.principalId, chosen));
       }
-      case "mailbox.connect":
-        return connect(provider());
       case "mailbox.sync.start":
         return deps.syncJobs.start(provider(), own);
       case "mailbox.sync":
@@ -181,6 +118,7 @@ export function personalActions(deps: {
             f.selection as string[] | null,
             f.since,
             f.version,
+            f.retentionDays,
           ),
         );
       }

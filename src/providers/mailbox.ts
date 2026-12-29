@@ -1,4 +1,5 @@
 import { previewTree } from "./preview-format.ts";
+import { providerOriginal } from "../review/original.js";
 import { validHistoryDate } from "../mail-history.ts";
 import { createHash } from "node:crypto";
 import { Clock, Context, Data, Effect, Schema, Semaphore } from "effect";
@@ -7,6 +8,7 @@ import {
   folderListUrl,
   graphCursor,
   graphFolderRef,
+  graphInbox,
   newRound,
   maxGraphFolders,
   maxInventoryPages,
@@ -20,8 +22,8 @@ import {
   gmailHistoryRequest,
   graphHistoryRequest,
 } from "./history-pages.ts";
+import type { Provider } from "./oauth.ts";
 
-type Provider = "gmail" | "hotmail";
 export type MailboxChange =
   | { kind: "delete"; id: string }
   | {
@@ -912,9 +914,16 @@ const inventoryPage = (token: string, scan: Inventory, names: boolean) =>
 export const listFolders = (
   provider: Provider,
   accessToken: string,
+  inboxOnly = false,
 ): Effect.Effect<readonly { id: string; name: string }[], MailboxError> =>
   provider === "gmail"
-    ? gmailCatalog(accessToken)
+    ? gmailCatalog(accessToken).pipe(Effect.map(labels =>
+        inboxOnly ? labels.filter(label => label.id === "INBOX") : labels))
+    : inboxOnly
+    ? get(graphBase + "/mailFolders/inbox?$select=id,displayName,isHidden", accessToken, immutable).pipe(
+        Effect.flatMap(value => decode(graphInbox, value)),
+        Effect.map(folder => folder.isHidden ? [] : [{ id: folder.id, name: folder.displayName }]),
+      )
     : Effect.gen(function* () {
         let work: Inventory = yield* startGraphInventory(accessToken);
         const paths = new Map<string, string>();
@@ -943,6 +952,7 @@ interface GraphWork {
   complete: boolean;
 }
 const graph = (
+  provider: GraphState["provider"],
   token: string,
   saved: string | null,
   selection: readonly string[] | null,
@@ -951,8 +961,9 @@ const graph = (
   Effect.gen(function* () {
     let state: GraphState =
       saved === null
-        ? newRound([])
+        ? newRound(provider, [])
         : yield* restore(graphCursor, saved, maxJson);
+    if (state.provider !== provider) return yield* issue("reset_required");
     if (state.stage === "start") {
       state = {
         ...state,
@@ -990,7 +1001,7 @@ const graph = (
             index: 0,
             stage: "messages",
           })
-        : empty(newRound([]), true);
+        : empty(newRound(provider, []), true);
     }
     const record = state.records[state.index];
     if (!record) return yield* issue("reset_required");
@@ -1039,7 +1050,7 @@ const graph = (
     const index = page.next ? state.index : state.index + 1,
       complete = index === records.length;
     const nextState = complete
-      ? newRound(records)
+      ? newRound(provider, records)
       : { ...state, records, index };
     return {
       ids: [...ids],
@@ -1067,6 +1078,7 @@ export const readPage = (
   selection: readonly string[] | null = null,
   since: string | null = null,
   batchSize: 1 | 2 | 8 = 8,
+  cursorSince: string | null = since,
 ): Effect.Effect<MailboxPage, MailboxError> =>
   Effect.gen(function* () {
     if (
@@ -1076,19 +1088,21 @@ export const readPage = (
     )
       return yield* issue("folder_limit");
     const allowed = selection === null ? null : [...new Set(selection)].sort();
-    if (since !== null && !validHistoryDate(since))
+    if ((since !== null && !validHistoryDate(since)) ||
+        (cursorSince !== since && (!saved || !cursorSince || !since || !validHistoryDate(cursorSince) || cursorSince > since)))
       return yield* issue("invalid_since");
+    // Provider pagination binds the original list date. Hydration must still use today's stricter cutoff.
     const cutoff = since === null ? null : Date.parse(since + "T00:00:00.000Z");
     const scope =
-      allowed === null && since === null
+      allowed === null && cursorSince === null
         ? ""
         : "scope/" +
           createHash("sha256")
             .update(
               JSON.stringify(
-                since === null
+                cursorSince === null
                   ? [provider, allowed]
-                  : [provider, allowed, since],
+                  : [provider, allowed, cursorSince],
               ),
             )
             .digest("hex") +
@@ -1105,10 +1119,11 @@ export const readPage = (
     const work = cursor?.startsWith(prefix)
       ? yield* restore(pendingWork, cursor.slice(prefix.length), maxJson)
       : provider === "gmail"
-        ? yield* gmail(accessToken, cursor, allowed, cutoff)
-        : yield* graph(accessToken, cursor, allowed, cutoff);
+        ? yield* gmail(accessToken, cursor, allowed, cursorSince && cursorSince !== since
+          ? Date.parse(cursorSince + "T00:00:00.000Z") : cutoff)
+        : yield* graph(provider, accessToken, cursor, allowed, cutoff);
     const selected = "folders" in work ? work.folders : undefined;
-    if ((provider === "hotmail") !== (selected !== undefined))
+    if ((provider !== "gmail") !== (selected !== undefined))
       return yield* issue("reset_required");
     if (work.ids.length > 10000) return yield* issue("message_too_large");
     const batch = work.ids.slice(0, batchSize);
@@ -1201,6 +1216,5 @@ export const readOriginalPreview = (provider: Provider, token: string, received:
     yield* graphMessage(folder => allowedFolder(folder) && (selection === null || selection.includes(folder)),id,token,cutoff,true);
   if (m.kind !== "upsert") return yield* issue("not_found");
   return { subject:m.subject, sender:m.from ?? "", ...(m.names.length && {participantNames:m.names}), formatted: m.html ? yield* normalize(() => previewTree(m.html!)).pipe(Effect.catch(() => Effect.succeed(null))) : null,
-    text:m.body, original: provider === "gmail" ? "https://mail.google.com/mail/#all/"+encodeURIComponent(id) :
-      ("webLink" in m ? m.webLink : null) };
+    text:m.body, original: providerOriginal(provider, id, "webLink" in m ? m.webLink : undefined) };
 });

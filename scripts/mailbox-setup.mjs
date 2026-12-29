@@ -59,11 +59,13 @@ if (!existsSync(root)) {
     save("owner.env", `OWNER_TOKEN=${owner}\nPORT=${apiPort}\n`);
     save(
       "operator.env",
-      `OWNER_TENANT_ID=${randomUUID()}\nOAUTH_STORAGE_KEY=${secret()}\n`,
+      `OWNER_TENANT_ID=${randomUUID()}\nOAUTH_STORAGE_KEY=${secret()}\nMAILBOX_REFRESH_KEY=${secret()}\n`,
     );
     save(
       "providers.env",
-      `# Google desktop app\nGMAIL_CLIENT_ID=\nGMAIL_CLIENT_SECRET=\n# Microsoft public client for personal accounts\nHOTMAIL_CLIENT_ID=\nOAUTH_CALLBACK_PORT=${callbackPort}\n`,
+      `# Google desktop app\nGMAIL_CLIENT_ID=\nGMAIL_CLIENT_SECRET=\n# Microsoft public client for personal accounts\nHOTMAIL_CLIENT_ID=\nOAUTH_CALLBACK_PORT=${callbackPort}\n` +
+      "# Dashboard web apps for personal mail\nGMAIL_WEB_CLIENT_ID=\nGMAIL_WEB_CLIENT_SECRET=\nHOTMAIL_WEB_CLIENT_ID=\nHOTMAIL_WEB_CLIENT_SECRET=\n" +
+      "# Microsoft 365 single-tenant web app for work or school\nMICROSOFT365_TENANT_ID=\nMICROSOFT365_WEB_CLIENT_ID=\nMICROSOFT365_WEB_CLIENT_SECRET=\n",
     );
     renameSync(stage, root);
   } finally {

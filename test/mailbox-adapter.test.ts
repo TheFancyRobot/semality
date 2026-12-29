@@ -4,6 +4,7 @@ import { Clock, Duration, Effect } from "effect";
 import {
   gmailImportPacer,
   listFolders,
+  MailboxError,
   readPage,
   type MailboxPage,
 } from "../src/providers/mailbox.ts";
@@ -75,13 +76,16 @@ const gm = (id: string) => ({
     ],
   },
 });
-const read = (p: "gmail" | "hotmail", cursor: string | null) =>
+const read = (p: "gmail" | "hotmail" | "microsoft365", cursor: string | null) =>
   Effect.runPromise(readPage(p, token, cursor));
 
 test("Gmail takes an anchor before listing, fetches historical mail, then reconciles changes and resumes", async (t) => {
   const anchor = "700",
     next = "historic+page",
     nextDelta = "delta+page";
+  const html = '<p>Item &amp; total</p><img src="https://tracker.invalid/pixel"><script>tracking script</script>' +
+    '<div class="gmail_quote"><blockquote>old quoted reply</blockquote><div>Please confirm the total.</div>' +
+    '<blockquote>Earlier</blockquote></div>';
   const calls = mockProvider(t, (url) => {
     assert.equal(url.origin, "https://gmail.googleapis.com");
     const path = url.pathname.replace("/gmail/v1/users/me", "");
@@ -104,15 +108,11 @@ test("Gmail takes an anchor before listing, fetches historical mail, then reconc
           headers: [
             { name: "Content-Type", value: "text/html; charset=utf-8" },
           ],
-          body: { attachmentId: "body-part", size: 200 },
+          body: { attachmentId: "body-part", size: Buffer.byteLength(html) },
         },
       });
     if (path === "/messages/html/attachments/body-part")
-      return json({
-        data: data(
-          '<p>Item &amp; total</p><img src="https://tracker.invalid/pixel"><script>tracking script</script><blockquote>old quoted reply</blockquote>',
-        ),
-      });
+      return json({ data: data(html) });
     if (path === "/history") {
       if (url.searchParams.get("startHistoryId") === "704")
         return json({ historyId: "705" });
@@ -169,7 +169,7 @@ test("Gmail takes an anchor before listing, fetches historical mail, then reconc
   assert.ok(p2.changes[0].kind === "upsert" && p2.changes[0].providerPromotion);
   assert.equal(
     p2.changes[0].kind === "upsert" && p2.changes[0].body,
-    "Item & total",
+    "Item & total\n>\nPlease confirm the total.",
   );
   const p3 = await read("gmail", p2.cursor);
   assert.equal(p3.complete, false);
@@ -196,10 +196,10 @@ const folderRow = (
   childFolderCount = 0,
 ) => ({ id, parentFolderId, childFolderCount, isHidden: false });
 const defaults = ["deleteditems", "junkemail", "searchfolders"];
-async function graphRound(cursor: string | null) {
+async function graphRound(cursor: string | null, provider: "hotmail" | "microsoft365" = "hotmail") {
   const changes = [];
   for (let i = 0; i < 50; i++) {
-    const page = await read("hotmail", cursor);
+    const page = await read(provider, cursor);
     changes.push(...page.changes);
     cursor = page.cursor;
     if (page.complete) return { cursor, changes };
@@ -207,7 +207,8 @@ async function graphRound(cursor: string | null) {
   throw Error("Graph scan did not finish");
 }
 
-test("Hotmail inventories eligible folders, resumes their deltas, follows moves, and rediscovers folders", async (t) => {
+for (const provider of ["hotmail", "microsoft365"] as const)
+test(provider + " inventories eligible folders, resumes their deltas, follows moves, and rediscovers folders", async (t) => {
   let phase = 0;
   const runs = new Map<string, string[]>();
   const calls = mockProvider(t, (url, h) => {
@@ -316,7 +317,10 @@ test("Hotmail inventories eligible folders, resumes their deltas, follows moves,
     }
     throw Error("unexpected URL");
   });
-  const first = await graphRound(null);
+  const first = await graphRound(null, provider);
+  const previous = calls.length;
+  await assert.rejects(read(provider === "hotmail" ? "microsoft365" : "hotmail", first.cursor), { code: "reset_required" });
+  assert.equal(calls.length, previous);
   assert.deepEqual(first.changes, [
     {
       kind: "upsert",
@@ -334,7 +338,7 @@ test("Hotmail inventories eligible folders, resumes their deltas, follows moves,
   ]);
   assert.deepEqual(runs.get("archive"), ["initial", "intermediate"]);
   phase = 1;
-  const second = await graphRound(first.cursor);
+  const second = await graphRound(first.cursor, provider);
   assert.deepEqual(
     second.changes.map((m) => [m.id, m.kind]),
     [
@@ -360,7 +364,7 @@ test("Hotmail inventories eligible folders, resumes their deltas, follows moves,
     ),
   );
   phase = 2;
-  await assert.rejects(graphRound(second.cursor), { code: "reset_required" });
+  await assert.rejects(graphRound(second.cursor, provider), { code: "reset_required" });
 });
 
 test("Graph folder inventory rejects foreign and cross-folder pagination links before token use", async (t) => {
@@ -424,6 +428,23 @@ test("expired checkpoints require reconciliation; invalid Graph link cannot rece
     { code: "reset_required" },
   );
   assert.equal(calls.length, 2);
+});
+
+test("a permission denial from either provider stops the page without disclosing its error body", async t => {
+  const calls = mockProvider(t, () => json({
+    error: { code: "ErrorAccessDenied", errors: [{ reason: "insufficientPermissions" }], message: "private-marker" },
+  }, 403));
+  for (const provider of ["gmail", "hotmail"] as const) {
+    await assert.rejects(read(provider, null), error => {
+      assert.ok(error instanceof MailboxError && error.code === "reauthorize");
+      assert.doesNotMatch(JSON.stringify(error), /private-marker/);
+      return true;
+    });
+  }
+  // Graph checks the three excluded folders concurrently before listing any mail.
+  assert.equal(calls[0].hostname, "gmail.googleapis.com");
+  assert.deepEqual(calls.slice(1).map(url => url.host + url.pathname).sort(),
+    ["deleteditems", "junkemail", "searchfolders"].map(name => "graph.microsoft.com/v1.0/me/mailFolders/" + name));
 });
 
 test("message hydration is bounded and restartable even when a change record contains many IDs", async (t) => {
@@ -858,6 +879,12 @@ test("Gmail uses an overlap in epoch seconds and enforces the inclusive UTC boun
     ],
   );
   assert.deepEqual(fullReads, ["start", "changed", "new"]);
+  const rolled = await Effect.runPromise(readPage("gmail", token, landed.cursor, null, "2024-03-11", 8, since));
+  assert.ok(rolled.complete);
+  assert.deepEqual(rolled.changes.map(c => c.kind), ["delete", "delete"]);
+  assert.deepEqual(fullReads, ["start", "changed", "new"]);
+  await assert.rejects(Effect.runPromise(readPage("gmail", token, landed.cursor, null, since, 8, "2024-03-11")),
+    { code: "invalid_since" });
 });
 
 test("Graph date window pages beyond 5,000 in one folder; old baseline and incremental mail never request bodies", async (t) => {
@@ -937,11 +964,11 @@ test("Graph date window pages beyond 5,000 in one folder; old baseline and incre
     }
     throw Error("unexpected request");
   });
-  const window = async (cursor: string | null) => {
+  const window = async (cursor: string | null, cutoff = since) => {
     const changes = [];
     for (let i = 0; i < 260; i++) {
       const page: MailboxPage = await Effect.runPromise(
-        readPage("hotmail", token, cursor, null, since),
+        readPage("hotmail", token, cursor, null, cutoff, 8, since),
       );
       changes.push(...page.changes);
       cursor = page.cursor;
@@ -970,6 +997,9 @@ test("Graph date window pages beyond 5,000 in one folder; old baseline and incre
       ["racing-date", "delete"],
     ],
   );
+  assert.deepEqual(fullReads, ["on-boundary", "racing-date"]);
+  const rolled = await window(delta.cursor, "2024-01-02");
+  assert.ok(rolled.changes.length > 0 && rolled.changes.every(c => c.kind === "delete"));
   assert.deepEqual(fullReads, ["on-boundary", "racing-date"]);
 });
 
@@ -1070,6 +1100,9 @@ test("formatted preview keeps layout and drops active markup and external resour
   const {previewTree} = await import("../src/providers/preview-format.ts");
   const {MailHtmlLimit} = await import("../src/providers/visible-mail-text.ts");
   assert.throws(() => previewTree("<p>" + "x".repeat(256 * 1024) + "</p>"), MailHtmlLimit);
+  assert.deepEqual(previewTree('<blockquote>Excerpt</blockquote><blockquote type="cite">Reply</blockquote>'), [
+    { tag: "blockquote", children: ["Excerpt"] }, { tag: "blockquote", children: ["Reply"], quoted: true },
+  ]);
   const tree = previewTree('<table><tr><td bgcolor="#ffeecc" style="font-weight:bold">A <a href="https://example.invalid">link</a><img src="https://example.invalid/pixel" alt="Company"><script>discard me</script></td></tr></table>');
   const serialized = JSON.stringify(tree);
   for (const value of ["table","#ffeecc","bold","Company","link"]) assert.ok(serialized.includes(value));

@@ -1,7 +1,30 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect } from "effect";
-import { classifyAttention, passagesFor } from "../src/attention.ts";
+import { classifyAttention, messageGuidance, passagesFor } from "../src/attention.ts";
+
+test("topic reminders distinguish a direct instruction, a routine bill and a separate personal request", () => {
+  assert.match(messageGuidance("Invoice ready. Balance due Friday."), /unless it actually requests/);
+  const direct = messageGuidance("Invoice A. Please remit payment today.");
+  assert.match(direct, /personal instruction/);
+  assert.doesNotMatch(direct, /unless it actually requests/);
+  assert.match(messageGuidance("One of you must approve the form."), /volunteer/);
+  assert.equal(messageGuidance("One of you must sign. Please send me the file."), "");
+  assert.match(messageGuidance("Would you like me to get dessert?"), /personal plan/);
+  assert.match(messageGuidance("New device sign-in"), /blocked access/);
+  assert.equal(messageGuidance("The meeting has moved."), "");
+});
+
+test("inline evidence stays separate and shares the authored text budget", () => {
+  const source = { subject: "", body: "Opening.\nOn Wednesday, A wrote:\n> Please send by Sunday.\nPlease sign by Friday.\n> Old invoice.\nI will check the amount." };
+  const { parts, clipped } = passagesFor(source);
+  assert.deepEqual(parts.map(p => p.text), ["Opening.", "Please sign by Friday.", "I will check the amount."]);
+  assert.equal(clipped, false);
+  const limited = passagesFor(source, 8);
+  assert.deepEqual(limited.parts, [parts[0]]);
+  assert.equal(limited.clipped, true);
+  assert.equal(passagesFor({ ...source, body: "Opening.\n> Old" }, 8).clipped, false);
+});
 
 test("oversized HTML is withheld from inference without dropping the subject", () => {
   const body = "<html><body>" + "Example mail content. ".repeat(14000) + "</body></html>";
@@ -11,6 +34,41 @@ test("oversized HTML is withheld from inference without dropping the subject", (
 });
 
 const modelReply = (value: unknown) => Response.json({ message: { content: JSON.stringify(value) } });
+
+test("a model cannot assign a group request to the reader or keep its deadline", async t => {
+  t.mock.method(globalThis, "fetch", async () => modelReply({
+    kind: "decision", headline: "Approve the file", condition: "", reason: "Signature", timing: "by Friday", evidence: 1,
+  }));
+  const read = (body: string) => Effect.runPromise(classifyAttention({ subject: "Team", body }));
+  for (const body of [
+    "One of you must approve this by Friday.", "Could someone sign by Friday?", "Can either of you sign?",
+    "Could someone please sign by Friday?", "Please could one of you confirm by Friday?",
+  ]) {
+    const review = await read(body);
+    assert.equal(review.kind, "uncertain");
+    assert.equal(review.passage, body);
+    assert.equal(review.deadline, "");
+    assert.equal(review.headline, undefined);
+  }
+  for (const body of [
+    "Each one of you must approve this by Friday.",
+    "Every one of you must sign by Friday.",
+    "One of you must sign. Could you approve the file by Friday?",
+    "Can you confirm whether any of you received the file?",
+    "One of you must sign, and please send me the file.",
+    "You must check whether one of you received the form.",
+    "You need to check whether any of you received the form.",
+  ]) assert.equal((await read(body)).kind, "decision", body);
+  for (const body of [
+    "One of you must sign by Friday. Would you approve the file by Monday?",
+    "One of you must sign by Friday, and please send me the file by Monday.",
+    "Please send me the file by Monday, but one of you must sign by Friday.",
+  ]) {
+    const mixed = await read(body);
+    assert.equal(mixed.kind, "decision", body);
+    assert.equal(mixed.deadline, "by Monday", body);
+  }
+});
 
 test("model evidence is cited from the current message and uncertain work carries no deadline", async t => {
   let result: unknown = { headline: "Approve the budget", condition: "", timing: "", reason: "It is the recipient's turn.", kind: "decision", evidence: 1 };
@@ -58,6 +116,36 @@ test("line wrapping never drops the end of an in-budget email", () => {
   assert.equal(presented.join(" "), body.replace(/\s+/g, " "));
 });
 
+test("a single reader cannot return a verdict after its source is withdrawn", async t => {
+  const { assessActionItem, AttentionSourceCheck } = await import("../src/attention.ts");
+  const { failure } = await import("../src/errors.ts");
+  let revoked = false;
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    revoked = true;
+    return modelReply({ headline: "", condition: "", timing: "", reason: "No assignee.", kind: "uncertain", evidence: 1 });
+  });
+  await assert.rejects(Effect.runPromise(assessActionItem({ subject: "Plan", body: "Who can help?" }).pipe(
+    Effect.provideService(AttentionSourceCheck, Effect.suspend(() => revoked ? failure(409, "attention_source_changed") : Effect.void)),
+  )), { code: "attention_source_changed" });
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("changing the model destination prevents a second request to the previous endpoint", async t => {
+  const { assessActionItem } = await import("../src/attention.ts");
+  const { SystemInference } = await import("../src/inference/system-provider.ts");
+  const next = { protocol: "openai-compatible" as const, baseUrl: "https://example.test/v1",
+    apiKey: "", chatModel: "different", reviewerModel: "", embeddingModel: "", dimensions: 384 };
+  let changed = false;
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    changed = true;
+    return modelReply({ headline: "Confirm", condition: "", timing: "", reason: "", kind: "reply", evidence: 1 });
+  });
+  await assert.rejects(Effect.runPromise(assessActionItem({ subject: "Plan", body: "Please confirm." }).pipe(
+    Effect.provideService(SystemInference, Effect.sync(() => changed ? next : null)),
+  )), { code: "inference_destination_changed" });
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test("long promotions need reader agreement and a mailbox category cannot settle an obligation", async t => {
   const { assessActionItem } = await import("../src/attention.ts");
   let votes: string[] = [];
@@ -88,13 +176,14 @@ test("optional replies require agreement and do not inherit a payment deadline o
   let verdicts: string[] = [];
   t.mock.method(globalThis, "fetch", async () => modelReply({
     reason: "", kind: verdicts.shift(), evidence: 1, headline: "Check the details",
-    condition: "", optionalGoal: "see the plan", timing: "August 4",
+    condition: "Only if you want to see the plan.", optionalGoal: "see the plan", timing: "August 4",
   }));
   const read = (body: string) => Effect.runPromise(assessActionItem({subject:"Update", body, providerPromotion:true}));
   verdicts = ["optional_reply", "optional_reply"];
   const elective = await read("If you want to see the plan, reply for details.");
   assert.equal(elective.kind, "optional_reply");
   assert.equal(elective.optionalGoal, "see the plan");
+  assert.equal(elective.condition, "Only if you want to see the plan.");
   assert.equal(elective.deadline, "");
   verdicts = ["optional_reply", "reply"];
   assert.equal((await read("Reply for details.")).kind, "uncertain");
@@ -107,7 +196,21 @@ test("optional replies require agreement and do not inherit a payment deadline o
   verdicts = ["action", "action"];
   const required = await read("Your debit was returned. Please make a replacement payment.");
   assert.equal(required.optionalGoal, undefined);
+  assert.equal(required.condition, undefined);
   assert.equal(required.deadline, "");
+});
+
+test("a choice in the subject cannot erase a factual prerequisite in the cited passage", async t => {
+  t.mock.method(globalThis, "fetch", async () => modelReply({
+    kind: "action", evidence: 1, headline: "Update your address", reason: "", timing: "by Friday",
+    condition: "Only if you want to merge your accounts and the addresses differ.", optionalGoal: "merge your accounts",
+  }));
+  const result = await Effect.runPromise(classifyAttention({
+    subject: "If you want to merge your accounts",
+    body: "If the account addresses differ, update your address by Friday.",
+  }, "review"));
+  assert.equal(result.condition, "If the account addresses differ");
+  assert.equal(result.optionalGoal, undefined);
 });
 
 test("local inference outages can be retried before a private mailbox advances its cursor", async t => {
@@ -143,6 +246,7 @@ test("production readers agree on queue, preserve primary subtype, and defer dis
   assert.equal(split.kind, "uncertain");
   assert.equal(split.deadline, "");
   assert.equal(split.promotion,true);
+  assert.equal(split.missingVerdict, undefined);
   votes = ["uncertain","primary"];
   const uncertain = await read();
   assert.equal(uncertain.kind,"uncertain");
@@ -150,6 +254,22 @@ test("production readers agree on queue, preserve primary subtype, and defer dis
   votes = ["information","promotion"];
   assert.equal((await read()).promotion,true);
   assert.equal(models.length, 9);
+});
+
+test("an unfinished second answer withholds a first vote and reports missing evidence", async t => {
+  const { assessActionItem } = await import("../src/attention.ts");
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => ++calls === 1
+    ? modelReply({ kind: "reply", reason: "", evidence: 1, headline: "Confirm", condition: "", timing: "today" })
+    : Response.json({ message: { content: '{"kind":"reply",' } }));
+  const result = await Effect.runPromise(assessActionItem({
+    subject: "Plan", body: "Could you confirm today?", providerPromotion: true,
+  }));
+  assert.equal(result.kind, "uncertain");
+  assert.equal(result.missingVerdict, true);
+  assert.equal(result.headline, undefined);
+  assert.equal(result.deadline, "");
+  assert.match(result.hint, /unreadable/);
 });
 
 test("marketing requires a valid passage index and cannot manufacture an action", async t => {
@@ -242,6 +362,40 @@ test("a current payment request cannot inherit an earlier invoice date from the 
   const result = await Effect.runPromise(classifyAttention({subject:"Declined debit",body}));
   assert.equal(result.deadline, "today");
   assert.equal(result.headline, "Make a payment");
+});
+
+test("the cited imperative supplies its own deadline instead of a nearby invoice date", async t => {
+  const body = "The invoice was due by Monday. Sign the contract by Friday.";
+  t.mock.method(globalThis, "fetch", async () => modelReply({
+    kind: "action", reason: "Signature requested", headline: "Sign the contract",
+    evidence: 1, condition: "", timing: "by Monday",
+  }));
+  const result = await Effect.runPromise(classifyAttention({ subject: "Contract", body }));
+  assert.equal(result.deadline, "by Friday");
+});
+
+test("a deadline after a semicolon must belong to the request", async t => {
+  t.mock.method(globalThis, "fetch", async () => modelReply({
+    kind: "action", reason: "Signature requested", headline: "Sign the contract",
+    evidence: 1, condition: "", timing: "by Friday",
+  }));
+  const due = async (body: string) => (await Effect.runPromise(classifyAttention({ subject: "Contract", body }))).deadline;
+  assert.equal(await due("Please sign the contract; the signed copy is due by Friday."), "by Friday");
+  assert.equal(await due("Please sign the contract by Wednesday; the invoice was due by Friday."), "by Wednesday");
+  assert.equal(await due("Please sign the contract; one of you must submit it by Friday."), "");
+  assert.equal(await due("Please sign the contract; Sam's copy is due by Friday."), "");
+});
+
+test("a volunteer's deadline cannot stay in the personal action title", async t => {
+  t.mock.method(globalThis, "fetch", async () => modelReply({
+    kind: "action", reason: "A file is needed.", headline: "Send the file by Friday",
+    evidence: 1, condition: "", timing: "by Friday",
+  }));
+  const read = (body: string) => Effect.runPromise(classifyAttention({ subject: "File", body }));
+  const mixed = await read("One of you must sign by Friday, and please send me the file by Monday.");
+  assert.equal(mixed.deadline, "by Monday");
+  assert.equal(mixed.headline, "Send the file");
+  assert.equal((await read("Please send the file by Friday.")).headline, "Send the file by Friday");
 });
 
 test("the full message is retried at a larger context and can surface a request past 7000 characters", async t => {

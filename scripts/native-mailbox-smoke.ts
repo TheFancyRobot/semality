@@ -1,7 +1,7 @@
 // From repository root (Node 26+, Docker and a local Presidio analyzer):
 //   node scripts/native-mailbox-smoke.ts
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { get } from "node:http";
@@ -24,6 +24,7 @@ import {
 } from "jose";
 import { configureReviewGrant } from "../src/review-grant.ts";
 import { ownerConfig } from "../src/workspace/server.ts";
+import { changeApplication } from "../src/workspace/applications.ts";
 import {
   claimDelivery,
   initialize,
@@ -44,7 +45,9 @@ import {
   convertToPrivateReview,
   editMailboxFolders,
   editMailboxHistory,
+  expireMail,
   disconnectMailbox,
+  mailboxPreview,
   mailboxStatus,
   syncMailbox,
 } from "../src/mailbox-sync.ts";
@@ -55,6 +58,7 @@ import { decrypt } from "../src/privacy.ts";
 import { localId } from "../src/mail-projection.ts";
 import { verifyGmailReport } from "./gmail-report-smoke.ts";
 import { verifyReportWorkerBurst } from "./report-worker-smoke.ts";
+import { benchmarkMailbox } from "./mailbox-benchmark.ts";
 import {
   weeklyBillsMail,
   weeklyBillsParaphrase,
@@ -76,6 +80,8 @@ const credentials = {
 };
 const embeddingUrl = "http://127.0.0.1:11434/v1/embeddings";
 const embeddingInputs: string[] = [];
+delete process.env.MAILBOX_REFRESH_KEY;
+delete process.env.MAILBOX_NEXT_REFRESH_KEY;
 Object.assign(process.env, {
   DATABASE_TRANSACTION_POOLING: String(pooled),
   GMAIL_CLIENT_ID: "smoke-gmail",
@@ -114,24 +120,11 @@ async function waitForPostgres(container: string, user: string) {
   throw Error("The disposable PostgreSQL endpoint did not start: " + container);
 }
 
+const fixtureSql = (container: string) => (sql: string) =>
+  docker(["exec", "-i", container, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "semality"], sql);
+
 function verifyMailboxUpgrade(container: string) {
-  const psql = (sql: string) =>
-    docker(
-      [
-        "exec",
-        "-i",
-        container,
-        "psql",
-        "-XAtq",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-U",
-        "postgres",
-        "-d",
-        "semality",
-      ],
-      sql,
-    );
+  const psql = fixtureSql(container);
   const upgrade = readFileSync(
     new URL("./mailbox-upgrade.sql", import.meta.url),
     "utf8",
@@ -172,8 +165,11 @@ const realFetch = globalThis.fetch;
 let providerCalls = 0,
   phase = 0;
 let readStatesChanged = false;
+let movement: "outside" | "returned" | undefined;
+const movePages: string[] = [];
 let usingWeeklyBillsMail = false;
 let denyEmbedding = false;
+let providersOffline = false;
 const weeklyBillsBodyReads = new Set<string>();
 const label = "sprocket";
 const folder = "SMOKEfolder";
@@ -181,8 +177,10 @@ const checkpoint =
   "https://graph.microsoft.com/v1.0/me/mailFolders/" +
   folder +
   "/messages/delta?$deltatoken=checkpoint";
-const body =
-  "The sprocket was purchased by John Smith. Email buyer@example.invalid about code 951753.";
+const resetMarker = "smr1_" + "C".repeat(43);
+const sensitive = /951753|buyer@example|John Smith|cccccccccccc|DatabaseMarker/i;
+const body = "The sprocket was purchased by John Smith. Email buyer@example.invalid about code 951753." +
+  "\n" + resetMarker + "\npostgres://writer:DatabaseMarker@127.0.0.1/test";
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 const billThread = (id: string) => id.replace(/-(?:notice|reminder|failure|paid|installment)$/, "");
 
@@ -246,10 +244,17 @@ function fixture(url: URL, init?: RequestInit) {
     if (path.endsWith("/history")) {
       const since = url.searchParams.get("startHistoryId");
       const message = { id: "old-gmail" };
+      if (movement) {
+        if (movement === "outside") movePages.push(url.href);
+        const event = { message, labelIds: ["INBOX"] };
+        return json(movement === "outside"
+          ? { historyId: "103", history: [{ labelsRemoved: [event, event] }] }
+          : { historyId: "104", history: [{ labelsAdded: [event, event] }] });
+      }
       if (phase === 1)
         return json({
-          historyId: "103",
-          history: since === "103" ? [] : [{ messagesDeleted: [{ message }] }],
+          historyId: "105",
+          history: since === "105" ? [] : [{ messagesDeleted: [{ message }] }],
         });
       return json({
         historyId: readStatesChanged ? "102" : "101",
@@ -258,6 +263,10 @@ function fixture(url: URL, init?: RequestInit) {
             ? [{ labelsRemoved: [{ message, labelIds: ["UNREAD"] }] }]
             : [],
       });
+    }
+    if (movement === "outside" && path.endsWith("/messages/old-gmail")) {
+      assert.equal(url.searchParams.get("format"), "metadata");
+      return json({ id: "old-gmail", labelIds: ["ARCHIVE"], internalDate: "1293840000000" });
     }
     if (path.endsWith("/messages/old-gmail"))
       return phase === 1
@@ -290,6 +299,11 @@ function fixture(url: URL, init?: RequestInit) {
           },
         ],
       });
+    if (movement === "outside" && path.endsWith("/messages/old-hotmail")) {
+      assert.equal(path, "/v1.0/me/messages/old-hotmail");
+      assert.doesNotMatch(url.searchParams.get("$select") ?? "", /body/);
+      return json({ id: "old-hotmail", parentFolderId: "Elsewhere", receivedDateTime: "2011-01-01T00:00:00Z" });
+    }
     if (path === "/v1.0/me/messages/old-hotmail")
       return json({
         id: "old-hotmail",
@@ -297,6 +311,13 @@ function fixture(url: URL, init?: RequestInit) {
         receivedDateTime: "2011-01-01T00:00:00Z",
       });
     if (path.endsWith("/delta")) {
+      if (movement) {
+        if (movement === "outside") movePages.push(url.href);
+        const event = movement === "outside"
+          ? { id: "old-hotmail", "@removed": { reason: "deleted" } }
+          : { id: "old-hotmail", receivedDateTime: "2011-01-01T00:00:00Z" };
+        return json({ value: [event, event], "@odata.deltaLink": checkpoint + "-" + movement });
+      }
       const next = readStatesChanged ? checkpoint + "-read" : checkpoint;
       if (readStatesChanged && url.href === checkpoint)
         return json({
@@ -315,6 +336,7 @@ function fixture(url: URL, init?: RequestInit) {
       return json({
         id: "old-hotmail",
         conversationId: "thread",
+        webLink: "https://outlook.live.com/owa/?ItemID=old-hotmail&viewmodel=ReadMessageItem",
         isRead: !readStatesChanged,
         parentFolderId: folder,
         receivedDateTime: "2011-01-01T00:00:00Z",
@@ -373,10 +395,11 @@ globalThis.fetch = async (input, init) => {
     assert.equal(init?.method, "POST");
     const { input: text } = JSON.parse(String(init.body));
     assert.equal(typeof text, "string");
+    assert.equal(sensitive.test(text), false, "An embedding included a private fixture value");
     embeddingInputs.push(text);
+    if (denyEmbedding) return json({}, 503);
     if (usingWeeklyBillsMail) {
       assert.doesNotMatch(text, weeklyBillsSensitive);
-      if (denyEmbedding) return json({}, 503);
       return realFetch(embeddingUrl, init);
     }
     return json({ data: [{ embedding: [1, ...Array(383).fill(0)] }] });
@@ -386,6 +409,7 @@ globalThis.fetch = async (input, init) => {
     url.href === "https://login.microsoftonline.com/consumers/oauth2/v2.0/token"
   ) {
     providerCalls++;
+    if (providersOffline) throw Error("Offline provider");
     const params = init?.body;
     assert.ok(params instanceof URLSearchParams);
     assert.equal(init?.method, "POST");
@@ -418,6 +442,7 @@ globalThis.fetch = async (input, init) => {
   )
     throw Error("Unexpected egress");
   providerCalls++;
+  if (providersOffline) throw Error("Offline provider");
   return fixture(url, init);
 };
 
@@ -490,7 +515,7 @@ gateway_writer = pool_size=2
     return "postgres://" + role + ":" + password + "@" + address + "/semality";
   }
   function layers(role: "gateway_api" | "gateway_writer" | "gateway_dashboard") {
-    return Services.pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord({
+    return Services.pipe(Layer.provideMerge(ConfigProvider.layer(ConfigProvider.fromEnvRecord({
       ...process.env, DATABASE_URL: databaseUrl(role),
     }))));
   }
@@ -515,7 +540,7 @@ gateway_writer = pool_size=2
     preview: readOriginalPreview,
     sanitize: sanitizeMailbox,
   });
-  const writer = ManagedRuntime.make(
+  let writer = ManagedRuntime.make(
     Layer.merge(layers("gateway_writer"), source),
   );
   const reader = ManagedRuntime.make(layers("gateway_api"));
@@ -669,7 +694,7 @@ gateway_writer = pool_size=2
       },
     );
     assert.match(cliStatus, /Private reviews use redaction/);
-    assert.match(cliStatus, /Indexed mailboxes have redaction disabled/);
+    assert.match(cliStatus, /Indexed mailboxes have redaction disabled.*signed-in owners.*redacted reimport/);
     assert.match(cliStatus, /sync_state/);
     assert.match(cliStatus, /classified/);
     assert.doesNotMatch(
@@ -680,6 +705,61 @@ gateway_writer = pool_size=2
     assert.equal(hits.length, 1);
     const [gmail] = hits;
     assert.notEqual(gmail.accountId, unredactedAccount);
+    const owner = ownerConfig();
+    await writer.runPromise(initialize(owner));
+    const issue = async (name: string) => {
+      const scope = (await writer.runPromise(mailboxStatus)).find(m => m.account_id === gmail.accountId)!;
+      const result = await writer.runPromise(changeApplication(owner, {
+        action: "application.save", name, days: 1, readMessages: true,
+        accounts: [{ id: gmail.accountId, version: scope.share_scope_version }],
+      }, Effect.void));
+      assert.ok(result.credential);
+      assert.ok(result.id);
+      return { id: result.id, credential: result.credential };
+    };
+    const independent = { ...headers, authorization: "Bearer " + (await issue("REST")).credential };
+    const spec = await (await realFetch(base + "/openapi.json", { headers: independent })).json();
+    assert.ok(spec.paths["/v1/search"].post);
+    const query = { mode: "keyword" as const, query: label };
+    const page = await restSearch(query, independent);
+    assert.deepEqual(page.hits, [gmail]);
+    assert.deepEqual(page.coverage.map(c => c.accountId), [gmail.accountId]);
+    const message = await (await realFetch(base + "/v1/accounts/" + gmail.accountId + "/messages/" + gmail.messageId,
+      { headers: independent })).json();
+    assert.equal(message.citation.url, "https://mail.google.com/mail/#all/old-gmail");
+    const concurrent = await Promise.all(Array.from({ length: 62 }, async () => {
+      const response = await realFetch(base + "/v1/categories", { headers: independent });
+      await response.arrayBuffer();
+      return response.status;
+    }));
+    assert.equal(concurrent.filter(s => s === 200).length, 58);
+    assert.equal(concurrent.filter(s => s === 429).length, 4);
+    const sdk = new Client({ name: "independent", version: "1" });
+    try {
+      await sdk.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp"), {
+        requestInit: { headers: { authorization: "Bearer " + (await issue("SDK")).credential } }, fetch: realFetch,
+      }));
+      assert.deepEqual((await sdk.callTool({ name: "search_emails", arguments: query })).structuredContent, page);
+      assert.deepEqual((await sdk.callTool({ name: "get_email", arguments: {
+        accountId: gmail.accountId, messageId: gmail.messageId,
+      } })).structuredContent, message);
+    } finally { await sdk.close(); }
+    if (process.argv.includes("--hermes")) {
+      const root = process.env.HERMES_AGENT_DIR;
+      assert.ok(root, "Set HERMES_AGENT_DIR to the Hermes Agent checkout with its venv");
+      const home = mkdtempSync(join(tmpdir(), "semality-hermes-"));
+      try {
+        const { credential } = await issue("Hermes");
+        const version = await new Promise<string>((resolve, reject) => {
+          const child = execFile(process.env.HERMES_PYTHON ?? join(root, "venv/bin/python"), ["-B", fileURLToPath(new URL("./hermes-smoke.py", import.meta.url))],
+            { timeout: 45000, cwd: home, env: { HOME: home, HERMES_HOME: home, PYTHONPATH: root, PATH: process.env.PATH } },
+            (error, stdout, stderr) => error ? reject(Error(stderr.replaceAll(credential, "[redacted]") || "Hermes check timed out")) : resolve(stdout.trim()));
+          child.stdin!.end(JSON.stringify({ url: base + "/mcp", credential, query, page, message }));
+        });
+        assert.match(version, /^[\d.]+$/);
+        console.log("Hermes " + version + " matched independent REST and MCP SDK search, scope and citation.");
+      } finally { rmSync(home, { recursive: true, force: true }); }
+    }
     const raw = { accountId: unredactedAccount, messageId: unredactedMessage };
     assert.equal((await realFetch(base + `/v1/accounts/${raw.accountId}/messages/${raw.messageId}`, { headers })).status, 404);
     assert.equal((await realFetch(base + "/v1/classify", {
@@ -712,10 +792,12 @@ gateway_writer = pool_size=2
       assert.equal(res.status, 200);
       const msg = await res.json();
       await assertMcpMatches("get_email", args, msg);
+      assert.deepEqual(msg.citation, { provider: "gmail", url: "https://mail.google.com/mail/#all/old-gmail" });
+      assert.equal("citation" in hit, false);
       assert.deepEqual(msg.provenance, provenance);
       assert.equal(hit.excerpt, msg.body);
       assert.match(msg.body, /sprocket/);
-      assert.doesNotMatch(msg.body, /951753|buyer@example|John Smith/i);
+      assert.doesNotMatch(msg.body, sensitive);
       assert.ok(msg.receivedAt.startsWith("2011-01-01"));
       const classify = { ...args, method: "regex" };
       const response = await realFetch(base + "/v1/classify", {
@@ -728,21 +810,57 @@ gateway_writer = pool_size=2
       assert.deepEqual(classified.provenance, provenance);
       await assertMcpMatches("classify_email", classify, classified);
       const before: number = embeddingInputs.length;
-      const indexed = await writer.runPromise(
-        processEmbedding({
-          tenant: process.env.OWNER_TENANT_ID!,
-          account: hit.accountId,
-          message: hit.messageId,
-        }),
-      );
-      assert.equal(indexed, "indexed");
-      assert.deepEqual(embeddingInputs.slice(before), [
-        msg.subject + "\n" + msg.body,
-      ]);
+      const index = processEmbedding({
+        tenant: process.env.OWNER_TENANT_ID!, account: hit.accountId, message: hit.messageId,
+      });
+      denyEmbedding = true;
+      assert.equal(await writer.runPromise(index), "deferred");
+      denyEmbedding = false;
+      await writer.runPromise(Effect.gen(function* () {
+        const db = yield* SqlClient.SqlClient;
+        const [job] = yield* db<{ last_error: string; attempts: number; retry: boolean }>`
+          SELECT j.*,j.available_at>now() AS retry,m.payload,m.terms::text
+          FROM embedding_jobs j JOIN messages m
+          ON (j.tenant_id,j.account_id,j.message_id)=(m.tenant_id,m.account_id,m.id)
+          WHERE j.tenant_id=${process.env.OWNER_TENANT_ID!} AND j.account_id=${hit.accountId}
+            AND j.message_id=${hit.messageId}`;
+        assert.deepEqual([job.last_error,job.attempts,job.retry], ["inference_unavailable",1,true]);
+        assert.equal(sensitive.test(JSON.stringify(job)), false);
+        yield* db`UPDATE embedding_jobs SET available_at=now()
+          WHERE tenant_id=${process.env.OWNER_TENANT_ID!} AND account_id=${hit.accountId}
+            AND message_id=${hit.messageId}`;
+      }));
+      const provider = globalThis.fetch;
+      try {
+        globalThis.fetch = async (input, init) => {
+          const rows = await writer.runPromise(Effect.gen(function* () {
+            const db = yield* SqlClient.SqlClient;
+            return yield* db`SELECT 1 FROM embedding_jobs j JOIN messages m
+              ON (m.tenant_id,m.account_id,m.id)=(j.tenant_id,j.account_id,j.message_id)
+              WHERE j.tenant_id=${owner.tenant} AND j.account_id=${hit.accountId}
+                AND j.message_id=${hit.messageId} AND j.lease_id IS NOT NULL FOR UPDATE OF m,j`;
+          }).pipe(Effect.timeout("5 seconds")));
+          assert.equal(rows.length, 1);
+          return provider(input, init);
+        };
+        assert.equal(await writer.runPromise(index), "indexed");
+      } finally {
+        globalThis.fetch = provider;
+      }
+      assert.deepEqual(embeddingInputs.slice(before), Array(2).fill(msg.subject + "\n" + msg.body));
     }
     assert.deepEqual(await search("buyer@example.invalid"), []);
     assert.deepEqual(await search("nobody@example.invalid"), []);
-    assert.equal(embeddingInputs.length, 1);
+    const masked = { query: "buyer@example.invalid", mode: "hybrid" as const };
+    const exact = await searchResult(masked);
+    assert.deepEqual(exact.hits, []);
+    assert.equal(exact.completeForRequestedMode, false);
+    assert.ok(exact.coverage.length && exact.coverage.every(c =>
+      c.effectiveMode === "keyword" && c.reasons.includes("semantic_query_redacted")));
+    assert.equal((await postSearch({ ...masked, mode: "semantic" })).status, 422);
+    assert.equal(embeddingInputs.length, 2);
+    await search(label + " " + resetMarker, "semantic");
+    assert.match(embeddingInputs.at(-1)!, /\[SECRET\]/);
     for (const mode of ["semantic", "hybrid"] as const) {
       const matches = await search(label, mode);
       assert.deepEqual(
@@ -751,6 +869,17 @@ gateway_writer = pool_size=2
       );
     }
     assert.equal(count, providerCalls);
+    // A pre-044 indexed message gets its link on an owner preview only.
+    await writer.runPromise(configureReviewGrant("issue", ["gmail"]));
+    await writer.runPromise(Effect.gen(function* () {
+      const db = yield* SqlClient.SqlClient;
+      yield* db`UPDATE messages SET original_box=NULL WHERE id=${gmail.messageId}`;
+      const preview = yield* mailboxPreview(owner.tenant, gmail.accountId, gmail.messageId);
+      assert.equal(preview.original, message.citation.url);
+      const [row] = yield* db`SELECT original_box FROM messages WHERE id=${gmail.messageId}`;
+      assert.ok(row.original_box && !String(row.original_box).includes("old-gmail"));
+    }));
+    await writer.runPromise(configureReviewGrant("revoke", []));
     const bare = await realFetch(base + "/v1/search", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -776,8 +905,14 @@ gateway_writer = pool_size=2
     );
     for (const hit of reimported) {
       assert.equal(hit.provenance.projection, "redacted");
-      assert.doesNotMatch(hit.excerpt, /951753|buyer@example|John Smith/i);
+      assert.doesNotMatch(hit.excerpt, sensitive);
     }
+    const outlook = await realFetch(base + `/v1/accounts/${raw.accountId}/messages/${raw.messageId}`, { headers });
+    const outlookMessage = await outlook.json();
+    assert.deepEqual(outlookMessage.citation, {
+      provider: "hotmail", url: "https://outlook.live.com/owa/?ItemID=old-hotmail&viewmodel=ReadMessageItem",
+    });
+    await assertMcpMatches("get_email", raw, outlookMessage);
     assert.deepEqual(await search("buyer@example.invalid"), []);
     const readStates = async () =>
       new Map((await listFixtureMail()).map((m) => [m.accountId, m.readState]));
@@ -801,7 +936,31 @@ gateway_writer = pool_size=2
         FROM messages WHERE tenant_id=${process.env.OWNER_TENANT_ID!} AND account_id=${gmail.accountId} AND id=${gmail.messageId}`;
       return row;
     });
+    // A waiting classifier must leave the source available to a concurrent owner correction.
+    const fixtureFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async (input, init) => {
+        assert.equal(String(input), "http://127.0.0.1:11434/v1/chat/completions");
+        assert.doesNotMatch(String(init?.body), sensitive);
+        const rows = await writer.runPromise(Effect.gen(function* () {
+          const db = yield* SqlClient.SqlClient;
+          return yield* db`SELECT 1 FROM messages WHERE tenant_id=${owner.tenant}
+            AND account_id=${gmail.accountId} AND id=${gmail.messageId} AND category_lease IS NOT NULL FOR UPDATE`;
+        }).pipe(Effect.timeout("5 seconds")));
+        assert.equal(rows.length, 1);
+        return json({ choices: [{ message: { content: JSON.stringify({ findings: [] }) } }] });
+      };
+      assert.equal(await writer.runPromise(processClassification({
+        tenant: owner.tenant, account: gmail.accountId, message: gmail.messageId, method: "llm",
+      }).pipe(
+        Effect.provide(Classifier.layer),
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({ CLASSIFIER_MODE: "llm" })),
+      )), "classified");
+    } finally {
+      globalThis.fetch = fixtureFetch;
+    }
     const beforeReadChange = await writer.runPromise(gmailIndex);
+    assert.deepEqual(beforeReadChange.category_labels, []);
     assert.equal(beforeReadChange.embedded, true);
     readStatesChanged = true;
     for (const provider of ["gmail", "hotmail"] as const)
@@ -814,6 +973,58 @@ gateway_writer = pool_size=2
       ]),
     );
     assert.deepEqual(await writer.runPromise(gmailIndex), beforeReadChange);
+
+    // Abort after the move removes a message but before the cursor can commit.
+    const sql = fixtureSql(container);
+    const mailIds = async () => (await listFixtureMail()).map(row => row.messageId).sort();
+    const bothIds = [gmail.messageId, unredactedMessage].sort();
+    const providers = ["gmail", "hotmail"] as const;
+    movement = "outside";
+    sql(`CREATE FUNCTION refuse_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF EXISTS (SELECT FROM messages WHERE (tenant_id,account_id)=(NEW.tenant_id,NEW.account_id)) THEN RETURN NEW; END IF;
+        RAISE EXCEPTION 'synthetic checkpoint interruption';
+      END $$;
+      CREATE TRIGGER refuse_checkpoint BEFORE UPDATE OF cursor_box ON mailbox_connections
+        FOR EACH ROW WHEN (NEW.cursor_box IS NOT NULL) EXECUTE FUNCTION refuse_checkpoint();`);
+    try {
+      for (const provider of providers) {
+        await assert.rejects(writer.runPromise(syncMailbox(provider)), error => {
+          while (error instanceof Error && error.cause instanceof Error) error = error.cause;
+          return error instanceof Error && error.message === "synthetic checkpoint interruption";
+        });
+        assert.deepEqual(await mailIds(), bothIds);
+        assert.deepEqual(await writer.runPromise(gmailIndex), beforeReadChange);
+      }
+    } finally {
+      sql("DROP TRIGGER refuse_checkpoint ON mailbox_connections; DROP FUNCTION refuse_checkpoint()");
+    }
+    for (const provider of providers) await writer.runPromise(syncMailbox(provider));
+    // Outlook commits a separate folder inventory page before reading the message delta.
+    assert.equal(movePages.length, 4);
+    assert.deepEqual(movePages.slice(2), movePages.slice(0, 2));
+    assert.equal(new URL(movePages[0]).searchParams.get("startHistoryId"), "102");
+    assert.equal(movePages[1], checkpoint + "-read");
+    assert.deepEqual(await mailIds(), []);
+    assert.deepEqual(await search(), []);
+    assert.equal(sql(`SELECT (SELECT count(*) FROM messages)+(SELECT count(*) FROM members)
+      +(SELECT count(*) FROM embedding_jobs)+(SELECT count(*) FROM mailbox_message_folders)`), "0");
+    movement = "returned";
+    for (const provider of providers) await writer.runPromise(syncMailbox(provider));
+    const replayState = () => sql(`SELECT m.id,m.revision,md5(m.payload),md5(m.original_box),m.is_read,j.id
+      FROM messages m JOIN embedding_jobs j
+        ON (m.tenant_id,m.account_id,m.id,m.revision)=(j.tenant_id,j.account_id,j.message_id,j.revision)
+      WHERE m.original_box IS NOT NULL ORDER BY m.id`);
+    const restoredState = replayState();
+    assert.equal(restoredState.split("\n").length, 2);
+    assert.deepEqual(await mailIds(), bothIds);
+    for (const provider of providers) await writer.runPromise(syncMailbox(provider));
+    assert.equal(replayState(), restoredState);
+    assert.deepEqual(await mailIds(), bothIds);
+    assert.deepEqual((await search()).map(hit => hit.messageId).sort(), bothIds);
+    movement = undefined;
+    console.log("Gmail and Outlook moves passed for rollback, deletion, re-entry and replay with stable message and job IDs.");
+
     for (const provider of ["gmail", "hotmail"] as const) {
       await writer.runPromise(editMailboxHistory(provider, "2011-01-02"));
       assert.equal((await search()).length, 1);
@@ -827,12 +1038,36 @@ gateway_writer = pool_size=2
       );
     }
     const recovery = process.argv.includes("--recovery");
+    assert.equal((await postSearch(query, independent)).status, 401);
     const retained = reimported.find((h) => h.accountId === unredactedAccount)!;
     const removed = gmail;
     let pendingDelivery: string | undefined;
     if (recovery) {
-      const owner = ownerConfig();
-      await writer.runPromise(initialize(owner));
+      const next = secret();
+      const setProfile = (name: "fixture" | "default") => docker(["exec", "-i", container, "psql", "-Xq",
+        "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "semality"], `UPDATE system_settings SET inference_profile='${name}'`);
+      setProfile("fixture");
+      const rotate = () => execFileSync(process.execPath, ["scripts/rotate-refresh-key.ts"], {
+        encoding: "utf8",
+        env: {
+          DATABASE_URL: databaseUrl("gateway_writer"), OAUTH_STORAGE_KEY: process.env.OAUTH_STORAGE_KEY,
+          MAILBOX_NEXT_REFRESH_KEY: next,
+        },
+      });
+      const log = rotate();
+      assert.match(log, /"rotated":2/);
+      assert.ok(!log.includes(next) && !log.includes(process.env.OAUTH_STORAGE_KEY!));
+      assert.match(rotate(), /"alreadyActive":true/);
+      setProfile("default");
+      const before = providerCalls;
+      await assert.rejects(writer.runPromise(syncMailbox("gmail")), { code: "invalid_refresh_key" });
+      assert.equal(providerCalls, before);
+      await writer.dispose();
+      process.env.MAILBOX_REFRESH_KEY = next;
+      writer = ManagedRuntime.make(Layer.merge(layers("gateway_writer"), source));
+      await writer.runPromise(syncMailbox("gmail"));
+      assert.deepEqual(await search(), reimported);
+      console.log("Refresh key rotation passed for two accounts, a repeat invocation and a stale worker.");
       const task = await writer.runPromise(
         saveTask(owner, {
           name: "Fixture count",
@@ -866,7 +1101,14 @@ gateway_writer = pool_size=2
         "indexed",
       );
     }
+    const delegated = recovery ? await issue("Restore fixture") : undefined;
     const snapshot = recovery ? snapshotFixture(container) : undefined;
+    if (delegated) {
+      await writer.runPromise(changeApplication(owner, {
+        action: "application.revoke", client: { id: delegated.id, version: 1 },
+      }, Effect.void));
+      assert.equal((await postSearch(query, { ...headers, authorization: "Bearer " + delegated.credential })).status, 401);
+    }
     phase = 1;
     for (const provider of ["gmail", "hotmail"] as const)
       await writer.runPromise(syncMailbox(provider));
@@ -886,18 +1128,7 @@ gateway_writer = pool_size=2
     assert.deepEqual(await listFixtureMail(), []);
     assert.equal(count, providerCalls);
     if (snapshot) {
-      const principal = docker([
-        "exec",
-        container,
-        "psql",
-        "-XAt",
-        "-U",
-        "postgres",
-        "-d",
-        "semality",
-        "-c",
-        "SELECT id FROM principals",
-      ]);
+      const principal = sql("SELECT owner_id FROM workspaces");
       await verifyFixtureRecovery(
         snapshot,
         {
@@ -906,6 +1137,7 @@ gateway_writer = pool_size=2
           message: removed.messageId,
           hotmail: retained.accountId,
           principal,
+          client: delegated!.id,
           delivery: pendingDelivery!,
         },
         Buffer.from(process.env.CONTENT_KEY!, "hex"),
@@ -950,13 +1182,18 @@ gateway_writer = pool_size=2
       body: JSON.stringify({ publicKey, wrappedPrivateKey }),
     });
     assert.equal(registration.status, 201);
+    await writer.runPromise(Effect.gen(function* () {
+      const db = yield* SqlClient.SqlClient;
+      yield* db`UPDATE accounts SET retention_days=36500 WHERE id=${removed.accountId}`;
+    }));
     await writer.runPromise(syncMailbox("gmail"));
     const privateRead = await realFetch(
       base + "/v1/review/items/" + removed.accountId + "/" + removed.messageId,
       { headers: privateHeaders },
     );
     assert.equal(privateRead.status, 200);
-    const { envelope } = await privateRead.json();
+    const { envelope, retentionDeadline } = await privateRead.json();
+    assert.ok(Date.parse(retentionDeadline) > Date.now());
     assert.ok(!envelope.includes(label));
     const decrypted = await compactDecrypt(envelope, pair.privateKey);
     assert.match(
@@ -964,9 +1201,18 @@ gateway_writer = pool_size=2
       /sprocket/i,
     );
     assert.equal((await search()).length, 0);
+    const privateSql = (query: string) => docker(["exec", "-i", container, "psql", "-XqAt",
+      "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "semality"], query);
+    privateSql("UPDATE private_review_items SET retention_until=statement_timestamp() WHERE retention_until IS NOT NULL");
+    const expired = await realFetch(base + "/v1/review/items/" + removed.accountId + "/" + removed.messageId,
+      { headers: privateHeaders });
+    assert.equal(expired.status, 404);
+    assert.ok((await writer.runPromise(expireMail)).removed > 0);
+    assert.equal(privateSql("SELECT count(*) FROM private_review_items WHERE retention_until IS NOT NULL").trim(), "0");
+    assert.equal((await writer.runPromise(expireMail)).removed, 0);
     await writer.runPromise(disconnectMailbox("gmail"));
     console.log(
-      "Native private review passed for key enrollment, scoped ciphertext retrieval, client decryption and disconnect.",
+      "Native private review passed for key enrollment, scoped ciphertext retrieval, client decryption, rolling expiry and disconnect.",
     );
     console.log(
       "Native PostgreSQL/pgvector passed for repeat upgrades, Gmail and Hotmail fixture sync and read-state changes, scoped REST/MCP reads and listings, deletion and disconnect with local Presidio.",
@@ -1030,6 +1276,7 @@ gateway_writer = pool_size=2
       }
 
       const beforeSearch = providerCalls;
+      providersOffline = true;
       const request = {
         accountIds: [account],
         receivedRange: { start: "2026-10-01T00:00:00Z", end: "2026-12-03T18:00:00Z" },
@@ -1057,6 +1304,15 @@ gateway_writer = pool_size=2
       assert.equal(partial.hits[0]?.messageId, messageId("heat-notice"));
       for (const mail of expected.filter((mail) => mail.id !== "heat-notice")) await index(mail.id);
 
+      const syncState = () => writer.runPromise(Effect.gen(function* () {
+        const db = yield* SqlClient.SqlClient;
+        return yield* db`SELECT c.xmin::text AS connection_version,a.synced_at,
+          (SELECT count(*) FROM embedding_jobs j WHERE j.tenant_id=c.tenant_id AND j.account_id=c.account_id) AS jobs
+          FROM mailbox_connections c JOIN accounts a ON a.tenant_id=c.tenant_id AND a.id=c.account_id
+          WHERE c.tenant_id=${tenant} AND c.account_id=${account}`;
+      }));
+      const imported = await syncState();
+      assert.equal(imported.length, 1);
       const scope = {
         ...request,
         receivedRange: { ...request.receivedRange, start: weeklyBillsStart + "T00:00:00Z" },
@@ -1101,6 +1357,8 @@ gateway_writer = pool_size=2
         assert.deepEqual((await searchResult({ ...scope, query, mode: "keyword" })).hits, []);
       }
       assert.equal(providerCalls, beforeSearch);
+      assert.deepEqual(await syncState(), imported);
+      providersOffline = false;
       if (pooled) {
         const secondTenant = randomUUID();
         const secondToken = secret();
@@ -1165,6 +1423,7 @@ gateway_writer = pool_size=2
               privateKey: pair.privateKey, wrappedPrivateKey,
             }, messageId, () => providerCalls,
             process.argv.includes("--report-worker") ? databaseUrl("gateway_writer") : undefined,
+            recovery ? container : undefined,
           );
         } finally {
           await Promise.all([restarted.dispose(), dashboard.dispose()]);
@@ -1193,6 +1452,8 @@ gateway_writer = pool_size=2
         await Promise.all([second.dispose(), dashboard.dispose()]);
       }
     }
+    if (process.argv.includes("--benchmark"))
+      await benchmarkMailbox((job, signal) => writer.runPromise(job, { signal }), base, realFetch);
   } finally {
     await client.close();
     if (api.server.listening) await api.close();
