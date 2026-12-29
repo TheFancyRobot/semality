@@ -110,6 +110,12 @@ The foundation implements embedding jobs in PostgreSQL. A message write and its 
 - **Retention:** limit which messages are imported and how long their encrypted payloads and indexes are kept. Re-embed retained text locally. Expiry removes the payload, lexemes, chunks and vectors and reduces reported coverage. A storage-policy change cannot recover fields removed by an earlier redaction pass.
 - Separate classification and embedding services with independent endpoints, timeouts, bounded retries and concurrency. Keep a local profile for each. Measure a small local classifier and embedding model on synthetic mail before choosing defaults. If inference is down, hybrid may return an explicit keyword fallback; semantic-only requests report unavailability. Never route to an external endpoint as an implicit retry.
 
+### Planned release measurements
+
+Derive evaluation labels from the gateway taxonomy. Keep the existing required and forbidden category checks. Score explicitly judged labels separately from unjudged predictions, report support, precision, recall, F1, macro F1 and empty predictions, and make missing evidence visible. For Action Items retain the three-way confusion matrix and count uncertain routing separately from missing model verdicts. Logs should identify a case by its position in a versioned split, with no subject, message, query or model response. Keep fixture thresholds separate from pilot acceptance.
+
+Use the normal summary selector and redacted synthetic sources to check citation integrity, unsupported deadlines and missing requests. Measure the owner's first partial view and returning queue in a clean browser profile. Exercise concurrent synthetic imports and gateway reads in disposable PostgreSQL with an interrupted page and restart. Collect local durations, queue age, resource use and per-tenant progress without sending telemetry.
+
 ## Operations and deployment
 
 All changes to the default branch go through pull requests, including changes made by repository administrators. GitHub protects the branch from deletion and force pushes. CI runs on GitHub-hosted runners with read-only repository access, uses actions pinned to immutable commits, and requires maintainer approval to run code from outside collaborators' forks. GitHub also scans pushes for supported secrets and limits concurrent pull requests from each outside contributor.
