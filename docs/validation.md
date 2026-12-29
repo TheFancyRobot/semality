@@ -180,6 +180,20 @@ Measured on 29 November 2026 and reproduced on 30 November 2026 with Ollama `all
 
 The 7 December 2026 rerun reproduced all scores with query redaction enabled. A separate check with live local Presidio confirmed that the query projection masked a fictional person's name and verification code.
 
+### Two-mailbox ranking
+
+Run `npm run eval:search -- --coverage` with the local detector and embedding service. The v2 fixture syncs 23 authored messages per provider, with shared upstream identifiers and different wording. The same 17 judgments run on each account and across both. A grouped insurance conversation counts once per mailbox. The order labels are assigned in advance to test filtering independently of classification. A general travel guide, a refused return and an on-time delivery compete with the owner's boarding pass, an issued refund and a late shipment.
+
+Three runs on 29 December 2026 gave the same aggregate results. All 153 searches per run passed the access, date, category and grouping checks. This used the v1 model digest above (F16, 384 dimensions), local Presidio, secret masking, English full-text search and exact vector distance. Each short message fit in one embedding call. The two provider names identify simulated inputs to the normal sync worker.
+
+| Scope | Keyword recall@10 | Keyword nDCG@10 | Semantic recall@10 | Semantic nDCG@10 | Hybrid recall@10 | Hybrid nDCG@10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gmail | 0.353 | 0.353 | 1.000 | 0.855 | 1.000 | 0.855 |
+| Outlook.com | 0.412 | 0.412 | 1.000 | 0.952 | 1.000 | 0.952 |
+| Both | 0.382 | 0.402 | 1.000 | 0.878 | 1.000 | 0.878 |
+
+For the combined semantic and hybrid runs, recall@3 was 0.824 and nDCG@3 was 0.798. Opposite delivery and refund outcomes could outrank the intended result. A high top-ten recall alone does not establish that a first answer is accurate. Independently judged pilot data remains open.
+
 ## Evaluation and quality gates
 
 - Maintain versioned synthetic query judgments for lexical, paraphrase, date, account, thread and category tasks. Report nDCG@10 and recall@10 per provider and combined, against keyword-only and exact-vector baselines. Record model, quantization, chunking and policy revision. For each model change, review quality by slice before promotion.
