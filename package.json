@@ -51,6 +51,8 @@
     "mailbox:rotate-refresh-key": "node --env-file=.secrets/mailbox/worker.env --env-file=.secrets/mailbox/operator.env --env-file-if-exists=.secrets/mailbox/next-refresh.env scripts/rotate-refresh-key.ts",
     "eval:categories": "node scripts/evaluate-categories.ts",
     "eval:attention": "node scripts/evaluate-attention.ts",
+    "eval:queue": "node scripts/evaluate-queue.ts",
+    "eval:summaries": "node scripts/evaluate-summaries.ts",
     "mailbox:accounts": "node --env-file=.secrets/mailbox/worker.env --env-file=.secrets/mailbox/operator.env --env-file=.secrets/mailbox/dashboard.env src/main.ts accounts",
     "mailbox:accounts:legacy": "node --env-file=.secrets/mailbox/worker.env --env-file=.secrets/mailbox/operator.env --env-file=.secrets/mailbox/owner.env --env-file=.secrets/mailbox/dashboard.env src/main.ts accounts",
     "test:accounts": "node --test test/accounts.test.ts test/opaque-account.test.ts test/organization-workflows.test.ts",

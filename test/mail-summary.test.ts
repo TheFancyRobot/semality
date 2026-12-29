@@ -48,6 +48,27 @@ test("a summary can only return a numbered source passage", async () => {
   );
 });
 
+test("a selected passage can lower certainty without implying a new assignment", async () => {
+  const source = [
+    "The owner is still unknown.",
+    "Those dates are disputed.",
+    "Please send your notes by Friday.",
+  ].map((body, i) => ({
+    messageId: String(i), subject: "Plan", body,
+    receivedAt: new Date(Date.UTC(2026, 11, i + 1)).toISOString(),
+  }));
+  const result = await Effect.runPromise(
+    summarize("thread", source).pipe(
+      Effect.provideService(SummarySelector, (_kind, passages) =>
+        Effect.succeed(passages.map((_, passage) => ({ role: "request" as const, passage }))),
+      ),
+    ),
+  );
+  assert.deepEqual(Object.fromEntries(result.points.map(p => [p.messageId, p.role])), {
+    0: "unclear", 1: "unclear", 2: "request",
+  });
+});
+
 test("withdrawal during summary inference withholds its result", async (t) => {
   const demo = await openDashboardDemo(0, {
     fixtureAttention: true,
