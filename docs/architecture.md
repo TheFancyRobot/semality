@@ -118,6 +118,10 @@ Use the normal summary selector and redacted synthetic sources to check citation
 
 In the candidate, make the structured answer format explicit to both local readers. Keep the current agreement rule and surface an incomplete second verdict separately from a genuine disagreement. Never repair incomplete model JSON into an actionable request. Require support in the cited text before adding an elective condition to a required remedy. Carry forward completed short indexed reviews from the preceding policy and retry uncertain results during that upgrade. For summaries, make source order and passage identifiers explicit and require exact authored passages when scoring requests and deadlines. Retain the one-call selector, existing model configuration and citation checks.
 
+Keep foreground reads bounded during import. Look up each requested account and message by key and support membership checks in that same order. Preserve PostgreSQL row policies, current collection grants, disclosure auditing, the five-second statement timeout and batch deduplication. Measure both the interrupted import and the peer that keeps running. A failed foreground response fails the drill.
+
+The browser measurement uses the fictional dashboard's encrypted review flow. Commit an initial page, pause the remaining fixture pages, and time key creation through the first cited request and repeated transitions back to the queue. Measure the same transitions again once the last page is visible. The demo excludes real consent, inference, detector latency and human time to judge the result.
+
 ## Operations and deployment
 
 All changes to the default branch go through pull requests, including changes made by repository administrators. GitHub protects the branch from deletion and force pushes. CI runs on GitHub-hosted runners with read-only repository access, uses actions pinned to immutable commits, and requires maintainer approval to run code from outside collaborators' forks. GitHub also scans pushes for supported secrets and limits concurrent pull requests from each outside contributor.
