@@ -1,4 +1,4 @@
-import { invitesResponse } from "./reply-invitation.ts";
+import { directRequest, invitesResponse } from "./reply-invitation.ts";
 import { MailHtmlLimit, visibleMailText } from "./providers/visible-mail-text.ts";
 import { AttentionSchedule } from "./attention-schedule.ts";
 import { createHash } from "node:crypto";
@@ -9,6 +9,7 @@ import { type Backend, inferenceBackend, isClassificationInputTooLong, requestFi
 import { failure, GatewayError } from "./errors.ts";
 import type { ReviewAssessment } from "./review/triage.js";
 import { literalDeadline, modelReviewVersion } from "./review/triage.js";
+import { messageSections } from "./review/conversation.js";
 
 export const attentionModel = process.env.ACTION_ITEMS_MODEL?.trim() || "qwen3.5:4b";
 export const attentionReviewer = (process.env.ACTION_ITEMS_REVIEWER_MODEL ?? "gemma4:e2b").trim();
@@ -104,7 +105,7 @@ export const previousAttentionPolicy = createHash("sha256")
   .update(JSON.stringify(["whole-message-v1", wholeMessageContexts, ...attentionSettings]))
   .digest("hex");
 export const attentionPolicy = createHash("sha256")
-  .update(JSON.stringify(["whole-message-v2", wholeMessageContexts, ...attentionSettings, answerFormat]))
+  .update(JSON.stringify(["whole-message-v2-inline", wholeMessageContexts, ...attentionSettings, answerFormat]))
   .digest("hex");
 
 type Source = { subject: string; body: string; providerPromotion?: boolean };
@@ -134,8 +135,15 @@ function readableBody(body: string) {
 export function passagesFor(source: Source, budget = 7000, subjectBudget = 256) {
   // Quoted history belongs to a different author and may contain completed requests.
   const readable = readableBody(source.body);
-  const current = (readable ?? "").split(/^\s*(?:>|On .+ wrote:|[- ]*(?:Original|Forwarded) Message[- :]*$)/im, 1)[0];
-  const fields = [["Subject", source.subject.slice(0, subjectBudget)], ["Message", current.slice(0, budget)]];
+  const sections = readable === null ? null : messageSections(readable);
+  const fields = [["Subject", source.subject.slice(0, subjectBudget)]];
+  let remaining = budget;
+  for (const section of sections ?? []) {
+    if (section.quoted) continue;
+    fields.push(["Message", section.text.slice(0, remaining)]);
+    remaining -= section.text.length;
+    if (remaining < 0) break;
+  }
   const parts = fields.flatMap(([field, text]) => {
     // Pack adjoining lines into literal citations. Prefer a line or sentence boundary,
     // then a word boundary, then a hard split for uninterrupted text such as a URL.
@@ -143,7 +151,7 @@ export function passagesFor(source: Source, budget = 7000, subjectBudget = 256) 
     const passages = bounded.match(/[\s\S]{1,320}(?=\r?\n|(?<=[.!?])\s|$)|[\s\S]{1,320}(?=\s)|[\s\S]{1,320}/gu) ?? [];
     return passages.map(piece => ({ field, text: piece.trim() })).filter(p => p.text.length > 0);
   });
-  const clipped = readable === null || current.length > budget || source.body.length > 1024 * 1024 || source.subject.length > subjectBudget;
+  const clipped = sections === null || remaining < 0 || source.body.length > 1024 * 1024 || source.subject.length > subjectBudget;
   const input = (source.providerPromotion ? "Gmail category: Promotions\n" : "") +
     parts.map((p, index) => `[${index}] ${p.field}: ${p.text.replace(/\s+/gu, " ")}`).join("\n");
   return { parts, clipped, input };
@@ -204,7 +212,7 @@ export const reviewProvider = Effect.gen(function* () {
     schedule: checked,
     primary: connection?.chatModel ?? attentionModel,
     reviewer: connection?.reviewerModel ?? attentionReviewer,
-    backend: (model: string) => connection ? systemBackend(connection, model, "chat", 5 * 60_000) : undefined,
+    backend: (model: string, timeoutMs = 5 * 60_000) => connection ? systemBackend(connection, model, "chat", timeoutMs) : undefined,
   };
 });
 
@@ -246,8 +254,7 @@ export function classifyMarketing(source: Source, model: string, localEndpoint?:
 // Verify the timing against the request sentence when the source distinguishes them.
 function requestTiming(evidence: string, timing: string, headline: string) {
   const sentences = evidence.split(/\n+|(?<=[.!?])\s+/u);
-  const requests = sentences.filter(line =>
-    /\b(?:please|you (?:must|need to)|can you|could you|(?:pay|submit|return|send|confirm|sign|respond) (?:by|before|today|tomorrow))\b/i.test(line));
+  const requests = sentences.filter(line => directRequest.test(line));
   const candidates = requests.length ? requests.join(" ") : evidence;
   const verified = timing && /\b\d|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|noon|midnight/i.test(timing) &&
     candidates.replace(/\s+/gu, " ").toLowerCase().includes(timing.toLowerCase()) ? timing : "";
@@ -314,7 +321,7 @@ export function classifyAttention(source: Source, model = attentionModel, localE
   });
 }
 export function assessActionItem(source: Source) {
-  return Effect.flatMap(reviewProvider, ({ primary, reviewer, backend, schedule }) => Effect.gen(function* () {
+  return Effect.flatMap(reviewProvider, ({ primary, reviewer, backend, schedule, check }) => Effect.gen(function* () {
     const instructions = recallPrompt + paymentScheduleInstructions(source.subject + "\n" + source.body) + answerFormat;
     const first = yield* classifyAttention(source, primary, endpoint, instructions, "none", backend(primary));
     let review = first;
@@ -346,6 +353,6 @@ export function assessActionItem(source: Source) {
     if (marketing._tag === "Failure" && marketing.failure instanceof GatewayError && marketing.failure.status === 409)
       return yield* marketing.failure;
     return marketing._tag === "Success" ? { ...review, ...marketing.success } : { ...review, marketingPending: true as const };
-  }).pipe(Effect.provideService(AttentionSchedule, schedule)));
+  }).pipe(Effect.provideService(AttentionSchedule, schedule), Effect.tap(() => check)));
 }
 export const Attention = Context.Reference<typeof assessActionItem>("semality/Attention", { defaultValue: () => assessActionItem });

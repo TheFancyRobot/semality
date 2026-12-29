@@ -6,6 +6,7 @@ import {
 } from "./attention-schedule.ts";
 import { SqlClient } from "effect/sql";
 import { Attention, AttentionSourceCheck, attentionPolicy, previousAttentionPolicy } from "./attention.ts";
+import { messageSections } from "./review/conversation.js";
 import { decrypt, open, seal } from "./privacy.ts";
 import type { ReviewAssessment } from "./review/triage.js";
 import { modelReviewVersion } from "./review/triage.js";
@@ -71,11 +72,11 @@ function classifyJob(job: Job) {
     }
     if (job.projection_revision !== job.revision)
       yield* db`UPDATE messages SET projection_redacted=true,projection_revision=revision WHERE ${mine}`;
-    // Preserve completed short reviews during the format upgrade. Long sources
-    // and old partial verdicts must be read again under the new policy.
+    // A previous reader could stop at the first quote and miss an inline reply.
     let previous: ReviewAssessment | undefined;
     if (job.attention_box && job.attention_policy === previousIndexedAttentionPolicy &&
-        !job.attention_retry && payload.body.length <= 7000 && payload.subject.length <= 256) {
+        !job.attention_retry && payload.body.length <= 7000 && payload.subject.length <= 256 &&
+        !payload.body.includes(">") && messageSections(payload.body)?.every(section => !section.quoted)) {
       try {
         const saved: ReviewAssessment = JSON.parse(open(
           key, attentionIdentity(identity, previousIndexedAttentionPolicy), job.attention_box,

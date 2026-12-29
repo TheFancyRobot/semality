@@ -67,6 +67,13 @@ const cases: { subject: string; body: string; names?: string[]; secrets: Record<
     secrets: { token: "FictionalTokenMarker", client: "SecretWordsMarker", quote: "OldBodyMarker" },
     facts: ["GH-4129", "December 17, 2026"],
   },
+  {
+    subject: "Second proof",
+    body: "The proof is ready.\nOn Tuesday, PreviousMarker wrote:\n> QuotedEstimateMarker\nPlease confirm $73.28 by Friday.\n> ContactMarker\nEmail: author@sample.test\n-- \nInlineSignatureMarker",
+    secrets: { sender: "PreviousMarker", quote: "QuotedEstimateMarker", history: "ContactMarker",
+      address: "author@sample.test", signature: "InlineSignatureMarker" },
+    facts: ["proof is ready", "$73.28", "Friday"],
+  },
 ];
 const classes: Record<string, { total: number; missed: number }> = {};
 let facts = 0, retained = 0;
@@ -81,5 +88,5 @@ for (const item of cases) {
   facts += item.facts.length;
   retained += item.facts.filter(fact => result.includes(fact)).length;
 }
-console.log(JSON.stringify({ corpus: "privacy-v2", cases: cases.length, classes, facts, retained }, null, 2));
+console.log(JSON.stringify({ corpus: "privacy-v3", cases: cases.length, classes, facts, retained }, null, 2));
 if (Object.values(classes).some(c => c.missed) || retained !== facts) process.exitCode = 1;

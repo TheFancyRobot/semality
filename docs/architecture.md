@@ -16,6 +16,22 @@ Add **Edit labels** beside the selected message's existing controls. The owner c
 
 Store overrides only with the tab's message notes. Reopen the authorized source on save. Reject a stale edit and clear the override on revision change, access loss, expiry or lock. Preserve the source classifier, encrypted review, browser cache and approved training labels. A temporary correction must not create a persistent follow-up, change the provider, train a model or share an example. Test keyboard use, narrow screens, restoration and source changes with fictional mail. Use short topic names on small screens and system colors and borders for primary controls in forced-colors mode.
 
+## Planned summary and inline-reply checks
+
+Measure the selector on separate multi-passage cases before changing it. Score each claim against the exact authorized message and quoted passage, including current and obsolete dates, concurrent requests, later resolutions, copied recipients, quoted history and intervening inline answers. Keep the original 14-case baseline. Log case numbers and counts without mail content. Treat stale requests or unsupported citations as failures.
+
+Reuse the conversation reader's distinction between quoted text and new inline replies. Keep authored sections separate so an evidence span cannot bridge a quote. Preserve input limits, chronological order and the single model call for on-demand summaries. Check the source and model destination at dispatch and after inference, including the last reader of a message or conversation. Treat a change during the final call as stale even when no other reader would run. Show uncertainty for disputed facts and keep independent requests visible when the evidence supports them. A change to attention input preparation must use a new policy version and preserve access to the previous assessment during reassessment.
+
+At ingress remove quoted history and recognized signatures before local detection. Separate surviving authored runs with an empty quote marker, without keeping attribution or prior words. In HTML, drop provider quote containers just as for blockquotes. Apply all masks and detector checks to the remaining inline answers. Preserve the source line endings within individual attention citations and keep preview-only history independent. The upgrade cannot recover text that was never stored in a prior redacted projection.
+
+Bound a plain-text parse at 20,000 alternating authored and quoted sections, consistent with the HTML node budget. Reject over-complex projections through the existing size-limit path before sending the body to a detector. Mark oversized attention inputs and summaries incomplete. A browser preview can fall back to the saved passage. Use source offsets so the parser need not retain a second copy of every line.
+
+Compare selecting numeric citations with assigning a role to each available passage and allowing omission. Validate the complete response before displaying any selected passage. Keep only roles and bounded source references in the model response, and copy the displayed words from the source. Keep the public response and on-demand behavior stable. Reject an approach that increases unsafe claims on the baseline.
+
+Use an explicit number on each sentence within its dated message. If a later message explicitly says no further action is required without a condition or qualifier, show a selected earlier request as context. A conditional, scoped or quoted cancellation cannot close another sender's request by this rule. Retain the source quote and do not create extra requests. Evaluate separate, fixed confirmation cases after selecting the candidate.
+
+Treat the selector's request label as a proposal. Require support in the cited sentence, reusing the attention reader's request and invitation checks. A statement, a task with an unspecified assignee or instructions aimed at model output may be shown for clarification but cannot establish a personal obligation. This English-language check can miss indirect requests. Report first-run confirmation errors separately from subsequent development runs on the same examples.
+
 ## Message storage and search boundary
 
 New private review mailboxes keep original mail at the provider and encrypt saved review items for the owner's browser. The server-side searchable corpus described below applies to indexed self-hosted mailboxes. [Zero-access review storage decision](decisions/0005-zero-access-review-storage.md)

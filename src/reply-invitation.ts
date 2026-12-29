@@ -1,3 +1,5 @@
+export const directRequest = /\b(?:please|you (?:must|need to)|can you|could you|(?:pay|submit|return|send|confirm|sign|respond) (?:by|before|today|tomorrow))\b/i;
+
 // Validate the reader's cited words, independently of its generated headline.
 // A portal button or a link to manage alerts cannot substantiate a reply.
 export function invitesResponse(passage: string) {

@@ -4,7 +4,6 @@ import { Effect, Schema } from "effect";
 import { attentionModel, attentionReviewer, reviewProvider, localBackend, passagesFor, autoPayGuidance, paymentScheduleInstructions } from "./attention.ts";
 import { isClassificationInputTooLong, requestFindings } from "./inference.ts";
 import { failure } from "./errors.ts";
-import { messageSections } from "./review/conversation.js";
 import type { SummaryInput } from "./tasks/summarize.ts";
 
 const kinds = ["action", "reply", "decision", "optional_reply", "uncertain"] as const;
@@ -47,16 +46,17 @@ function callbackKind(candidate: typeof selection.Type, citedText: string) {
 }
 
 const contact = /\b(?:call|phone|contact|reach out)\b/i;
-export const threadPolicy = createHash("sha256").update(JSON.stringify([prompt,callbackExamples,contact.source,output,schema,attentionModel,attentionReviewer,autoPayGuidance,paymentScheduleInstructions("scheduled payment"),"thread-v5"])).digest("hex");
+export const threadPolicy = createHash("sha256").update(JSON.stringify([prompt,callbackExamples,contact.source,output,schema,attentionModel,attentionReviewer,autoPayGuidance,paymentScheduleInstructions("scheduled payment"),"thread-v6"])).digest("hex");
 
 export function assessConversation(messages: readonly SummaryInput[]) {
   return Effect.gen(function* () {
+    let clipped = false;
     const parts = messages.flatMap(m => {
-      const body = messageSections(m.body).filter(s => !s.quoted).map(s => s.text).join("\n");
-      const {parts, clipped} = passagesFor({subject:m.subject, body});
-      return parts.map(p => ({...p, messageId:m.messageId, clipped}));
+      const result = passagesFor(m);
+      clipped ||= result.clipped;
+      return result.parts.map(p => ({...p, messageId:m.messageId}));
     });
-    if (!parts.length || parts.some(p => p.clipped) || parts.reduce((n,p) => n+p.text.length,0)>8500)
+    if (clipped || !parts.length || parts.reduce((n,p) => n+p.text.length,0)>8500)
       return {complete:false, requests:[]};
     const clean = (s:string) => s.replace(/\s+/g," ").trim();
     const input = JSON.stringify(messages.map((m,i) => ({email:i+1, date:m.receivedAt,
@@ -98,6 +98,7 @@ export function assessConversation(messages: readonly SummaryInput[]) {
       }
       reads.push(asks);
     }
+    yield* provider.check;
     // Match each verified request once. Two separate asks can come from the same email.
     const bucket = (r: ThreadAsk) => r.kind === "optional_reply" || r.kind === "uncertain" ? r.kind : "attention";
     const first = reads[0]!;

@@ -21,7 +21,6 @@ const ignoredTags = new Set([
   "svg",
   "canvas",
   "form",
-  "blockquote",
   "img",
   "audio",
   "video",
@@ -40,10 +39,13 @@ const blocks = new Set([
   "pre",
   "hr",
 ]);
+export const quoteClass = /(?:^|\s)(?:gmail_quote|yahoo_quoted)(?:\s|$)/i;
+
 export function visibleMailText(html: string): string {
   const pending: (DefaultTreeAdapterTypes.Node | string)[] = [parseMailHtml(html)];
   const text: string[] = [];
   let nodes = 0;
+  let afterQuote = false;
   while (pending.length) {
     const node = pending.pop()!;
     if (typeof node === "string") {
@@ -52,11 +54,19 @@ export function visibleMailText(html: string): string {
     }
     if (++nodes > mailHtmlMaxNodes) throw new MailHtmlLimit();
     if ("value" in node) {
+      if (afterQuote && node.value.trim()) {
+        if (text.length) text.push("\n>\n");
+        afterQuote = false;
+      }
       text.push(node.value);
       continue;
     }
     if (!("childNodes" in node)) continue;
     if ("tagName" in node) {
+      if (node.tagName === "blockquote" || node.attrs.some(a => a.name === "class" && quoteClass.test(a.value))) {
+        afterQuote = true;
+        continue;
+      }
       if (
         ignoredTags.has(node.tagName) ||
         node.attrs.some(

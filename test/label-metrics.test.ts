@@ -46,3 +46,21 @@ test("summary requests need a complete, current passage from the right source", 
   assert.equal(score.missedDeadlines, 1);
   assert.equal(summaryScore(5, [current]).missedDeadlines, 0);
 });
+
+test("summary coverage scores inline replies separately from quoted requests and nearby dates", () => {
+  const score = summaryScore(0, [
+    { messageId: "0", quote: "> Pay today.", role: "request" },
+    { messageId: "0", quote: "We have received it.", role: "update" },
+    { messageId: "0", quote: "Please confirm by Tuesday.", role: "context" },
+  ], [[[ ["> Pay today.", "quoted"], ["We have received it.", "update"],
+    ["Please confirm by Tuesday.", "request", "due"] ]]]);
+  assert.equal(score.unsupportedQuotes, 1);
+  assert.equal(score.unsupportedRequests, 1);
+  assert.equal(score.missedRequests, 1);
+  assert.equal(score.missedDeadlines, 1);
+  assert.equal(score.missedUpdates, 0);
+  const fallback = summaryScore(0, [{ messageId: "0", quote: "Project update", role: "request" }],
+    [[[ ["> Pay today.", "quoted"] ]]]);
+  assert.equal(fallback.unsupportedQuotes, 0);
+  assert.equal(fallback.unsupportedRequests, 1);
+});

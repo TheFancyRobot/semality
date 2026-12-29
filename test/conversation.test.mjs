@@ -19,6 +19,22 @@ test("quoted replies keep their attribution and inline answers remain visible", 
   assert.deepEqual(messageSections("On Monday the team met.\nPlease reply."), [
     {quoted:false,text:"On Monday the team met.\nPlease reply."},
   ]);
+  assert.deepEqual(messageSections("On Monday the team met.\nOn Tuesday, Kim wrote:\n> Past")[0],
+    {quoted:false, text:"On Monday the team met."});
+  assert.equal(messageSections("A\n> B\n".repeat(10_000)).length, 20_000);
+});
+
+test("unprefixed history stays quoted even when it contains a nested quote", () => {
+  for (const history of [
+    "On Tuesday, A wrote:\n\nPlease confirm.\n> Earlier",
+    "On Tuesday, A wrote: Please confirm.\n> Earlier",
+    "Original Message\t\nPlease confirm.", "-----Original Message-----\nPlease confirm.",
+    "Forwarded message:\nPlease confirm.", "Begin forwarded message:\nPlease confirm.",
+  ]) {
+    assert.deepEqual(messageSections("Done.\r\n" + history), [
+      {quoted:false, text:"Done."}, {quoted:true, text:history},
+    ]);
+  }
 });
 
 test("one active queue per thread preserves required work alongside optional replies and individual review status",async()=>{

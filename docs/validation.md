@@ -208,15 +208,27 @@ These local regression results use synthetic mail. They inform review of the can
 
 | Command | Scope and observations |
 |---|---|
-| `npm run eval:privacy` | The local English Presidio analyzer and shared masking step retained all 15 facts and missed 0 of 32 planted secrets in 10 synthetic cases. Before the fix, six classes leaked in this set. The checks cover Semality reset codes and webhook secrets, environment keys, database URLs, explicitly labeled recovery phrases, names, quotes and conventional credentials. This is a regression corpus, not an estimate of real-world recall. |
+| `npm run eval:privacy` | The English Presidio analyzer and shared masking step retained all 18 facts and missed 0 of 37 planted secrets across 11 synthetic messages. The previous 10 cases covered 15 facts and 32 secrets. The extra case keeps the amount and date in an inline answer without the previous sender, quote or signature. The checks include reset codes, webhook secrets, environment keys, database URLs and labeled recovery phrases. Six classes leaked before the masking fixes. |
 | `npm run eval:categories -- --regex` and `npm run eval:categories` | Both the rules and the default local classifier with `gemma2:2b` matched 24 required assignments across all 15 labels in 24 messages. Neither returned a forbidden label. Each left two messages empty. The default classifier also returned three predictions without a judgment. Macro F1 was 1.0 on judged assignments only. Some labels have a single positive case. |
-| `npm run eval:attention -- --production` | With `qwen3.5:4b` and `gemma4:e2b`, 80 of 91 three-way decisions matched, up from 72 in the earlier run. All 33 requests surfaced. There were six false alerts and no missing verdicts. The reserved split stayed at 20/24 correct with eight true alerts and three false alerts, up from two false alerts. Attention precision fell to 0.727. Recall was 1.0. The confirmation split scored 12/12. |
-| `npm run eval:summaries` | The default local selector `gemma4:e2b` returned 15 points on 14 message and thread cases. All quotes matched their sources. It reported six of seven requests and all four active deadlines. It missed one of two simultaneous requests, one update and one ambiguity. No unsupported request or stale deadline was presented as actionable. |
+| `npm run eval:attention -- --production` | Local `qwen3.5:4b` and `gemma4:e2b` matched 79 of 91 three-way decisions, compared with 80 on the previous candidate and 72 before the format change. Both candidate runs found all 33 requests, with six false alerts and no missing verdicts. The reserved split was 19/24 on the repeat run after one additional informational message went to Uncertain. Both runs had eight true alerts and three false alerts on that split, up from two false alerts before the format change. Precision was 0.727 and recall 1.0. The confirmation split scored 12/12. |
+| `npm run eval:summaries` | [Three local summary checks](#summary-quality) cover 42 synthetic messages and threads. All returned citations matched the authorized source. The default reader still missed one open request and its deadline. |
 | `npm run eval:queue` | On an M2 Max with 32 GiB and Chromium 151.0.7922.34, the first cited request appeared in 2,087 ms including automated key setup, 1,861 ms from the create-key click. Returning to Action Items took 29/47 ms median/p95 during a paused import and 29/53 ms after completion, 20 visits each. Resuming five more messages and refreshing coverage took 179 ms. No server errors or external requests were observed. |
 
 Use a local Ollama installation with the named models and a Playwright Chromium installation. The eight-message browser test starts in a clean profile with a fictional connected account, a deterministic reader and the first three messages already available. Provider consent, human decisions, live redaction and model latency are outside this measurement. The five-minute consent-to-value target still needs a pilot. Separate operational measurements cover [interrupted imports](#interrupted-imports) and the database recovery drill.
 
-The summary evaluation used chronological input. Presenting newest messages first caused four stale or disputed deadline errors on the same set, so the candidate retains the original order and instructions. Limiting valid passage numbers prevented an out-of-range choice on a separate `qwen3.5:4b` trial. That trial still flagged two outdated or disputed deadlines as requests. The default selector remains `gemma4:e2b`.
+### Summary quality
+
+Run each command with the same local selector. The candidate shows only the words of a verified source passage. A model can still choose the wrong passage or role. The scorer checks the message ID, the entire quote and its role. An unsupported quote or request, including a stale or disputed deadline presented as a request, fails the command. Omissions are reported separately.
+
+| Command | Cases | Points | Requests | Active deadlines | Updates | Ambiguities |
+|---|---:|---:|---:|---:|---:|---:|
+| `npm run eval:summaries` | 14 | 17 | 7/7 | 4/4 | 6/7 | 3/4 |
+| `npm run eval:summaries -- --coverage` | 16 | 32 | 12/12 | 6/6 | 11/13 | 3/4 |
+| `npm run eval:summaries -- --confirmation` | 12 | 21 | 7/8 | 2/3 | 6/8 | 2/2 |
+
+These are development reruns with `gemma4:e2b`. The expanded set initially surfaced six of twelve requests and three of six deadlines. Chronological input with explicit passage numbers improved selection. A later unqualified closure can move an earlier request to context. The first confirmation run produced five unsupported requests, including labels prompted by instructions in the email. After adding a separate check of the cited words, all three runs had zero unsupported requests or stale deadlines. One thread still lost an earlier request for availability when a later email asked for another invitation. Indirect and non-English requests need further evaluation. Use fresh examples for release decisions.
+
+The same three runs with `SUMMARY_MODEL=qwen3.5:4b` found all 27 requests but surfaced six obsolete deadlines, two per set. Changing the model or its settings requires reevaluation. A separate earlier trial with newest messages first led to four stale or disputed deadlines on the baseline.
 
 ### Temporary review corrections
 

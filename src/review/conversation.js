@@ -5,21 +5,32 @@ export function conversationKey(ref) {
 
 // Preserve inline answers between quote runs. Attribution headers sometimes wrap the sender onto a second line.
 export function messageSections(text) {
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const lines = text.split(/(?<=\n)|(?<=\r)(?!\n)/);
   const sections = [];
-  function append(quoted, line) {
-    if (sections.at(-1)?.quoted !== quoted) sections.push({quoted, lines: []});
-    sections.at(-1).lines.push(line);
+  let start = 0, offset = 0, quoted = false;
+  function flush() {
+    const section = text.slice(start, offset).trim();
+    if (section) sections.push({quoted, text: section});
+    start = offset;
+  }
+  function append(next, line) {
+    if (next !== quoted) flush();
+    quoted = next;
+    offset += line.length;
   }
   for (let i = 0; i < lines.length; i++) {
+    if (sections.length >= 20_000) return null;
     const line = lines[i];
     if (/^\s*On\s/i.test(line)) {
       let end = i;
-      while (end + 1 < lines.length && end < i + 3 && !/wrote:\s*$/i.test(lines[end]) && lines[end+1].trim()) end++;
-      if (/wrote:\s*$/i.test(lines[end])) {
+      while (end + 1 < lines.length && end < i + 3 && !/\bwrote:/i.test(lines[end]) &&
+        lines[end+1].trim() && !/^\s*(?:On\s|>)/i.test(lines[end+1])) end++;
+      if (/\bwrote:/i.test(lines[end])) {
         // Some plain-text clients retain the attribution but omit the > prefixes.
-        if (!lines.slice(end + 1).some(rest => /^\s*>/.test(rest))) {
-          append(true, lines.slice(i).join("\n"));
+        let first = end + 1;
+        while (first < lines.length && !lines[first].trim()) first++;
+        if (!/wrote:\s*$/i.test(lines[end]) || !/^\s*>/.test(lines[first] ?? "")) {
+          append(true, text.slice(offset));
           break;
         }
         while (i <= end) append(true, lines[i++]);
@@ -27,13 +38,14 @@ export function messageSections(text) {
         continue;
       }
     }
-    if (/^\s*-{2,}\s*(?:original|forwarded) message\s*-{2,}\s*$/i.test(line)) {
-      append(true, lines.slice(i).join("\n"));
+    if (/^\s*(?:-+\s*)?(?:original|(?:begin )?forwarded) message[-\s:]*$/i.test(line)) {
+      append(true, text.slice(offset));
       break;
     }
-    append(/^\s*>/.test(line) || (!line.trim() && sections.at(-1)?.quoted === true), line);
+    append(/^\s*>/.test(line) || (!line.trim() && quoted), line);
   }
-  return sections.map(({quoted, lines}) => ({quoted, text: lines.join("\n").trim()})).filter(section => section.text);
+  flush();
+  return sections.length > 20_000 ? null : sections;
 }
 
 export const activeRequest = kind => ["action", "decision", "reply"].includes(kind);

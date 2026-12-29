@@ -3,6 +3,17 @@ import { test } from "node:test";
 import { Effect } from "effect";
 import { classifyAttention, passagesFor } from "../src/attention.ts";
 
+test("inline evidence stays separate and shares the authored text budget", () => {
+  const source = { subject: "", body: "Opening.\nOn Wednesday, A wrote:\n> Please send by Sunday.\nPlease sign by Friday.\n> Old invoice.\nI will check the amount." };
+  const { parts, clipped } = passagesFor(source);
+  assert.deepEqual(parts.map(p => p.text), ["Opening.", "Please sign by Friday.", "I will check the amount."]);
+  assert.equal(clipped, false);
+  const limited = passagesFor(source, 8);
+  assert.deepEqual(limited.parts, [parts[0]]);
+  assert.equal(limited.clipped, true);
+  assert.equal(passagesFor({ ...source, body: "Opening.\n> Old" }, 8).clipped, false);
+});
+
 test("oversized HTML is withheld from inference without dropping the subject", () => {
   const body = "<html><body>" + "Example mail content. ".repeat(14000) + "</body></html>";
   const result = passagesFor({ subject: "Fixture subject", body });
@@ -56,6 +67,20 @@ test("line wrapping never drops the end of an in-budget email", () => {
     return line.slice(prefix.length);
   });
   assert.equal(presented.join(" "), body.replace(/\s+/g, " "));
+});
+
+test("a single reader cannot return a verdict after its source is withdrawn", async t => {
+  const { assessActionItem, AttentionSourceCheck } = await import("../src/attention.ts");
+  const { failure } = await import("../src/errors.ts");
+  let revoked = false;
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    revoked = true;
+    return modelReply({ headline: "", condition: "", timing: "", reason: "No assignee.", kind: "uncertain", evidence: 1 });
+  });
+  await assert.rejects(Effect.runPromise(assessActionItem({ subject: "Plan", body: "Who can help?" }).pipe(
+    Effect.provideService(AttentionSourceCheck, Effect.suspend(() => revoked ? failure(409, "attention_source_changed") : Effect.void)),
+  )), { code: "attention_source_changed" });
+  assert.equal(fetch.mock.callCount(), 1);
 });
 
 test("changing the model destination prevents a second request to the previous endpoint", async t => {

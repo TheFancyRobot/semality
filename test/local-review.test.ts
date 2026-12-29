@@ -177,6 +177,22 @@ test("local review credentials rotate, revoke and disclose only explicitly redac
       ]);
     });
   };
+  await rewrite(true, "> Already handled.\nPlease review the replacement.");
+  await db.exec("RESET ROLE; SET ROLE gateway_writer");
+  await db.query("UPDATE messages SET attention_policy=$1, attention_box=$2 WHERE id=$3", [
+    previousIndexedAttentionPolicy,
+    seal(key, attentionIdentity(identity, previousIndexedAttentionPolicy), Buffer.from(JSON.stringify(card.review))),
+    fixture.receipt,
+  ]);
+  let reread = false;
+  assert.equal(await runtime.runPromise(processIndexedAttention.pipe(
+    Effect.provideService(Attention, mail => {
+      reread = mail.body.includes("Please review the replacement.");
+      return Effect.succeed(card.review);
+    }),
+  )), "classified");
+  assert.ok(reread);
+  await db.exec("RESET ROLE; SET ROLE gateway_api");
   await rewrite(true, first.body, true);
   const inPromotions = await (await grant(current)).json();
   assert.equal(inPromotions.providerPromotion, true);

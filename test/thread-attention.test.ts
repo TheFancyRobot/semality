@@ -26,6 +26,26 @@ test("an unverified citation cannot move a request to its reminder",async t=>{
   t.mock.method(globalThis,"fetch",async()=>Response.json({choices:[{message:{content:JSON.stringify({requests:[{...request,email:2}]})}}]}));
   await assert.rejects(Effect.runPromise(assessConversation(messages)),{code:"thread_assessment_invalid"});
 });
+test("withdrawal during the last reader withholds the thread result", async t => {
+  const { AttentionSourceCheck } = await import("../src/attention.ts");
+  const { failure } = await import("../src/errors.ts");
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return Response.json({ choices:[{message:{content:JSON.stringify({ requests:[request] })}}] });
+  });
+  await assert.rejects(Effect.runPromise(assessConversation(messages).pipe(
+    Effect.provideService(AttentionSourceCheck, Effect.suspend(() =>
+      calls === 2 ? failure(409, "summary_sources_changed") : Effect.void)),
+  )), { code:"summary_sources_changed" });
+  assert.equal(calls, 2);
+});
+test("a thread citation cannot join two passages across quoted text", async t => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({choices:[{message:{content:JSON.stringify({requests:[request]})}}]}));
+  const mail = { ...messages[0], body: "If interested,\n> Old question.\nreply with a date." };
+  await assert.rejects(Effect.runPromise(assessConversation([mail])), {code:"thread_assessment_invalid"});
+});
 test("a disagreement about whether a request is still open is incomplete",async t=>{
   let pass=0;
   t.mock.method(globalThis,"fetch",async()=>Response.json({choices:[{message:{content:JSON.stringify({requests:pass++?[]:[request]})}}]}));
@@ -53,7 +73,10 @@ test("an elective call stays elective even if the email contains a payment-plan 
 
 test("an oversized thread falls back to message reviews and a service outage remains retryable", async t => {
   let status = 413;
-  t.mock.method(globalThis, "fetch", async () => new Response(null,{status}));
+  const calls = t.mock.method(globalThis, "fetch", async () => new Response(null,{status}));
+  const oversized = { ...messages[0], subject: "", body: "A\n> B\n".repeat(10_001) };
+  assert.deepEqual(await Effect.runPromise(assessConversation([oversized, messages[1]])), {complete:false,requests:[]});
+  assert.equal(calls.mock.callCount(), 0);
   assert.deepEqual(await Effect.runPromise(assessConversation(messages)), {complete:false,requests:[]});
   status = 503;
   await assert.rejects(Effect.runPromise(assessConversation(messages)), {code:"attention_model_unavailable"});

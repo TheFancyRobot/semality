@@ -140,6 +140,7 @@ export function mountReview(root) {
       }
       body.replaceChildren();
       const sections = messageSections(preview.text || "");
+      if (!sections) throw Error("Message too complex");
       if (preview.formatted?.length && (preview.formatted.some(containsQuote) || !sections.some(s => s.quoted))) {
         const host = el("div","mail-document");
         const root = host.attachShadow({mode:"open"});

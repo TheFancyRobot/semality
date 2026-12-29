@@ -1,6 +1,6 @@
 // A display-only tree. No URLs, interactive elements, IDs or raw markup cross this boundary.
 import type { DefaultTreeAdapterTypes as Tree } from "parse5";
-import { mailHtmlMaxNodes, parseMailHtml } from "./visible-mail-text.ts";
+import { mailHtmlMaxNodes, parseMailHtml, quoteClass } from "./visible-mail-text.ts";
 
 export type PreviewNode = string | {
   tag: string; children: PreviewNode[]; style?: Record<string, string>; colSpan?: number; quoted?: true;
@@ -41,7 +41,7 @@ export function previewTree(html: string): PreviewNode[] {
         style[name] = value;
     }
     const colSpan = Number(attr("colspan"));
-    const quoted = /(?:^|\s)(?:gmail_quote|yahoo_quoted)(?:\s|$)/i.test(attr("class") ?? "") ||
+    const quoted = quoteClass.test(attr("class") ?? "") ||
       (tag === "blockquote" && attr("type")?.toLowerCase() === "cite");
     return [{tag, children, ...(quoted && {quoted:true as const}), ...(Object.keys(style).length && {style}),
       ...(tag === "td" && colSpan >= 2 && colSpan <= 20 && {colSpan})}];

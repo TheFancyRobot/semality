@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { visibleMailText } from "../src/providers/visible-mail-text.ts";
+import { passagesFor } from "../src/attention.ts";
+import { summaryPassages } from "../src/tasks/summarize.ts";
 import { test } from "node:test";
 import { ConfigProvider, Effect } from "effect";
 import {
@@ -108,6 +111,32 @@ test("real-mail projection masks secrets before local analysis and applies code-
     assert.ok(!JSON.stringify(result).includes(secret));
   }
   assert.equal(textRequests.length, 2);
+});
+
+test("new inline answers are redacted and separated before inference while history stays out of detection", async t => {
+  const { url, requested } = await detector(t, () => []);
+  const inline = "Please review the invoice for a@example.org.";
+  const body = ["Paid.", "On Tuesday, Someone wrote:", "> OldMarker", inline, "> EarlierMarker",
+    "Password: KeyMarker", "-- ", "SignatureMarker"].join("\r\n");
+  const clean = await project(url, "Receipt", body);
+  assert.deepEqual(passagesFor(clean).parts.slice(1).map(p => p.text),
+    ["Paid.", "Please review the invoice for [EMAIL].", "[SECRET]"]);
+  for (const tag of ['blockquote', 'div class="gmail_quote other"', 'div class="yahoo_quoted"']) {
+    const html = '<p>Paid.</p><' + tag + '>OldMarker</' + tag.split(" ")[0] + '><p>' + inline + '</p>';
+    const projected = await project(url, "Receipt", visibleMailText(html));
+    assert.deepEqual(passagesFor(projected).parts.slice(1).map(p => p.text),
+      ["Paid.", "Please review the invoice for [EMAIL]."]);
+  }
+  assert.doesNotMatch(JSON.stringify(requested), /Marker|Someone|@example/);
+});
+
+test("excessive quote fragments stop the projection and cannot produce a complete assessment", async t => {
+  const { url, requested } = await detector(t, () => []);
+  const mail = { subject: "", body: "A\n> B\n".repeat(10_000) + "C", receivedAt: "2026-12-15", messageId: "1" };
+  await assert.rejects(project(url, mail.subject, mail.body), {code: "mail_privacy_input_too_large"});
+  assert.deepEqual(requested, []);
+  assert.equal(passagesFor(mail).clipped, true);
+  assert.deepEqual(summaryPassages([mail]), { clipped: true, passages: [] });
 });
 
 test("malformed spans, out-of-bounds offsets and an unavailable detector stop the projection", async (t) => {

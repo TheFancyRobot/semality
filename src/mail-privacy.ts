@@ -3,6 +3,7 @@ import { request as httpsRequest } from "node:https";
 import { Config, Effect, Schema } from "effect";
 import { failure } from "./services.ts";
 import type { Payload } from "./privacy.ts";
+import { messageSections } from "./review/conversation.js";
 
 const maxFieldBytes = 1024 * 1024;
 const windowSize = 65536;
@@ -28,19 +29,16 @@ const spans = Schema.Array(
 ).check(Schema.isMaxLength(16384));
 
 function dropQuotedHistory(text: string) {
-  const lines = text.split(/\r\n|\r|\n/);
-  const quotedAt = lines.findIndex((line) =>
-    /^\s*(?:>|On .{1,500} wrote:\s*$|-+\s*(?:Original Message|Forwarded message)\s*-+\s*$|-- $)/i.test(
-      line,
-    ),
-  );
-  return (quotedAt < 0 ? lines : lines.slice(0, quotedAt)).join("\n");
+  const unsigned = text.replace(/\r\n?/g, "\n").split(/^[^\S\n]*-- $/m, 1)[0];
+  // Keep a boundary between inline answers without retaining any earlier mail.
+  return messageSections(unsigned)?.filter(section => !section.quoted)
+    .map(section => section.text).join("\n>\n");
 }
 
 // Mask recognizable secrets before the local NLP call. Only the remaining text
 // and its validated span replacements may proceed to indexing.
 function maskKnown(text: string, names: readonly string[]) {
-  const clean = dropQuotedHistory(text)
+  const clean = text
     .normalize("NFC")
     .replace(/\u0000/g, "")
     .replace(
@@ -237,11 +235,14 @@ export const sanitizeMailbox = (
       endpoint.pathname !== "/analyze"
     )
       return yield* failure(500, "invalid_local_privacy_endpoint");
-    const analyze = (text: string) =>
-      Effect.tryPromise({
-        try: (signal) => analyzeText(endpoint, maskKnown(text, names), signal),
+    const analyze = (text: string) => {
+      const authored = dropQuotedHistory(text);
+      if (authored === undefined) return failure(422, "mail_privacy_input_too_large");
+      return Effect.tryPromise({
+        try: (signal) => analyzeText(endpoint, maskKnown(authored, names), signal),
         catch: () => failure(503, "local_privacy_analysis_failed"),
       });
+    };
     const result: Payload = {
       subject: yield* analyze(subject),
       body: yield* analyze(body),
