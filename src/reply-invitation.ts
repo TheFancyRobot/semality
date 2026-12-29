@@ -6,13 +6,20 @@ export function hasGroupRequest(text: string) {
   return volunteer.test(text.replace(/[ \t]+/g, " "));
 }
 
+// Separate an explicit change of assignee without splitting “check whether one of you…”.
+export function requestClauses(text: string) {
+  return text.replace(/[ \t]+/g, " ").split(
+    /\n+|(?<=[.!?;]) +|(?: (?:and|but) |(?<=,) )(?=(?:please|you (?:must|need to)|(?:can|could|will|would) (?:you|someone|anyone)|(?:one|either|any) of (?:you|us))\b)/i,
+  );
+}
+
 // “Can you check whether one of you got the file?” assigns the check to the reader.
 export function groupOnly(text: string) {
   if (!hasGroupRequest(text)) return false;
-  return !text.replace(/[ \t]+/g, " ").split(/\n+|(?<=[.!?;]) +/).some(sentence => {
+  return !requestClauses(text).some(sentence => {
     const group = sentence.search(volunteer);
     if (group < 0) return directRequest.test(sentence);
-    return /\b(?:(?:can|could|will|would) you|please (?:confirm|check|clarify|verify|find out|tell|let))\b/i.test(sentence.slice(0, group));
+    return /\b(?:you (?:must|need to)|(?:can|could|will|would) you|please (?:confirm|check|clarify|verify|find out|tell|let))\b/i.test(sentence.slice(0, group));
   });
 }
 

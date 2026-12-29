@@ -7,6 +7,7 @@ import {
   reviewProvider,
 } from "../attention.ts";
 import { messageSections } from "../review/conversation.js";
+import { literalDeadline } from "../review/triage.js";
 import { directRequest, groupOnly, invitesResponse } from "../reply-invitation.ts";
 import { requestFindings } from "../inference.ts";
 import { failure } from "../errors.ts";
@@ -101,12 +102,18 @@ function selectPoints(kind: SummaryKind, passages: Passage[]) {
         ? "" : `\nEmail received ${p.receivedAt} about ${JSON.stringify(p.subject)}:\n`;
       return `${header}Passage ${i}: ${JSON.stringify(p.quote)}`;
     }).join("\n");
+    const requests = new Set(passages.filter(p => directRequest.test(p.quote) && !groupOnly(p.quote)).map(p => p.messageId));
+    const consecutive = passages.some((p, i) => i > 0 && p.messageId !== passages[i - 1].messageId &&
+      requests.has(p.messageId) && requests.has(passages[i - 1].messageId));
+    const guidance = consecutive
+      ? " A later request can be additional. Include all still-open requests and the dates attached to them, each from its own passage. Only changes to the same task can replace it."
+      : "";
     yield* provider.check;
     const result = yield* Effect.tryPromise({
       try: (signal) =>
         requestFindings(
           backend,
-          instructions + ` Select up to ${kind === "message" ? "three" : "five"} points.`,
+          instructions + guidance + ` Select up to ${kind === "message" ? "three" : "five"} points.`,
           input,
           format(passages),
           "schema",
@@ -129,6 +136,21 @@ export const SummarySelector = Context.Reference<typeof selectPoints>(
 const unresolved = /\b(?:no(?: one|body) (?:has been|is) assigned|(?:owner|assignee|responsibility) (?:is |remains )?(?:still )?(?:unknown|unclear|undecided|unassigned)|(?:dates?|deadlines?) (?:are |is |remain )?(?:still )?(?:disputed|unconfirmed|not confirmed|in conflict)|neither (?:date|deadline) (?:is|has been) confirmed)\b/i;
 const asksForClarification = /\b(?:please|(?:can|could|would|will) you(?: please)?) (?:confirm|clarify|explain|check|resolve|find out|tell (?:me|us)|let (?:me|us) know)\b/i;
 const closed = /^no (?:further )?action (?:is )?(?:required|needed|necessary)(?: (?:on your part|from you))?[.!]?$/i;
+function datedTask(quote: string) {
+  const text = quote.toLowerCase().replace(/(?: instead)?[.!]?$/, "");
+  const date = literalDeadline(text);
+  if (!date || !text.endsWith(date) || /\b(?:if|unless|and|or|then)\b/.test(text)) return "";
+  return text.slice(0, -date.length).trim();
+}
+function takenOver(request: Passage, next?: Passage) {
+  if (!next || request.messageId === next.messageId || !(Date.parse(next.receivedAt) > Date.parse(request.receivedAt)))
+    return false;
+  // “I will collect them instead” can replace “Please collect the signs”, but not a second task.
+  if (/\b(?:if|unless|and|or|then)\b/i.test(request.quote)) return false;
+  const verb = /^(?:please|you (?:must|need to)|(?:can|could|will|would) you(?: please)?) ([a-z]+)\b/i.exec(request.quote)?.[1];
+  const replacement = /^(?!(?:you|who|someone|anyone|nobody)\b)(?:\[PERSON\]|[\p{L}'’-]+) will ([a-z]+) (?:it|them|this|that) instead[.!]?$/iu.exec(next.quote);
+  return !!verb && verb.toLowerCase() === replacement?.[1].toLowerCase();
+}
 function supportedRole(role: typeof roles[number], quote: string): typeof roles[number] {
   if (unresolved.test(quote) && !(role === "request" && asksForClarification.test(quote))) return "unclear";
   if (role !== "request") return role;
@@ -142,6 +164,7 @@ function supportedRole(role: typeof roles[number], quote: string): typeof roles[
 export const summarize = (
   kind: SummaryKind,
   messages: readonly SummaryInput[],
+  truncated = false,
 ) =>
   Effect.gen(function* () {
     const { passages, clipped } = summaryPassages(messages);
@@ -149,22 +172,39 @@ export const summarize = (
       ? yield* (yield* SummarySelector)(kind, passages)
       : [];
     const last = passages.at(-1);
-    const closure = !clipped && last && closed.test(last.quote) &&
-      !passages.some(p => p.messageId === last.messageId && /\b(?:if|unless|provided|when|until)\b|[:?]$/i.test(p.quote));
+    const complete = !clipped && !truncated;
+    const latest = passages.filter(p => p.messageId === last?.messageId);
+    const closure = last && closed.test(last.quote) &&
+      !latest.some(p => /\b(?:if|unless|provided|when|until)\b|[:?]$/i.test(p.quote));
+    const additional = latest.some(p => /\b(?:also|as well|in addition)\b/i.test(p.quote) &&
+      directRequest.test(p.quote) && !groupOnly(p.quote));
+    const replacements = new Map<string, number>();
+    for (const p of passages) {
+      if (!/\binstead[.!]?$/i.test(p.quote)) continue;
+      const task = datedTask(p.quote);
+      if (task) replacements.set(task, Date.parse(p.receivedAt));
+    }
+    const superseded = (i: number) => complete && ((closure && passages[i].messageId !== last.messageId) ||
+      takenOver(passages[i], passages[i + 1]) ||
+      (replacements.get(datedTask(passages[i].quote)) ?? -Infinity) > Date.parse(passages[i].receivedAt));
+    const limit = kind === "message" ? 3 : 5;
     const seen = new Set<number>();
     const points = [];
     for (const { role, passage } of selected) {
       if (!Number.isInteger(passage) || !passages[passage])
         return yield* failure(503, "summary_verdict_invalid");
-      if (seen.has(passage)) continue;
+      if (seen.has(passage) || points.length === limit) continue;
       const source = passages[passage];
-      const earlier = role === "request" && closure && source.messageId !== last.messageId;
+      const earlier = role === "request" && superseded(passage);
       points.push({ role: earlier ? "context" as const : supportedRole(role, source.quote), ...source });
       seen.add(passage);
     }
     return {
       kind,
-      points: points.slice(0, kind === "message" ? 3 : 5),
+      points,
+      omittedDeadline: passages.some(({ quote, messageId }, i) => !seen.has(i) &&
+        (messageId === last?.messageId || additional) && literalDeadline(quote) &&
+        directRequest.test(quote) && supportedRole("request", quote) === "request" && !superseded(i)),
       clipped,
     };
   });

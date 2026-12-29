@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import { SqlClient } from "effect/sql";
 import {
   Classifier,
@@ -59,7 +59,25 @@ export const processClassification = (scope?: {
     const current = db`tenant_id=${job.tenant_id} AND account_id=${job.account_id} AND id=${job.id} AND revision=${job.revision}
     AND tenant_id NOT IN (${disabledWorkspaces(db)})
     AND projection_redacted AND projection_revision=revision
-    AND category_lease=${job.category_lease} AND category_due>now()`;
+    AND category_labels IS NULL AND category_lease=${job.category_lease} AND category_due>clock_timestamp()`;
+    let refused = false;
+    const guardedFetch: typeof fetch = async (input, init) => {
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      // Serialize only the HTTP handoff with withdrawal, never the provider's response.
+      const started = await Effect.runPromiseExit(db.withTransaction(Effect.gen(function* () {
+        const rows = yield* db`SELECT 1 FROM messages WHERE ${current}
+          AND public.lock_index_owner(tenant_id) FOR SHARE SKIP LOCKED`;
+        if (!rows.length || signal?.aborted) return;
+        const response = fetch(input, init);
+        void response.catch(() => {}); // Rejection can precede the transaction commit.
+        return { response };
+      })), { signal });
+      if (Exit.isFailure(started) || !started.value) {
+        refused = true;
+        throw failure(409, "classification_source_changed");
+      }
+      return started.value.response;
+    };
     const result = yield* Effect.result(
       Effect.try({
         try: () => {
@@ -74,10 +92,16 @@ export const processClassification = (scope?: {
         catch: () => failure(500, "invalid_payload"),
       }).pipe(
         Effect.flatMap((mail) =>
-          classifier.classify(mail, method, job.tenant_id),
+          classifier.classify(mail, method, job.tenant_id, guardedFetch),
         ),
       ),
     );
+    // Automatic mode may turn a refused provider call into a regex fallback.
+    if (refused) {
+      const rows = yield* db`UPDATE messages SET category_lease=NULL,category_due=now()+interval '30 seconds',
+        category_attempts=greatest(0,category_attempts-1) WHERE ${current} RETURNING id`;
+      return rows.length ? "deferred" : "superseded";
+    }
     if (result._tag === "Failure") {
       yield* db`UPDATE messages SET category_lease=NULL,category_due=now()+interval '30 seconds'*power(2,category_attempts),
       category_attempts=CASE WHEN ${result.failure.code}='invalid_payload' THEN 5 ELSE category_attempts END WHERE ${current}`;

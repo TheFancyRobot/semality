@@ -1,4 +1,4 @@
-import { directRequest, groupOnly, invitesResponse } from "./reply-invitation.ts";
+import { directRequest, groupOnly, invitesResponse, requestClauses } from "./reply-invitation.ts";
 import { MailHtmlLimit, visibleMailText } from "./providers/visible-mail-text.ts";
 import { AttentionSchedule } from "./attention-schedule.ts";
 import { createHash } from "node:crypto";
@@ -136,7 +136,7 @@ export const previousAttentionPolicy = createHash("sha256")
   .update(JSON.stringify(["whole-message-v1", wholeMessageContexts, ...attentionSettings]))
   .digest("hex");
 export const attentionPolicy = createHash("sha256")
-  .update(JSON.stringify(["whole-message-v3-ownership-timing", wholeMessageContexts, ...attentionSettings, answerFormat, directRequest.source,
+  .update(JSON.stringify(["whole-message-v4-ownership-timing", wholeMessageContexts, ...attentionSettings, answerFormat, directRequest.source,
     contextRules.map(({ when, unless, guidance }) => [String(when), String(unless), guidance])]))
   .digest("hex");
 
@@ -285,13 +285,17 @@ export function classifyMarketing(source: Source, model: string, localEndpoint?:
 // A single numbered passage can include both a request and invoice metadata.
 // Verify the timing against the request sentence when the source distinguishes them.
 function requestTiming(evidence: string, timing: string, headline: string) {
-  const sentences = evidence.split(/\n+|(?<=[.!?;])\s+/u);
-  const requests = sentences.filter(line => directRequest.test(line) && !groupOnly(line));
+  const clauses = requestClauses(evidence);
+  const personal = (line: string) => directRequest.test(line) && !groupOnly(line);
+  const continuation = /^(?:(?:it|this|(?:the|your) (?:signed|completed|revised|final) \w+) is due\b|(?:the |your )?deadline is\b)/i;
+  const requests = clauses.filter((line, i) => personal(line) ||
+    (clauses[i - 1]?.endsWith(";") && personal(clauses[i - 1]) && continuation.test(line)));
   const candidates = requests.length ? requests.join(" ") : evidence;
   const verified = timing && /\b\d|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|noon|midnight/i.test(timing) &&
     candidates.replace(/\s+/gu, " ").toLowerCase().includes(timing.toLowerCase()) ? timing : "";
   const deadline = verified || literalDeadline(candidates) || (requests.length ? /\b(?:today|tomorrow)\b/i.exec(candidates)?.[0] : "") || "";
-  const suffix = /\s+(?:by|before|on)\s+((?:(?:sun|mon|tue|wed|thu|fri|sat)\w*,?\s+)?(?:\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,4})?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2}(?:,?\s+\d{4})?))[.!]?$/i.exec(headline);
+  const suffix = /\s+(?:by|before|on)\s+((?:(?:sun|mon|tue|wed|thu|fri|sat)\w*,?\s+)?(?:\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,4})?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2}(?:,?\s+\d{4})?))[.!]?$/i.exec(headline)
+    ?? /\s+(?:by|before|on|no later than)\s+((?:this |next )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|today|tomorrow|noon|midnight)[.!]?$/i.exec(headline);
   if (requests.length && suffix && !candidates.toLowerCase().includes(suffix[1].toLowerCase()))
     headline = headline.slice(0, suffix.index);
   return { deadline, headline };

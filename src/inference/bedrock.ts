@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   BedrockRuntimeClient,
   ConverseCommand,
@@ -30,18 +31,26 @@ export const bedrockAdapter = (model: string, embedding: boolean) =>
     const domain = region.startsWith("cn-")
       ? "amazonaws.com.cn"
       : "amazonaws.com";
+    // Keep each request’s transport isolated while the shared SDK client signs it.
+    const transports = new AsyncLocalStorage<typeof fetch>();
     const client = new BedrockRuntimeClient({
       region,
       endpoint: `https://bedrock-runtime.${region}.${domain}`,
       maxAttempts: 1,
       requestHandler: new FetchHttpHandler({
         requestInit: () => ({ redirect: "error" }),
+        customFetch: (input, init) => {
+          if (embedding) return fetch(input, init);
+          const send = transports.getStore();
+          if (!send) throw failure(503, "classification_unavailable");
+          return send(input, init);
+        },
       }),
     });
     return {
       identity: JSON.stringify(["bedrock", region, model]),
-      async findings({ system, prompt, email, schema, format }, signal) {
-        const result = await client.send(
+      async findings({ system, prompt, email, schema, format }, signal, send = globalThis.fetch) {
+        const result = await transports.run(send, () => client.send(
           new ConverseCommand({
             modelId: model,
             system: [{ text: format !== "prompt" ? system : prompt }],
@@ -67,7 +76,7 @@ export const bedrockAdapter = (model: string, embedding: boolean) =>
               : {}),
           }),
           { abortSignal: signal },
-        );
+        ));
         const content = result.output?.message?.content ?? [];
         if (format !== "prompt")
           return content.find(

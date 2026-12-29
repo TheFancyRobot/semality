@@ -17,6 +17,7 @@ export interface CloudAdapter {
       maxTokens?: number;
     },
     signal: AbortSignal,
+    send?: typeof fetch,
   ): Promise<unknown>;
   embed(
     input: string,
@@ -226,6 +227,7 @@ export const inferenceBackend = (task: Task) =>
       body: object,
       tenant: string | undefined,
       signal: AbortSignal,
+      send: typeof fetch = globalThis.fetch,
     ) {
       const deadline = startRequest(tenant, signal, chatTimeout);
       const headers = new Headers({ "content-type": "application/json" });
@@ -234,7 +236,7 @@ export const inferenceBackend = (task: Task) =>
         headers.set("x-api-key", key);
         headers.set("anthropic-version", "2023-06-01");
       } else if (key) headers.set("authorization", "Bearer " + key);
-      return fetch(destination, {
+      return send(destination, {
         method: "POST",
         redirect: "error",
         headers,
@@ -259,7 +261,7 @@ export async function requestFindings(
   format: "schema" | "json" | "prompt",
   tenant: string | undefined,
   signal: AbortSignal,
-  options: { reasoningEffort?: "none" | "low"; maxTokens?: number; contextLength?: number } = {},
+  options: { reasoningEffort?: "none" | "low"; maxTokens?: number; contextLength?: number; send?: typeof fetch } = {},
 ): Promise<unknown> {
   const { model, provider } = backend;
   const prompt =
@@ -273,6 +275,7 @@ export async function requestFindings(
     return backend.native.findings(
       { system, prompt, email: user.content, schema, format, maxTokens: options.maxTokens },
       backend.startRequest(tenant, signal),
+      options.send,
     );
   const messages = [{ role: "system", content: prompt }, user];
   let body: object;
@@ -334,7 +337,7 @@ export async function requestFindings(
         : {}),
     };
   }
-  const res = await backend.post(body, tenant, signal);
+  const res = await backend.post(body, tenant, signal, options.send);
   if (!res.ok) {
     if (res.status === 413) throw failure(413, "classification_input_too_long");
     if (res.status === 400) {

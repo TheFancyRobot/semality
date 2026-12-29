@@ -29,13 +29,14 @@ export const vertexAdapter = (model: string) =>
       operation: "generateContent" | "predict",
       body: object,
       signal: AbortSignal,
+      send: typeof fetch = globalThis.fetch,
     ) {
       signal.throwIfAborted();
       const endpoint = url + ":" + operation;
       const headers = await auth.getRequestHeaders(endpoint);
       signal.throwIfAborted();
       headers.set("content-type", "application/json");
-      const res = await fetch(endpoint, {
+      const res = await send(endpoint, {
         method: "POST",
         headers,
         redirect: "error",
@@ -64,7 +65,7 @@ export const vertexAdapter = (model: string) =>
     }
     return {
       identity: JSON.stringify(["vertex", project, location, model]),
-      async findings({ system, prompt, email, schema, format }, signal) {
+      async findings({ system, prompt, email, schema, format }, signal, send) {
         const data = await invoke(
           "generateContent",
           {
@@ -81,6 +82,7 @@ export const vertexAdapter = (model: string) =>
             },
           },
           signal,
+          send,
         );
         const parts = data.candidates?.[0]?.content?.parts ?? [];
         return JSON.parse(

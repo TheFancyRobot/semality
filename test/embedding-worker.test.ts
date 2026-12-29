@@ -190,6 +190,42 @@ test("disabled workspaces pause indexing and a lost lease stops further embeddin
   assert.equal(fetch.mock.callCount(), 3);
   const classify = processClassification({ tenant: fixture.tenant, method: "regex" });
   const service = await runtime.runPromise(Classifier);
+  // An owner can withdraw access or a lease can expire after the claim, before dispatch.
+  const attempt = (method: "auto" | "llm", pause: () => Promise<unknown>) =>
+    runtime.runPromise(processClassification({ tenant: fixture.tenant, method }).pipe(
+      Effect.provideService(Classifier, {
+        ...service, current: undefined,
+        classify: (...args) => Effect.andThen(Effect.promise(pause), service.classify(...args)),
+      }),
+    ));
+  for (const method of ["auto", "llm"] as const) {
+    assert.equal(await attempt(method, disable), "superseded");
+    assert.equal(fetch.mock.callCount(), 3);
+    await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer; UPDATE messages SET category_due=now()");
+    assert.equal(await attempt(method, () => db.exec("UPDATE messages SET category_due=now()-interval '1 second'")), "superseded");
+    assert.equal(fetch.mock.callCount(), 3);
+    await db.exec("UPDATE messages SET category_attempts=4, category_lease=NULL");
+  }
+  for (const change of ["projection_redacted=false", "category_labels=ARRAY['order'],category_source='owner'"]) {
+    assert.equal(await attempt("auto", () => db.exec("UPDATE messages SET " + change)), "superseded");
+    assert.equal(fetch.mock.callCount(), 3);
+    await db.exec(`UPDATE messages SET projection_redacted=true,category_labels=NULL,category_source=NULL,
+      category_attempts=4,category_lease=NULL,category_due=now()`);
+  }
+  assert.equal(await attempt("auto", () => db.exec(
+    "RESET ROLE; REVOKE EXECUTE ON FUNCTION public.lock_index_owner(uuid) FROM gateway_writer; SET ROLE gateway_writer",
+  )), "deferred");
+  assert.equal(fetch.mock.callCount(), 3);
+  assert.deepEqual((await db.query("SELECT category_attempts,category_labels,category_lease FROM messages")).rows,
+    [{ category_attempts: 4, category_labels: null, category_lease: null }]);
+  await db.exec("RESET ROLE; GRANT EXECUTE ON FUNCTION public.lock_index_owner(uuid) TO gateway_writer; SET ROLE gateway_writer; UPDATE messages SET category_due=now()");
+  fetch.mock.mockImplementation(async () => {
+    await disable();
+    return Response.json({ choices: [{ message: { content: JSON.stringify({ findings: [] }) } }] });
+  });
+  assert.equal(await runtime.runPromise(processClassification({ tenant: fixture.tenant, method: "llm" })), "superseded");
+  assert.equal(fetch.mock.callCount(), 4);
+  await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer; UPDATE messages SET category_due=now()");
   const interrupted = classify.pipe(Effect.provideService(Classifier, {
     ...service, current: undefined,
     classify: (...args) => Effect.andThen(Effect.promise(disable), service.classify(...args)),

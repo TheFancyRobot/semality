@@ -40,7 +40,10 @@ test("a model cannot assign a group request to the reader or keep its deadline",
     kind: "decision", headline: "Approve the file", condition: "", reason: "Signature", timing: "by Friday", evidence: 1,
   }));
   const read = (body: string) => Effect.runPromise(classifyAttention({ subject: "Team", body }));
-  for (const body of ["One of you must approve this by Friday.", "Could someone sign by Friday?", "Can either of you sign?"]) {
+  for (const body of [
+    "One of you must approve this by Friday.", "Could someone sign by Friday?", "Can either of you sign?",
+    "Could someone please sign by Friday?", "Please could one of you confirm by Friday?",
+  ]) {
     const review = await read(body);
     assert.equal(review.kind, "uncertain");
     assert.equal(review.passage, body);
@@ -52,10 +55,19 @@ test("a model cannot assign a group request to the reader or keep its deadline",
     "Every one of you must sign by Friday.",
     "One of you must sign. Could you approve the file by Friday?",
     "Can you confirm whether any of you received the file?",
+    "One of you must sign, and please send me the file.",
+    "You must check whether one of you received the form.",
+    "You need to check whether any of you received the form.",
   ]) assert.equal((await read(body)).kind, "decision", body);
-  const mixed = await read("One of you must sign by Friday. Would you approve the file by Monday?");
-  assert.equal(mixed.kind, "decision");
-  assert.equal(mixed.deadline, "by Monday");
+  for (const body of [
+    "One of you must sign by Friday. Would you approve the file by Monday?",
+    "One of you must sign by Friday, and please send me the file by Monday.",
+    "Please send me the file by Monday, but one of you must sign by Friday.",
+  ]) {
+    const mixed = await read(body);
+    assert.equal(mixed.kind, "decision", body);
+    assert.equal(mixed.deadline, "by Monday", body);
+  }
 });
 
 test("model evidence is cited from the current message and uncertain work carries no deadline", async t => {
@@ -360,6 +372,30 @@ test("the cited imperative supplies its own deadline instead of a nearby invoice
   }));
   const result = await Effect.runPromise(classifyAttention({ subject: "Contract", body }));
   assert.equal(result.deadline, "by Friday");
+});
+
+test("a deadline after a semicolon must belong to the request", async t => {
+  t.mock.method(globalThis, "fetch", async () => modelReply({
+    kind: "action", reason: "Signature requested", headline: "Sign the contract",
+    evidence: 1, condition: "", timing: "by Friday",
+  }));
+  const due = async (body: string) => (await Effect.runPromise(classifyAttention({ subject: "Contract", body }))).deadline;
+  assert.equal(await due("Please sign the contract; the signed copy is due by Friday."), "by Friday");
+  assert.equal(await due("Please sign the contract by Wednesday; the invoice was due by Friday."), "by Wednesday");
+  assert.equal(await due("Please sign the contract; one of you must submit it by Friday."), "");
+  assert.equal(await due("Please sign the contract; Sam's copy is due by Friday."), "");
+});
+
+test("a volunteer's deadline cannot stay in the personal action title", async t => {
+  t.mock.method(globalThis, "fetch", async () => modelReply({
+    kind: "action", reason: "A file is needed.", headline: "Send the file by Friday",
+    evidence: 1, condition: "", timing: "by Friday",
+  }));
+  const read = (body: string) => Effect.runPromise(classifyAttention({ subject: "File", body }));
+  const mixed = await read("One of you must sign by Friday, and please send me the file by Monday.");
+  assert.equal(mixed.deadline, "by Monday");
+  assert.equal(mixed.headline, "Send the file");
+  assert.equal((await read("Please send the file by Friday.")).headline, "Send the file by Friday");
 });
 
 test("the full message is retried at a larger context and can surface a request past 7000 characters", async t => {

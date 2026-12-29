@@ -136,7 +136,7 @@ const withMailboxMessages = <A extends object, E, R>(
   });
 
 export const runMailboxSummary = (tenant:string,account:string,message:string,kind:SummaryKind) =>
-  withMailboxMessages(tenant,account,message,kind,false,messages => summarize(kind,messages));
+  withMailboxMessages(tenant,account,message,kind,false,(messages,truncated) => summarize(kind,messages,truncated));
 
 export const runThreadAttention = (tenant:string,account:string,message:string) =>
   withMailboxMessages(tenant,account,message,"thread",true,(messages,truncated) => Effect.gen(function* () {

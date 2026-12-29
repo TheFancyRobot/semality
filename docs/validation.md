@@ -19,10 +19,11 @@ docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-
   -v "$PWD/scripts:/app/scripts:ro" -v "$PWD/migrations:/app/migrations:ro" \
   -v "$PWD/test:/app/test:ro" -v "$PWD/package.json:/app/package.json:ro" \
   node@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 \
-  node --test --test-concurrency=1 test/foundation.test.ts test/application-grants.test.ts test/message-list.test.ts
+  node --test --test-concurrency=1 test/foundation.test.ts test/application-grants.test.ts test/message-list.test.ts \
+    test/embedding-worker.test.ts test/cloud-inference.test.ts test/inference.test.ts
 ```
 
-Four tests passed with only loopback networking, embedded PostgreSQL and deterministic inference. REST and MCP agreed on both pages, stale coverage and an empty complete range in every ranking mode. The checkpoint and job count stayed unchanged. The foundation tests also passed outside the container with `REAL_MODEL=1 node --test test/foundation.test.ts` and local Ollama embeddings. The native smoke test captured identical redacted content on a rejected document embedding and its retry. It also checked the term vector, ciphertext, job metadata and a query with a synthetic reset code. The workflow fixture counted one model dispatch before the second grant check failed and none after detector failure. A Chromium draft marker was present in the requested clipboard copy and absent from the observed requests, console, web storage and IndexedDB snapshot. The separate native Gmail Tasks fixture rejects provider calls during retrieval and checks the PostgreSQL connection version, sync timestamp and pending work. These drills use synthetic mail.
+Twenty-three tests passed with only loopback networking, embedded PostgreSQL and deterministic inference. Cloud providers used local request doubles. REST and MCP agreed on both pages, stale coverage and an empty complete range in every ranking mode. The checkpoint and job count stayed unchanged. The foundation tests also passed outside the container with `REAL_MODEL=1 node --test test/foundation.test.ts` and local Ollama embeddings. The native smoke test captured identical redacted content on a rejected document embedding and its retry. It also checked the term vector, ciphertext, job metadata and a query with a synthetic reset code. The workflow fixture counted one model dispatch before the second grant check failed and none after detector failure. A Chromium draft marker was present in the requested clipboard copy and absent from the observed requests, console, web storage and IndexedDB snapshot. The separate native Gmail Tasks fixture rejects provider calls during retrieval and checks the PostgreSQL connection version, sync timestamp and pending work. These drills use synthetic mail.
 
 ## Synthetic Gmail Tasks ingestion and search
 
@@ -171,6 +172,9 @@ Run `npm test` for these synthetic H5 and H8 regressions in the candidate.
 | Change the configured provider after a first pass or remove a conversation's read grant | The second reader receives no request. A separate withdrawal during a summary withholds the completed output. |
 | Rotate a search credential or expire a document job lease when the embedding model asks for a smaller input | One request reaches the model in each test. The query returns 401 and the document job cannot publish. |
 | Clear a report envelope, then delete a run with an older staged copy | Both operations remove staged material. The archive writer locks and checks the current report before staging. |
+| Expire a named client when its authorized source read commits | Neither the direct REST model request nor automatic MCP classification contacts the model. Revoking access after a request has started also withholds the response. |
+| Disable the owner, expire the lease, remove verified redaction or correct a topic after claim and before model dispatch | No new request leaves the worker. A separate database permission failure also prevents dispatch and leaves no automatic fallback. Concurrent simulated signed requests keep separate permissions. |
+| Hold a category response open in direct PostgreSQL and through PgBouncer | A second transaction takes the message lock while the provider waits. In a separate embedded run, disabling the owner after dispatch prevents the result from being saved. |
 | Disable an owner during a fifth category or embedding attempt | The stale result cannot commit. The interrupted attempt remains available after re-enabling. A separate native connection skips the locked owner while an unrelated owner stays eligible. |
 | Let the fifth classification lease expire during inference | The operator sees a failure. Further polls and disabling and re-enabling the owner leave it exhausted. An explicit retry permits another attempt. |
 | Disable and re-enable a managed owner | A sync claim fails while disabled. Indexing jobs remain unclaimed. The owner can sync again after re-enablement. Previously issued app credentials stay invalid. |
@@ -224,7 +228,7 @@ These local regression results use synthetic mail. They inform review of the can
 | `npm run eval:privacy` | With the English Presidio analyzer, the candidate retained 20 of 20 checked facts and missed 0 of 43 planted secrets across 12 messages. The previous sanitizer left four of six new values visible in the settings example. The new test covers Gmail and Outlook client secrets, provider keys and copied JSON. A separate test checks the input sent to the local detector, including wrapped values and escaped quotes. The earlier 11 messages cover inline replies, reset codes, database URLs and recovery phrases. |
 | `npm run eval:categories -- --regex` and `npm run eval:categories` | Both the rules and the default local classifier with `gemma2:2b` matched 24 required assignments across all 15 labels in 24 messages. Neither returned a forbidden label. Each left two messages empty. The default classifier also returned three predictions without a judgment. Macro F1 was 1.0 on judged assignments only. Some labels have a single positive case. |
 | `npm run eval:attention -- --production` | With `qwen3.5:4b` and `gemma4:e2b`, 81 of 91 three-way decisions matched the reference. All 33 requests surfaced, with three false alerts, 29 uncertain decisions and no missing verdicts. The previous candidate matched 79 decisions with six false alerts. In the 24-case reserved split the readers agreed with 19 judgments, finding all eight requests and raising two false alerts (precision 0.800, recall 1.000). The confirmation split scored 12/12. |
-| `npm run eval:summaries` | [Three local summary checks](#summary-quality) cover 42 synthetic messages and threads. All returned citations matched the authorized source. The default reader still missed one open request and its deadline. |
+| `npm run eval:summaries` | [Four local summary checks](#summary-quality) cover 58 synthetic messages and threads. The latest three runs found all 47 requests and 24 active deadlines. Some updates and ambiguities were omitted. |
 | `npm run eval:queue` | On an M2 Max with 32 GiB and Chromium 151.0.7922.34, the first cited request appeared in 2,087 ms including automated key setup, 1,861 ms from the create-key click. Returning to Action Items took 29/47 ms median/p95 during a paused import and 29/53 ms after completion, 20 visits each. Resuming five more messages and refreshing coverage took 179 ms. No server errors or external requests were observed. |
 
 Use a local Ollama installation with the named models and a Playwright Chromium installation. The eight-message browser test starts in a clean profile with a fictional connected account, a deterministic reader and the first three messages already available. Provider consent, human decisions, live redaction and model latency are outside this measurement. The five-minute consent-to-value target still needs a pilot. Separate operational measurements cover [interrupted imports](#interrupted-imports) and the database recovery drill.
@@ -237,13 +241,18 @@ Run each command with the same local selector. The candidate shows only the word
 |---|---:|---:|---:|---:|---:|---:|
 | `npm run eval:summaries` | 14 | 17 | 7/7 | 4/4 | 6/7 | 3/4 |
 | `npm run eval:summaries -- --coverage` | 16 | 32 | 12/12 | 6/6 | 11/13 | 3/4 |
-| `npm run eval:summaries -- --confirmation` | 12 | 21 | 7/8 | 2/3 | 6/8 | 2/2 |
+| `npm run eval:summaries -- --confirmation` | 12 | 22 | 8/8 | 3/3 | 7/8 | 2/2 |
+| `npm run eval:summaries -- --follow-ups` | 16 | 35 | 20/20 | 11/11 | 8/12 | 2/2 |
 
-These are development reruns with `gemma4:e2b`. The expanded set initially surfaced six of twelve requests and three of six deadlines. Chronological input with explicit passage numbers improved selection. A later unqualified closure can move an earlier request to context. The first confirmation run produced five unsupported requests, including labels prompted by instructions in the email. After adding a separate check of the cited words, all three runs had zero unsupported requests or stale deadlines. One thread still lost an earlier request for availability when a later email asked for another invitation. Indirect and non-English requests need further evaluation. Use fresh examples for release decisions.
+Three consecutive development runs with `gemma4:e2b` each returned 106 points. All quotes matched. There were no unsupported requests or stale deadlines. The reader found 32 of 40 updates and 10 of 12 ambiguities. The omitted-deadline notice appeared on follow-up case 6 each time. The car request was already canceled. The notice asks the reader to check the conversation and does not assert that a date is still due.
 
-A separate regression checks “Submit the signed form by Friday” and similar direct instructions alongside personal statements and group requests. The cited signature request retains Friday when the same passage mentions a Monday invoice date.
+Earlier runs on the 58 examples varied between 45 and 47 requests and between 22 and 24 current deadlines. One run revived a replaced date. The candidate now checks explicit takeovers and replacement dates against the text. The follow-up set includes additions, cancellations and reassignments. Eight examples were added after the first comparison. All four sets have since informed development. Use fresh examples for release decisions, including indirect and non-English requests.
 
-The same three runs with `SUMMARY_MODEL=qwen3.5:4b` found all 27 requests but surfaced six obsolete deadlines, two per set. Changing the model or its settings requires reevaluation. A separate earlier trial with newest messages first led to four stale or disputed deadlines on the baseline.
+On the original 42 examples the reader found 26 of 27 requests and 12 of 13 deadlines after adding chronological input, explicit passage numbers and a separate check of the cited words. Before that check the first confirmation run had five unsupported requests, including labels prompted by instructions in the email. The missed request for availability came before a separate request for another invitation.
+
+A separate regression checks “Submit the signed form by Friday” and similar direct instructions alongside personal statements and group requests. The cited signature request retains Friday when the same passage mentions a Monday invoice date. An attached deadline can follow a semicolon. Group wording before or after a personal request no longer hides that request. A shortened thread quote still inherits the volunteer wording of its own clause. A weekday attached to the volunteer task is excluded from the personal deadline and a trailing date in its title.
+
+An earlier run of the original three sets with `SUMMARY_MODEL=qwen3.5:4b` found all 27 requests but surfaced six obsolete deadlines, two per set. Changing the model or its settings requires reevaluation. A separate earlier trial with newest messages first led to four stale or disputed deadlines on the baseline.
 
 ### Temporary review corrections
 
@@ -277,7 +286,17 @@ The self-hosted candidate adds [a second category evaluation](classification.md#
 
 Under rules 11, the combined classifier found 48 labels and added one extra. A trial changing the description of correspondence alone produced the same errors. Rules 13 recognize a sender's direct offer, check one-way updates against a conversation claim and verify a credit after another event. The rules also cover shortened quotes with an earlier condition. Both regex and combined mode passed the separate 24-message regression.
 
-The remaining discrepancy in both modes is case 11. The fixture expects both `invoice` and `bill` for “Copy of your invoice”. The [original-invoice rule](classification.md#extend-or-correct-the-taxonomy) excludes copies and returns only `bill`. We kept the judgment unchanged and counted the miss. Resolve the definition before labeling a new release set. These synthetic examples informed development and have no release pass threshold.
+Rules 13 found 49 of 50 expected labels without extras in both the rules-only and combined runs. In version 1, case 11 counted “Copy of your invoice” as both `invoice` and `bill`. The [original-invoice rule](classification.md#extend-or-correct-the-taxonomy) already excluded that copy. Version 2 corrects the judgment to `bill` only. That difference comes from the reference change.
+
+Version 2 adds an original and a copy with the same subject and amount. Rules 13 labeled both as originals. Rules 14 check the copy notice in the body even when a model quotes only the balance. The new set has 47 messages, 705 positive or negative judgments and at least three positives per label.
+
+| Rules 14 on `category-coverage-v2` | Expected assignments found | Extra labels | Exact messages | Empty predictions | Macro F1 |
+|---|---:|---:|---:|---:|---:|
+| `--regex` | 52/52 | 0 | 47/47 | 5 | 1.000 |
+| Default combined mode | 52/52 | 0 | 47/47 | 5 | 1.000 |
+| `--llm` | 24/52 | 0 | 24/47 | 23 | 0.530 |
+
+The separate 24-message regression still passed in both rules-only and combined modes. These small synthetic sets informed development. Use fresh independent judgments to assess release quality.
 
 ### Checking release criteria
 
@@ -300,7 +319,7 @@ npm run --silent eval:quality -- thresholds.json reference.json predictions.json
 
 Compare the reference and threshold digests with preflight. The scorer does no inference. It fails on missing cases, missing providers, invalid inputs or unmet overall criteria. Check each provider separately in the output. Uncertain answers count as unsurfaced, so an uncertain answer to a request costs recall.
 
-The rehearsal used 27 simulated messages per provider, local redaction, `gemma2:2b` and both local attention models. All 54 cases returned predictions against the same reference and threshold digests. An earlier run found 54 of 58 expected topics with two extras and eight of ten requests with three false alerts.
+The first rehearsal used 27 simulated messages per provider, local redaction, `gemma2:2b` and both local attention models. All 54 cases returned predictions against the same reference and threshold digests. An earlier run found 54 of 58 expected topics with two extras and eight of ten requests with three false alerts.
 
 | Rules 13 | Expected topics found | Extra topics | Requests surfaced | False alerts |
 |---|---:|---:|---:|---:|
@@ -308,6 +327,15 @@ The rehearsal used 27 simulated messages per provider, local redaction, `gemma2:
 | Outlook.com fixture | 30/30 | 0 | 6/6 | 0 |
 
 Six messages had no predicted topic and nine attention decisions were uncertain. The scorer correctly exited with status 1 for `invoice.recall` under the deliberately perfect dry-run criteria, because of [case 11](#topic-coverage). The attention criterion counts whether a request surfaced. It does not distinguish Information from Uncertain on non-requests. The [three-way evaluation](#self-hosted-candidate-measurements) measures that distinction. Release targets and independent judgments remain open.
+
+The subsequent rules 14 run kept the same strict thresholds and the original 54 IDs and provider assignments. It corrected the case 11 judgment and appended the two [invoice examples](#topic-coverage). All 56 records had predictions. The reference and threshold digests matched preflight.
+
+| Rules 14 | Expected topics found | Extra topics | Requests surfaced | False alerts |
+|---|---:|---:|---:|---:|
+| Gmail fixture | 29/29 | 0 | 4/4 | 0 |
+| Outlook.com fixture | 31/31 | 0 | 6/6 | 0 |
+
+The offline scorer passed. Six messages had no predicted topic. Ten were uncertain, including eight judged informational. All judgments and mail were synthetic. The corrected reference and two new cases preclude a direct accuracy comparison with the previous run.
 
 ### Interrupted imports
 

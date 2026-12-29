@@ -2036,6 +2036,8 @@ export function mountReview(root) {
       if (result.limitedHistory) coverage.push("Mailbox history is limited.");
       if (result.incomplete || result.unavailable) coverage.push("Some mail may be missing.");
       if (result.clipped) coverage.push("Only part of the text was assessed.");
+      if (result.omittedDeadline) coverage.push("A passage with a possible deadline was left out. Check the " +
+        (kind === "message" ? "original message." : "conversation."));
       status.textContent = coverage.join(" ");
       const labels = {update:"Update",request:"Outstanding request",context:"Earlier context",unclear:"Needs clarification"};
       for (const point of result.points) {

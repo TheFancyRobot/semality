@@ -116,6 +116,7 @@ test(
     await review.getByRole("button",{name:"Summarize conversation"}).click();
     const threadSummary = review.getByRole("dialog",{name:"Conversation summary"});
     await threadSummary.getByText(/Based on 2 readable messages/).waitFor();
+    await threadSummary.getByRole("status").filter({ hasText: "A passage with a possible deadline was left out. Check the conversation." }).waitFor();
     await threadSummary.getByRole("button",{name:"Close"}).click();
     const [original] = await Promise.all([
       page.waitForEvent("popup"),

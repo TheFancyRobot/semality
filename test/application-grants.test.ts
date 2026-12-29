@@ -115,19 +115,44 @@ test("independent REST and MCP clients enforce consent, expiry, rotation and sha
   const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; finish.resolve(); });
+  let holdResponse = false, modelCalls = 0;
   globalThis.fetch = async (input, init) => {
     if (new URL(input instanceof Request ? input.url : input).pathname === "/v1/chat/completions") {
-      started.resolve();
-      await finish.promise;
+      modelCalls++;
+      if (holdResponse) {
+        started.resolve();
+        await finish.promise;
+      }
       return Response.json({ choices: [{ message: { content: '{"findings":[]}' } }] });
     }
     return original(input, init);
   };
+  // Expire the caller when its authorized source read commits, before the model request.
+  await db.exec(`RESET ROLE;
+    CREATE FUNCTION expire_after_read() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+    BEGIN
+      UPDATE application_clients SET expires_at=now() WHERE (tenant_id,id)=(NEW.tenant_id,NEW.principal_id);
+      RETURN NULL;
+    END $$;
+    CREATE TRIGGER expire_after_read AFTER INSERT ON disclosures FOR EACH ROW
+      WHEN (NEW.operation='messages.read') EXECUTE FUNCTION expire_after_read();
+    SET ROLE gateway_api`);
+  const renew = () => db.exec("RESET ROLE; UPDATE application_clients SET expires_at=now()+interval '1 hour' WHERE name='Reader'; SET ROLE gateway_api");
+  assert.equal((await rest(credential, "/v1/classify", { accountId, messageId, method: "llm" })).status, 401);
+  await renew();
+  assert.equal((await reader.callTool({ name: "classify_email", arguments: { accountId, messageId, method: "auto" } })).isError, true);
+  assert.equal(modelCalls, 0);
+  await db.exec("RESET ROLE; DROP TRIGGER expire_after_read ON disclosures; DROP FUNCTION expire_after_read(); SET ROLE gateway_api");
+  await renew();
+  assert.equal((await rest(credential, "/v1/classify", { accountId, messageId, method: "llm" })).status, 200);
+  assert.equal(modelCalls, 1);
+  holdResponse = true;
   const pending = rest(credential, "/v1/classify", { accountId, messageId, method: "llm" });
   assert.equal(await Promise.race([started.promise, pending.then(r => r.status)]), undefined);
   await action({ action: "application.revoke", client: { id: first.id, version: 2 } });
   finish.resolve();
   assert.equal((await pending).status, 401);
+  assert.equal(modelCalls, 2);
   assert.equal((await rest(credential, path)).status, 401);
   assert.equal((await search(both.credential)).status, 200);
   await run(editMailboxFolders("gmail", () => Effect.succeed([]), []));

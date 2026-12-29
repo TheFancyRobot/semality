@@ -9,6 +9,8 @@ This guide covers the release candidate pending review. It uses the self-hosted 
 3. Search access includes redacted excerpts, chronological references, categories and coverage. Enable full reads only if the application needs redacted subjects and bodies, source links or classification. Classification may use the deployment's selected inference service. Private reviews, recovery keys, provider credentials and raw imports stay outside the grant.
 4. Confirm with the sign-in password in account mode. Copy the credential once into the client's private secret store. Use a different credential per client. Keep owner and review credentials out of client configuration.
 
+The candidate rechecks access to the same redacted source just before a model classification and before returning it. If the credential expires during provider setup, neither transport can send the source or return fallback labels. A grant can still change after the final database check and a request already started cannot be withdrawn.
+
 **Edit access** replaces the credential and starts a new access period. **Revoke** stops future access and leaves the mailbox connected. The previous credential and its cursors stop working. A client can keep data it has already received. Editing folders or history, pausing sync by selecting no folders, switching to private storage or disconnecting withdraws that mailbox from every app. Review the new scope and replace the credential to restore access. Claiming a legacy workspace or disabling its account retires all its app credentials.
 
 ## Check a citation over REST

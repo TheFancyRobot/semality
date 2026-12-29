@@ -92,6 +92,45 @@ const confirmation: Sample[] = [
   [[["The proposal needs a second reviewer.", "context"], ["The assignee is still unknown.", "unclear"]]],
 ];
 
+// Newer requests can add to, replace or reassign earlier work.
+const followUps: Sample[] = [
+  [[["Please upload the permit by Tuesday.", "request", "due"]],
+    [["Please also confirm the room number.", "request"]]],
+  [[["Can you check the lighting plan by April 8?", "request", "due"]],
+    [["The rehearsal moved upstairs.", "update"], ["Could you reserve a spare projector?", "request"]]],
+  [[["Please approve the invoice by Monday.", "context", "past"]],
+    [["The supplier withdrew that invoice.", "update"], ["Please review the replacement invoice by Friday.", "request", "due"]]],
+  [[["Please order the badges by November 8.", "context", "past"]],
+    [["Mina will order them instead.", "update"], ["Can you bring the stickers?", "request"]]],
+  [[["Please send the agenda by noon.", "request", "due"]],
+    [["Please confirm the headcount by Friday.", "request", "due"]],
+    [["The venue is still open.", "update"]]],
+  [[["Could you arrange a car by Friday?", "context", "past"]],
+    [["A car is no longer necessary.", "update"], ["Could you also update the guest list?", "request"]]],
+  [[["Please check the menu by July 10.", "context", "past"]],
+    [["The date has changed.", "update"], ["Please check the menu by July 15 instead.", "request", "due"]]],
+  [[["Would one of you take notes by Thursday?", "unclear", "past"]],
+    [["Please also send me your dietary preferences.", "request"]]],
+  // These eight were set aside while comparing the follow-up prompts.
+  [[["Please book a table by Wednesday.", "request", "due"]],
+    [["Please also tell us which entrance to use.", "request"]]],
+  [[["Can you return the signed form by April 7?", "context", "past"]],
+    [["We received it this morning.", "update"]],
+    [["Please submit the travel estimate by April 12.", "request", "due"]]],
+  [[["Please review the budget by Thursday.", "context", "past"]],
+    [["We moved the review to next week.", "update"], ["Please review the budget by Tuesday instead.", "request", "due"]]],
+  [[["Could you print the programs by noon?", "context", "past"]],
+    [["I will print them instead.", "update"], ["Please open the hall at nine.", "request"]]],
+  [[["Please check the estimate by Monday.", "request", "due"]],
+    [["We might need extra materials.", "context"], ["Can you also confirm the delivery address?", "request"]]],
+  [[["Would someone reserve the meeting room?", "unclear"]],
+    [["Could you send me the agenda by Wednesday?", "request", "due"]]],
+  [[["Please contact our caterer today.", "request"]],
+    [["I will bring the printed menus.", "update"]]],
+  [[["Please send the revised illustrations by Friday.", "context", "past"]],
+    [["Please ignore that request.", "update"], ["The publisher chose the original set.", "update"]]],
+];
+
 export function summaryScore(index: number, points: readonly Point[], corpus = baseline) {
   const example = corpus[index].flatMap((lines, i) => lines
     .filter(([,role]) => role !== "quoted")
@@ -118,10 +157,11 @@ export function summaryScore(index: number, points: readonly Point[], corpus = b
 
 if (import.meta.main) {
   const [mode, extra] = process.argv.slice(2);
-  if (extra || (mode && mode !== "--coverage" && mode !== "--confirmation"))
-    throw Error("Use --coverage or --confirmation, or omit both for the baseline");
-  const corpus = mode === "--coverage" ? coverage : mode === "--confirmation" ? confirmation : baseline;
+  const corpus = !mode ? baseline : mode === "--coverage" ? coverage : mode === "--confirmation" ? confirmation
+    : mode === "--follow-ups" ? followUps : undefined;
+  if (extra || !corpus) throw Error("Use --coverage, --confirmation or --follow-ups, or omit for the baseline");
   const totals: Record<string, number> = {};
+  const notices = [];
   const misses = [];
   for (const [index, example] of corpus.entries()) {
     const messages: SummaryInput[] = example.map((lines, i) => ({
@@ -129,13 +169,14 @@ if (import.meta.main) {
       body: lines.map(([text]) => text).join("\n"),
     }));
     const kind = messages.length === 1 ? "message" : "thread";
-    const { points } = await Effect.runPromise(summarize(kind, messages));
+    const { points, omittedDeadline } = await Effect.runPromise(summarize(kind, messages));
+    if (omittedDeadline) notices.push(index + 1);
     const score = summaryScore(index, points, corpus);
     for (const [key, count] of Object.entries(score)) totals[key] = (totals[key] ?? 0) + count;
     const errors = Object.entries(score).filter(([key, n]) => n && /^(missed|unsupported|stale)/.test(key));
     if (errors.length) misses.push({ case: index + 1, kind, ...Object.fromEntries(errors) });
   }
   console.log(JSON.stringify({ corpus: "summary-" + (mode?.slice(2) || "regression") + "-v1", cases: corpus.length,
-    model: process.env.SUMMARY_MODEL?.trim() || attentionReviewer || attentionModel, totals, misses }));
+    model: process.env.SUMMARY_MODEL?.trim() || attentionReviewer || attentionModel, totals, misses, notices }));
   if (totals.unsupportedQuotes || totals.unsupportedRequests || totals.staleOrDisputedDeadlines) process.exitCode = 1;
 }

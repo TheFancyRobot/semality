@@ -40,7 +40,7 @@ const report = await Effect.runPromise(
         misses.push({ case: i + 1, missing, forbidden: extra });
     }
     return {
-      corpus: coverage ? "category-coverage-v1" : "category-regression-v1", version: service.version,
+      corpus: coverage ? "category-coverage-v2" : "category-regression-v1", version: service.version,
       method,
       messages: corpus.length,
       ...(coverage && { exact: corpus.length - misses.length }),

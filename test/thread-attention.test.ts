@@ -37,6 +37,16 @@ test("a shortened thread quote cannot hide that the task still needs a volunteer
   assert.doesNotMatch(review.requests[0].headline, /approve|Friday/i);
 });
 
+test("a personal check can mention volunteers and a separate volunteer clause stays unassigned", async t => {
+  const check = "You must check whether one of you received the form.";
+  const body = check + " One of you must sign, and please send me the file.";
+  t.mock.method(globalThis, "fetch", async () => Response.json({ choices: [{ message: { content: JSON.stringify({
+    requests: [check, "must sign", "please send me the file"].map(quote => ({ ...request, kind: "action", quote })),
+  }) } }] }));
+  const review = await Effect.runPromise(assessConversation([{ ...messages[0], body }]));
+  assert.deepEqual(review.requests.map(r => r.kind), ["action", "uncertain", "action"]);
+});
+
 test("an unverified citation cannot move a request to its reminder",async t=>{
   t.mock.method(globalThis,"fetch",async()=>Response.json({choices:[{message:{content:JSON.stringify({requests:[{...request,email:2}]})}}]}));
   await assert.rejects(Effect.runPromise(assessConversation(messages)),{code:"thread_assessment_invalid"});

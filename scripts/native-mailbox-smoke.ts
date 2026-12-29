@@ -913,7 +913,31 @@ gateway_writer = pool_size=2
         FROM messages WHERE tenant_id=${process.env.OWNER_TENANT_ID!} AND account_id=${gmail.accountId} AND id=${gmail.messageId}`;
       return row;
     });
+    // A waiting classifier must leave the source available to a concurrent owner correction.
+    const fixtureFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async (input, init) => {
+        assert.equal(String(input), "http://127.0.0.1:11434/v1/chat/completions");
+        assert.doesNotMatch(String(init?.body), sensitive);
+        const rows = await writer.runPromise(Effect.gen(function* () {
+          const db = yield* SqlClient.SqlClient;
+          return yield* db`SELECT 1 FROM messages WHERE tenant_id=${owner.tenant}
+            AND account_id=${gmail.accountId} AND id=${gmail.messageId} AND category_lease IS NOT NULL FOR UPDATE`;
+        }).pipe(Effect.timeout("5 seconds")));
+        assert.equal(rows.length, 1);
+        return json({ choices: [{ message: { content: JSON.stringify({ findings: [] }) } }] });
+      };
+      assert.equal(await writer.runPromise(processClassification({
+        tenant: owner.tenant, account: gmail.accountId, message: gmail.messageId, method: "llm",
+      }).pipe(
+        Effect.provide(Classifier.layer),
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({ CLASSIFIER_MODE: "llm" })),
+      )), "classified");
+    } finally {
+      globalThis.fetch = fixtureFetch;
+    }
     const beforeReadChange = await writer.runPromise(gmailIndex);
+    assert.deepEqual(beforeReadChange.category_labels, []);
     assert.equal(beforeReadChange.embedded, true);
     readStatesChanged = true;
     for (const provider of ["gmail", "hotmail"] as const)

@@ -24,7 +24,7 @@ export const Label = Schema.String.check(
 );
 export const Labels = Schema.Array(Label).check(Schema.isMaxLength(32));
 /** Bump when changes to the prompt, evidence checks, or built-in financial rules require reclassification. */
-export const taxonomyRevision = "taxonomy-2.prompt-2.rules-13";
+export const taxonomyRevision = "taxonomy-2.prompt-2.rules-14";
 
 export const ClassificationMethod = Schema.Literals(["auto", "regex", "llm"]);
 export type ClassificationMethod = typeof ClassificationMethod.Type;
@@ -86,6 +86,9 @@ const invoiceDelivery =
   /(?:^|[.!?\n][ \t]*)(?:please find (?:your|the) invoice attached|attached is (?:(?:your|the) invoice|invoice #?\d+)|invoice attached|here is your invoice|your invoice (?:is attached|is ready|is now available))\b/im;
 const invoiceFollowUp =
   /\b(?:reminders?|overdue|past[- ]due|missed payment|payment confirmation|payment received|second notice|final notice|resending|previously sent|copy of (?:your|the) invoice|pro forma|draft|template|sample|estimate|quote|receipt)\b/i;
+// Require a copy notice, so a footer offering a duplicate doesn't exclude the original.
+const invoiceCopy =
+  /(?:^|[.!?\n])[ \t]*(?:(?:this is|here is|attached is|please find(?: attached)?) )?(?:a |another |the )?(?:copy of (?:the |your )?invoice|duplicate invoice|invoice copy|resending (?:the |your )?invoice)\b/i;
 const overdueInvoiceRequest =
   /(?:^|[.!?\n])[ \t]*(?:you missed a payment|reminder:[ \t]*invoice #?[\w-]+ (?:is|remains) unpaid|(?:reminder:[ \t]*)?(?:(?:(?:your|the) )?invoice(?: #?[\w-]+)?|your (?:payment|balance|account)) (?:is|was|remains) (?:now )?(?:past[- ]due|overdue))\b/im;
 const settledInvoice = /\b(?:paid in full|no payment (?:is )?due)\b/i;
@@ -95,6 +98,7 @@ function hasOriginalInvoice(text: string) {
   const [subject] = text.split("\n", 1);
   return (
     !invoiceFollowUp.test(subject) &&
+    !invoiceCopy.test(text) &&
     !overdueInvoiceRequest.test(text) &&
     !settledInvoice.test(text) &&
     (invoiceSubject.test(subject) ||

@@ -30,6 +30,8 @@ Apply the same local processing to typed workflow questions and user-edited text
 
 A sync worker checks its lease and current history window after a provider page returns. Each queued Action Items request checks the source and the selected model destination again when its turn arrives. The checks also cover context retries, a second reader, and the separate marketing pass. Message, conversation and summary readers also check authorization and the selected destination after the last model call. When an embedding endpoint rejects the input length, every smaller request rechecks the job and source or the search credential and report scope. Ordinary model unavailability can still produce a labeled keyword fallback. Withdrawal during a split stops the search.
 
+For background topic classification, the candidate checks that the managed owner is enabled, the source revision is redacted and the worker still owns its lease. The final check runs after provider authentication. It holds shared locks through the start of the HTTP request and releases them before waiting for a response. A failed check blocks dispatch and any automatic rule fallback. A later withdrawal invalidates the result. Data already handed to the network cannot be recalled.
+
 These checks reduce what a waiting worker can send. They do not cancel a request the model has already received. Separate checks on save and disclosure still apply. Disabling a managed owner pauses new mailbox sync and indexing claims. [Account behavior](rbac.md) · [Fixture evidence](validation.md#withdrawal-during-processing)
 
 ## Trust boundaries

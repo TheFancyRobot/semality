@@ -142,12 +142,15 @@ test("a cited imperative can assign an object to the reader without a question o
 });
 
 test("requests to every recipient differ from requests for a single volunteer", async () => {
-  const { points } = await Effect.runPromise(summarize("message", [{
+  const { points } = await Effect.runPromise(summarize("thread", [{
     messageId: "new", receivedAt: "2026-12-15", subject: "Forms",
-    body: "One of you must sign.\nEach one of you must send the completed form.",
-  }]).pipe(Effect.provideService(SummarySelector, () =>
-    Effect.succeed([{ role: "request", passage: 0 }, { role: "request", passage: 1 }]))));
-  assert.deepEqual(points.map(p => p.role), ["unclear", "request"]);
+    body: [
+      "One of you must sign.", "Each one of you must send the completed form.",
+      "You must check whether one of you received the form.", "One of you must sign, and please send me the file.",
+    ].join("\n"),
+  }]).pipe(Effect.provideService(SummarySelector, (_kind, passages) =>
+    Effect.succeed(passages.map((_, passage) => ({ role: "request" as const, passage }))))));
+  assert.deepEqual(points.map(p => p.role), ["unclear", "request", "request", "request"]);
 });
 
 test("only an unqualified closure in a later message can reclassify an earlier request as context", async () => {
@@ -163,6 +166,59 @@ test("only an unqualified closure in a later message can reclassify an earlier r
     "No action required on the invoice.", "A reminder.\n> No action required.", "No action required.\nPlease confirm."]) {
     assert.equal((await read(message)).points[0].role, "request");
   }
+});
+
+test("an omitted dated request warrants a source check without adding a model point", async () => {
+  const read = (first: string, second: string, indices: number[]) => Effect.runPromise(summarize("thread", [
+    { messageId: "1", subject: "Office", receivedAt: "2026-12-15", body: first },
+    { messageId: "2", subject: "Office", receivedAt: "2026-12-16", body: second },
+  ]).pipe(Effect.provideService(SummarySelector, () =>
+    Effect.succeed(indices.map(passage => ({ role: "update" as const, passage }))))));
+  const dated = "Please collect the signs by Friday.";
+  const other = "Please also bring tape.";
+  const omitted = await read(dated, other, [1]);
+  assert.equal(omitted.omittedDeadline, true);
+  assert.deepEqual(omitted.points.map(p => p.quote), [other]);
+  assert.equal((await read(dated, other, [0, 1])).omittedDeadline, false);
+  assert.equal((await read(dated, "We received the signs.", [1])).omittedDeadline, false);
+  for (const first of ["Please collect the signs.", "One of you must sign by Friday.", "Notes.\n> " + dated])
+    assert.equal((await read(first, other, [1])).omittedDeadline, false);
+  for (const second of ["No further action is needed.", "I will collect them instead."])
+    assert.equal((await read(dated, second, [1])).omittedDeadline, false);
+  const overflow = await read("A. B. C. D. E.", dated, [0, 1, 2, 3, 4, 5]);
+  assert.equal(overflow.points.length, 5);
+  assert.equal(overflow.omittedDeadline, true);
+});
+
+test("only an explicit replacement of the same dated task supersedes a selected date", async () => {
+  const read = (replacement: string, date = "2026-12-16") => Effect.runPromise(summarize("thread", [
+    { messageId: "1", subject: "Print", receivedAt: "2026-12-15", body: "Please review the proofs by Monday." },
+    { messageId: "2", subject: "Print", receivedAt: date, body: "The schedule has changed.\n" + replacement },
+  ]).pipe(Effect.provideService(SummarySelector, () =>
+    Effect.succeed([{ role: "request", passage: 0 }, { role: "request", passage: 2 }]))));
+  const revised = "Please review the proofs by Friday instead.";
+  assert.deepEqual((await read(revised)).points.map(p => p.role), ["context", "request"]);
+  for (const message of ["Please review the cover by Friday instead.", "Please review the proofs by Friday.",
+    "If possible, please review the proofs by Friday instead.", "Please review the proofs by Friday instead?"])
+    assert.equal((await read(message)).points[0].role, "request");
+  assert.equal((await read(revised, "2026-12-15")).points[0].role, "request");
+});
+
+test("a later takeover can retire one request without hiding another", async () => {
+  const read = (takeover: string, more = "", date = "2026-12-16", truncated = false) => Effect.runPromise(summarize("thread", [
+    { messageId: "1", subject: "Signs", receivedAt: "2026-12-15", body: "Please collect the signs by Tuesday." },
+    { messageId: "2", subject: "Signs", receivedAt: date, body: takeover + "\nPlease bring tape." + more },
+  ], truncated).pipe(Effect.provideService(SummarySelector, () =>
+    Effect.succeed([{ role: "request", passage: 0 }, { role: "request", passage: 2 }]))));
+  const taken = "[PERSON] will collect them instead.";
+  assert.deepEqual((await read(taken)).points.map(p => p.role), ["context", "request"]);
+  for (const message of ["I will collect them instead if I can.", "Will you collect them instead?",
+    "You will collect them instead.", "I will collect the keys instead.", "I will paint them instead."]) {
+    assert.equal((await read(message)).points[0].role, "request");
+  }
+  assert.equal((await read(taken, "", "2026-12-15")).points[0].role, "request");
+  assert.equal((await read(taken, "x".repeat(3000))).points[0].role, "request");
+  assert.equal((await read(taken, "", "2026-12-16", true)).points[0].role, "request");
 });
 
 test("an authorized preview can repair an old indexed citation without rewriting mail", async t => {
