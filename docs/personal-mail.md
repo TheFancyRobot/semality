@@ -212,6 +212,8 @@ The personal dashboard listens on loopback port 3473. Set `DASHBOARD_PORT` to ch
 
 Gmail sync spaces requests by their quota cost. Its default budget is 5,400 units per minute. A typical eligible message needs a metadata read and a full read, which together use 80 units. That gives about 0.9 seconds per message before other work. To target five seconds per message, set `GMAIL_SYNC_UNITS_PER_MINUTE=960` in the worker environment and restart the service. The minimum supported budget is 120. [Gmail API quota costs](https://developers.google.com/workspace/gmail/api/guides/quotas)
 
+In the account-mode candidate, the watcher runs up to four mailbox syncs at once. A slow sync uses one slot. Other waiting connections can use each free slot in turn. A completed connection waits at least one minute before the watcher polls it again. When all four are busy, the next connection waits for a slot. Manual syncs still use the same database lease.
+
 If Gmail throttles a running sync, Semality pauses and retries the same page automatically. Consecutive throttles on that page increase the wait from one minute up to fifteen minutes, with a small random delay. A longer provider-supplied wait takes precedence. Integrations shows the mailbox as syncing during the wait. Completed pages stay saved. In manual mode, if you stop the service, **Sync now** resumes from the saved cursor after restart.
 
 

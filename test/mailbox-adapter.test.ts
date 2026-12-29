@@ -4,6 +4,7 @@ import { Clock, Duration, Effect } from "effect";
 import {
   gmailImportPacer,
   listFolders,
+  MailboxError,
   readPage,
   type MailboxPage,
 } from "../src/providers/mailbox.ts";
@@ -424,6 +425,23 @@ test("expired checkpoints require reconciliation; invalid Graph link cannot rece
     { code: "reset_required" },
   );
   assert.equal(calls.length, 2);
+});
+
+test("a permission denial from either provider stops the page without disclosing its error body", async t => {
+  const calls = mockProvider(t, () => json({
+    error: { code: "ErrorAccessDenied", errors: [{ reason: "insufficientPermissions" }], message: "private-marker" },
+  }, 403));
+  for (const provider of ["gmail", "hotmail"] as const) {
+    await assert.rejects(read(provider, null), error => {
+      assert.ok(error instanceof MailboxError && error.code === "reauthorize");
+      assert.doesNotMatch(JSON.stringify(error), /private-marker/);
+      return true;
+    });
+  }
+  // Graph checks the three excluded folders concurrently before listing any mail.
+  assert.equal(calls[0].hostname, "gmail.googleapis.com");
+  assert.deepEqual(calls.slice(1).map(url => url.host + url.pathname).sort(),
+    ["deleteditems", "junkemail", "searchfolders"].map(name => "graph.microsoft.com/v1.0/me/mailFolders/" + name));
 });
 
 test("message hydration is bounded and restartable even when a change record contains many IDs", async (t) => {

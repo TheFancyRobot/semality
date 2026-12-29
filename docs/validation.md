@@ -141,6 +141,12 @@ The [self-hosted limits](operations.md) and [data inventory](providers.md#data-i
 
 On 7 December 2026 the migration and access regressions verified that raw ciphertext and owner labels survive the upgrade, old incompatible vectors and leases are retired, and verified legacy redacted mail can be reindexed. Owner keyword search returned a raw fixture. Bearer-authenticated REST and MCP reads and searches, semantic and hybrid ranking, count workflows and model workers excluded raw fixtures. The native smoke test reimported the Outlook.com fixture with redaction enabled and verified that it became eligible again.
 
+### Account watcher and permissions
+
+`test/mailbox-watch.test.ts` uses seven synthetic workspaces and a controlled clock. With three syncs held open, the previous watcher left the fifth and sixth connections waiting after the fourth returned. The candidate fills the freed slot, honors the ordinary 60-second interval and a 97-second retry delay, skips the disabled workspace and interrupts the remaining jobs on shutdown. Four active jobs still use all available capacity.
+
+For H3, `test/mailbox-adapter.test.ts` supplies a permission denial on Gmail and Graph. No message body is read. `test/mailbox-sync.test.ts` checks one refresh and retry at the same checkpoint, a visible `reauthorize` error after denial, and recovery from that checkpoint once access returns.
+
 ### Withdrawal during processing
 
 Run `npm test` for these synthetic H5 and H8 regressions in the candidate.

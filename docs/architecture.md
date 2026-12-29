@@ -91,6 +91,14 @@ Use row-level security with transaction-local tenant context on pooled connectio
 
 ## Synchronization and durable work
 
+### Planned account watcher scheduling
+
+In account mode, give each due connection a free slot as soon as capacity returns. Keep the limit of four active syncs and the existing database lease. A slow import or Gmail quota wait occupies only its own slot. Visit connections in round-robin order and skip running, disabled or cooling connections. Recheck ownership at dispatch, start the one-minute minimum delay at completion and honor any longer provider wait. Tie the running operations to the watcher's lifetime so shutdown releases their leases. Keep the two independent legacy loops and the manual sync contract.
+
+Exercise a stalled sync alongside other tenants, including dispatch beyond the first four, a disabled account, a delayed retry and interruption. Check that a provider denying permission cannot trigger a broader lookup, a checkpoint reset or disclosure of the upstream error text.
+
+### Existing sync flow
+
 The first private mailbox sync records the attention classifier and increments the folder version. Scope edits made with an earlier version are rejected. Dashboard tests that exercise a successful scope edit should wait for the initial sync to finish before opening the folder selector.
 
 The Integrations page requests a background sync and reads progress from the mailbox status on subsequent dashboard polls. A slow provider or review model can take longer than the HTTPS proxy allows for one request. The import owns its database lease independently of the browser connection. Repeated requests for an active mailbox share the running import. A manual request retries once when a competing lease ends during the status check. Paused folders report their own status. The dashboard tracks its background imports and waits briefly for their lease releases on shutdown. For model failures, both the saved status and the immediate notification link superadmins to Model selections. PostgreSQL records the last operational failure code on the affected mailbox and clears it when a subsequent attempt commits progress. Private imports assess and checkpoint each message before requesting the next. The Action Items worker allows five minutes per model call on a saved inference connection, and renews the mailbox lease while preparing a private review. Losing the lease cancels the in-flight assessment. A failed assessment leaves its message pending at the last committed cursor.
