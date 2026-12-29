@@ -127,6 +127,7 @@ test("copied provider settings and JSON credentials stay out of detector input a
     "export GMAIL_WEB_CLIENT_SECRET=AlphaMarker-/=+",
     "GMAIL_CLIENT_SECRET='BetaMarker and spaces'",
     "HOTMAIL_WEB_CLIENT_SECRET=GammaMarker",
+    "MICROSOFT365_WEB_CLIENT_SECRET='WorkMarker~+&='",
     "AZURE_OPENAI_API_KEY=DeltaMarker",
     "DASHBOARD_PASSWORD='EpsilonMarker; more'",
     "TRAINING_STORAGE_KEY=ZetaMarker",

@@ -22,8 +22,8 @@ import {
   gmailHistoryRequest,
   graphHistoryRequest,
 } from "./history-pages.ts";
+import type { Provider } from "./oauth.ts";
 
-type Provider = "gmail" | "hotmail";
 export type MailboxChange =
   | { kind: "delete"; id: string }
   | {
@@ -952,6 +952,7 @@ interface GraphWork {
   complete: boolean;
 }
 const graph = (
+  provider: GraphState["provider"],
   token: string,
   saved: string | null,
   selection: readonly string[] | null,
@@ -960,8 +961,9 @@ const graph = (
   Effect.gen(function* () {
     let state: GraphState =
       saved === null
-        ? newRound([])
+        ? newRound(provider, [])
         : yield* restore(graphCursor, saved, maxJson);
+    if (state.provider !== provider) return yield* issue("reset_required");
     if (state.stage === "start") {
       state = {
         ...state,
@@ -999,7 +1001,7 @@ const graph = (
             index: 0,
             stage: "messages",
           })
-        : empty(newRound([]), true);
+        : empty(newRound(provider, []), true);
     }
     const record = state.records[state.index];
     if (!record) return yield* issue("reset_required");
@@ -1048,7 +1050,7 @@ const graph = (
     const index = page.next ? state.index : state.index + 1,
       complete = index === records.length;
     const nextState = complete
-      ? newRound(records)
+      ? newRound(provider, records)
       : { ...state, records, index };
     return {
       ids: [...ids],
@@ -1119,9 +1121,9 @@ export const readPage = (
       : provider === "gmail"
         ? yield* gmail(accessToken, cursor, allowed, cursorSince && cursorSince !== since
           ? Date.parse(cursorSince + "T00:00:00.000Z") : cutoff)
-        : yield* graph(accessToken, cursor, allowed, cutoff);
+        : yield* graph(provider, accessToken, cursor, allowed, cutoff);
     const selected = "folders" in work ? work.folders : undefined;
-    if ((provider === "hotmail") !== (selected !== undefined))
+    if ((provider !== "gmail") !== (selected !== undefined))
       return yield* issue("reset_required");
     if (work.ids.length > 10000) return yield* issue("message_too_large");
     const batch = work.ids.slice(0, batchSize);

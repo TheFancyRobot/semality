@@ -87,6 +87,8 @@ Qwen3.5-4B reasoning was stopped after 63 attempts at an 8,192-token cap using t
 
 ## Choose the dataset scope
 
+The Microsoft 365 work and school pilot excludes connected work mail from both collection modes. Do not submit work mail as an independently sourced example.
+
 | Deployment | Eligible connected messages | Who can use the examples and resulting model |
 | --- | --- | --- |
 | Personal on the owner’s computer | That owner's authorized Gmail and Outlook.com messages | Only that owner, for their personalized Action Items classifier |

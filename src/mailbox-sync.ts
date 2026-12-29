@@ -24,7 +24,7 @@ import {
 import type { ReviewPublicKey } from "./review-keys.ts";
 import { historyStartForDays, validHistoryDate } from "./mail-history.ts";
 import { mailboxRedactionEnabled, sanitizeMailbox } from "./mail-privacy.ts";
-import { disabledWorkspaces, resolveOwner } from "./workspace/owner.ts";
+import { disabledWorkspaces, resolveOwner, workAwaitingReview } from "./workspace/owner.ts";
 import { refreshKey } from "./refresh-key.ts";
 export class MailSource extends Context.Service<
   MailSource,
@@ -156,6 +156,8 @@ export const connectMailbox = (
     const db = yield* SqlClient.SqlClient;
     const op = yield* owner;
     const source = yield* MailSource;
+    if (provider === "microsoft365" && (!web || !op.principalId || storage !== "private"))
+      return yield* failure(400, "private_web_mailbox_required");
     const [existing] =
       yield* db`SELECT account_id FROM mailbox_connections WHERE tenant_id=${op.tenant} AND provider=${provider}`;
     if (existing) return yield* failure(409, "already_connected");
@@ -449,6 +451,13 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
     const pace = budget === undefined ? undefined : gmailImportPacer(budget);
     const lease = randomUUID();
     const scoped = db`tenant_id=${op.tenant} AND provider=${provider}`;
+    const checkReviewGrant = (row: Claim, principal: string | null) =>
+      provider !== "microsoft365" ? Effect.void : Effect.gen(function* () {
+        const [grant] = yield* db`SELECT 1 FROM access_grants WHERE tenant_id=${op.tenant}
+          AND principal_id=${principal} AND account_id=${row.account_id}
+          AND collection_id=${row.collection_id} AND read_messages FOR SHARE`;
+        if (!grant) return yield* failure(409, "review_grant_required");
+      });
     const claim = Effect.gen(function* () {
       const [row] =
         yield* db<Claim>`UPDATE mailbox_connections SET lease_id=${lease},review_lease_id=${lease},scoped_lease_id=${lease},history_lease_id=${lease},retention_lease_id=${lease},lease_until=now()+interval '15 minutes',round_started_at=coalesce(round_started_at,now())
@@ -465,6 +474,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
       }>`SELECT review_principal,retention_days,to_char(retained_history_start(history_since,retention_days),'YYYY-MM-DD') AS since
         FROM accounts WHERE tenant_id=${op.tenant} AND id=${row.account_id}`;
       if (!account) return yield* failure(409, "connection_changed");
+      yield* checkReviewGrant(row, account.review_principal);
       if (account.retention_days) yield* db`SELECT expire_mail(${op.tenant},${row.account_id})`;
       const classifier = `attention/v${modelReviewVersion}/${attentionPolicy}`;
       // Start one resumable enumeration after an upgrade. Existing ciphertext
@@ -502,6 +512,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
             const held =
               yield* db`SELECT account_id FROM mailbox_connections WHERE ${mine} ${currentWindow} FOR UPDATE`;
             if (!held.length) return yield* failure(409, "sync_lease_expired");
+            yield* checkReviewGrant(row, row.principal);
           });
           const renewLease = db`UPDATE mailbox_connections SET lease_until=now()+interval '15 minutes'
             WHERE ${mine} RETURNING lease_id`.pipe(Effect.flatMap(renewed =>
@@ -557,12 +568,14 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
             reset = false,
             quotaFailures = 0;
           while (true) {
+            yield* checkReviewGrant(row, row.principal);
             const readPage = () => source.readPage(provider, access, cursor, ids, row.since, recipient ? 1 : 8, cursorSince);
             const read = readPage().pipe(
               Effect.catchIf(
                 error => error.code === "reauthorize",
                 () => Effect.gen(function* () {
                   access = yield* getAccess;
+                  yield* checkReviewGrant(row, row.principal);
                   return yield* readPage();
                 }),
               ),
@@ -692,7 +705,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
         const code = error instanceof MailboxError || error instanceof GatewayError
           ? error.code : Exit.isFailure(exit) ? "mailbox_sync_failed" : null;
         return db`UPDATE mailbox_connections SET lease_id=NULL, lease_until=NULL,
-          last_sync_error=CASE WHEN ${interrupted} THEN last_sync_error ELSE ${code} END
+          last_sync_error=CASE WHEN ${interrupted} THEN last_sync_error ELSE ${code === "review_grant_required" ? null : code} END
           WHERE ${scoped} AND lease_id=${lease}`.pipe(Effect.ignore);
       },
     );
@@ -742,7 +755,7 @@ export const mailboxStatus = Effect.gen(function* () {
     provider: Provider;
     account_id: string;
     folder_selection_box: string | null;
-    sync_state: "syncing" | "pending" | "idle" | "awaiting_key";
+    sync_state: "syncing" | "pending" | "idle" | "awaiting_key" | "awaiting_access";
     lease_expires_at: string | null;
     last_sync_error: string | null;
     share_scope_version: string;
@@ -757,7 +770,8 @@ export const mailboxStatus = Effect.gen(function* () {
   }>`
     SELECT c.provider,c.account_id,c.share_scope_version::text,c.folder_selection_box,c.last_sync_error,a.retention_days,to_char(retained_history_start(a.history_since,a.retention_days),'YYYY-MM-DD') AS history_since,a.synced_at::text,
       CASE WHEN c.lease_until > now() THEN c.lease_until::text END AS lease_expires_at,
-      CASE WHEN a.review_principal IS NOT NULL AND NOT EXISTS (SELECT FROM review_keys k WHERE k.tenant_id=c.tenant_id
+      CASE WHEN (c.tenant_id,c.account_id) IN (${workAwaitingReview(db)}) THEN 'awaiting_access'
+           WHEN a.review_principal IS NOT NULL AND NOT EXISTS (SELECT FROM review_keys k WHERE k.tenant_id=c.tenant_id
              AND k.principal_id=a.review_principal) THEN 'awaiting_key'
            WHEN c.lease_until > now() THEN 'syncing'
            WHEN a.synced_at IS NULL OR c.round_started_at IS NOT NULL THEN 'pending'

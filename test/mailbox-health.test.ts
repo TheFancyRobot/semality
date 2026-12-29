@@ -84,6 +84,17 @@ test("operator health counts active connections without exposing mail, IDs or er
   assert.equal((await read()).status, "attention");
   await db.exec("UPDATE messages SET retention_until=now()");
   assert.equal((await read()).status, "ok");
+  const work = randomUUID(), recipient = randomUUID(), inbox = randomUUID();
+  await db.query("INSERT INTO principals VALUES ($1,$2,'review')", [tenant, recipient]);
+  await db.query("INSERT INTO accounts(tenant_id,id,provider,review_principal) VALUES ($1,$2,'microsoft365',$3)", [tenant, work, recipient]);
+  await db.query("INSERT INTO collections VALUES ($1,$2,$3)", [tenant, work, inbox]);
+  await db.query(`INSERT INTO mailbox_connections(tenant_id,account_id,collection_id,provider,oauth_client_kind,refresh_box)
+    VALUES ($1,$2,$3,'microsoft365','web','fixture')`, [tenant, work, inbox]);
+  assert.equal((await read()).sync.paused, 1);
+  assert.equal((await read()).status, "ok");
+  await db.query("INSERT INTO access_grants VALUES ($1,$2,$3,$4,true)", [tenant, recipient, work, inbox]);
+  assert.equal((await read()).sync.paused, 0);
+  assert.equal((await read()).status, "partial");
   await db.exec("RESET ROLE; SET ROLE gateway_api");
   await assert.rejects(read());
 });

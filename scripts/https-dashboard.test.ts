@@ -70,8 +70,11 @@ test(
     const { port } = address;
     const host = name + ":" + port,
       origin = "https://" + host;
+    const directory = randomUUID();
     const demo = await openAccountsDemo({
-      env: { DASHBOARD_ORIGIN: origin, DASHBOARD_TRUST_PROXY: "true" },
+      env: { DASHBOARD_ORIGIN: origin, DASHBOARD_TRUST_PROXY: "true",
+        MICROSOFT365_TENANT_ID: directory, MICROSOFT365_WEB_CLIENT_ID: randomUUID(),
+        MICROSOFT365_WEB_CLIENT_SECRET: "synthetic-only" },
       mail: {
         provider: "gmail",
         messages: [{ id: "test", subject: "Bookings", body: "The auditorium is reserved.", hours: 1 }],
@@ -154,6 +157,24 @@ test(
     for (const flag of ["HttpOnly", "Secure", "SameSite=Strict", "Path=/"])
       assert.ok(header.split("; ").includes(flag));
     const cookie = demo.cookieOf(signup);
+    const start = await call("POST", "/api/account/oauth/connect",
+      { action: "mailbox.connect", provider: "microsoft365" }, cookie);
+    assert.equal(start.status, 200);
+    const url = new URL((await start.json()).url);
+    assert.equal(url.origin + url.pathname, "https://login.microsoftonline.com/" + directory + "/oauth2/v2.0/authorize");
+    const callback = "/api/account/oauth/microsoft365/callback";
+    assert.equal(url.searchParams.get("redirect_uri"), origin + callback);
+    const binding = start.headers.get("set-cookie")!.split("; ");
+    for (const flag of ["HttpOnly", "Secure", "SameSite=Lax", "Path=" + callback, "Max-Age=300"])
+      assert.ok(binding.includes(flag));
+    const denial = callback + "?error=access_denied&state=" + url.searchParams.get("state");
+    const crossSite = { origin: url.origin, "sec-fetch-site": "cross-site" };
+    assert.equal((await call("POST", denial, undefined, binding[0], crossSite)).status, 400);
+    const result = await call("GET", denial, undefined, binding[0], crossSite);
+    assert.equal(result.status, 302);
+    assert.equal(result.headers.get("location"), "/dashboard/integrations?error=1");
+    assert.match(result.headers.get("set-cookie")!, /Max-Age=0/);
+    assert.deepEqual((await (await call("GET", "/api/workspace/state", undefined, cookie)).json()).connections, {});
     await demo.seedMailbox((await signup.json()).user.id, "gmail", { indexed: true });
     assert.equal((await call("GET", "/api/workspace/state", undefined, cookie)).status, 200);
     const query = { query: "auditorium", mode: "keyword" };

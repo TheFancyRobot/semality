@@ -58,8 +58,7 @@ const accountsMode = (() => {
 })();
 const option = options[0];
 const known = (p: unknown): p is Provider => p === "gmail" || p === "hotmail";
-// Snapshot just the OAuth client settings for each poll. Operators can add the
-// second client after startup without sharing operator credentials with the API.
+// Snapshot just the OAuth client settings for each poll.
 const poll = (provider: Provider) =>
   Effect.gen(function* () {
     const clients = yield* Effect.tryPromise({
@@ -77,6 +76,9 @@ const poll = (provider: Provider) =>
       "GMAIL_WEB_CLIENT_SECRET",
       "HOTMAIL_WEB_CLIENT_ID",
       "HOTMAIL_WEB_CLIENT_SECRET",
+      "MICROSOFT365_TENANT_ID",
+      "MICROSOFT365_WEB_CLIENT_ID",
+      "MICROSOFT365_WEB_CLIENT_SECRET",
     ]) {
       if (key in clients) env[key] = clients[key];
     }

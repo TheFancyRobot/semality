@@ -253,8 +253,8 @@ type Task = {
   cadence: string;
 };
 export type TaskRow = Task & { scope_version: string };
-// Count-only work for one task. Personal runs cover every granted account of the
-// workspace; an organization run counts exactly one consented source account
+// Work mail stays outside existing all-mailbox tasks and webhook deliveries.
+// An organization run counts exactly one consented source account
 // under its original owner principal. Read filter, days window, coverage and
 // empty-folder semantics are unchanged from the original implementation.
 export const countTaskMatches = (
@@ -275,7 +275,8 @@ export const countTaskMatches = (
       account_id: string;
       folder_selection_box: string | null;
     }>`SELECT c.account_id,c.folder_selection_box FROM mailbox_connections c
-JOIN workspaces w ON w.tenant_id=c.tenant_id WHERE c.tenant_id=${tenant} AND (${task.provider}='any' OR c.provider=${task.provider})
+JOIN workspaces w ON w.tenant_id=c.tenant_id WHERE c.tenant_id=${tenant} AND c.provider IN ('gmail','hotmail')
+AND (${task.provider}='any' OR c.provider=${task.provider})
 AND ${accountId ? db`c.account_id=${accountId}` : db`true`}
 AND EXISTS (SELECT FROM access_grants g WHERE (g.tenant_id,g.account_id,g.collection_id)=(c.tenant_id,c.account_id,c.collection_id)
 AND g.principal_id=w.owner_id AND g.read_messages) FOR SHARE OF c`;

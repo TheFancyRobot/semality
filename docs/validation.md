@@ -243,7 +243,7 @@ These local regression results use synthetic mail. They inform review of the can
 
 | Command | Scope and observations |
 |---|---|
-| `npm run eval:privacy` | With the English Presidio analyzer, the candidate retained 20 of 20 checked facts and missed 0 of 43 planted secrets across 12 messages. The previous sanitizer left four of six new values visible in the settings example. The new test covers Gmail and Outlook client secrets, provider keys and copied JSON. A separate test checks the input sent to the local detector, including wrapped values and escaped quotes. The earlier 11 messages cover inline replies, reset codes, database URLs and recovery phrases. |
+| `npm run eval:privacy` | With the English Presidio analyzer, the candidate retained 20 of 20 checked facts and missed 0 of 44 planted secrets across 12 messages. The previous sanitizer left four of six new values visible in the settings example. The new test covers Gmail, Outlook.com and Microsoft 365 client secrets, provider keys and copied JSON. A separate test checks the input sent to the local detector, including wrapped values and escaped quotes. The earlier 11 messages cover inline replies, reset codes, database URLs and recovery phrases. |
 | `npm run eval:categories -- --regex` and `npm run eval:categories` | Both the rules and the default local classifier with `gemma2:2b` matched 24 required assignments across all 15 labels in 24 messages. Neither returned a forbidden label. Each left two messages empty. The default classifier also returned three predictions without a judgment. Macro F1 was 1.0 on judged assignments only. Some labels have a single positive case. |
 | `npm run eval:attention -- --production` | With `qwen3.5:4b` and `gemma4:e2b`, 81 of 91 three-way decisions matched the reference. All 33 requests surfaced, with three false alerts, 29 uncertain decisions and no missing verdicts. The previous candidate matched 79 decisions with six false alerts. In the 24-case reserved split the readers agreed with 19 judgments, finding all eight requests and raising two false alerts (precision 0.800, recall 1.000). The confirmation split scored 12/12. |
 | `npm run eval:summaries` | [Four local summary checks](#summary-quality) cover 58 synthetic messages and threads. The latest three runs found all 47 requests and 24 active deadlines. Some updates and ambiguities were omitted. |
@@ -291,6 +291,25 @@ Run `node --test --test-name-pattern='managed onboarding' scripts/accounts-brows
 The first run with five-second polling took 5,474 ms from approval to evidence. The candidate also signals the waiting tab to reread mailbox state after the callback. The simulated provider, deterministic assessment and automated clicks exclude installation, real provider latency, model startup and human decision time. This exercise does not establish a live five-minute pilot result.
 
 `npm run test:accounts` checks both start routes, localized Gmail and Outlook Inbox IDs, web refresh, refusal of excess scope, missing credentials, denial, callback replay, expiry during exchange and sign-out. `npm run test:accounts-native` races the final write against a concurrent sign-out in PostgreSQL. The connection stays absent when sign-out wins.
+
+### Microsoft 365 work mail pilot
+
+**Candidate tested with synthetic mail and simulated Microsoft responses, December 29, 2026.** No live directory, consent policy or work mailbox was exercised. Personal Outlook.com needs its own acceptance run.
+
+| Check | Result in isolation |
+| --- | --- |
+| `npm run test:accounts` and `npm run test:https` | Personal and organizational registration coexist. The work flow uses the configured directory, PKCE and a separate HTTPS callback. A changed directory or client, wrong callback, denied request or excessive scope cannot install a work grant. |
+| `npm run test:accounts-browser` | In Chromium, the owner declined and retried, selected Action Items access, synced the localized Inbox, unlocked the encrypted review and checked the link to the original. The same scenario passed in separate Firefox and WebKit runs. The provider and assessment were simulated. |
+| `npm run test:accounts-native` and `npm test` | PostgreSQL enforced private web connections. Withdrawing access during a provider read stopped inference and the page write. Tests covered independent personal access, delta checkpoints, restricted originals, paused polling, health, sharing, training, task counts and invalid refresh grants. |
+
+For a live decision, use the [work mailbox setup](personal-mail.md#microsoft-365-work-or-school-setup) on a reviewed build. Agree on retention and the model destination with the organization first.
+
+1. Confirm the registered Web callback and delegated permission. Try denial, then complete the organization's sign-in and multifactor checks. Confirm that a personal connection and its grants remain unchanged.
+2. Start with limited history. Check the access prompt, first useful review, cited passage and Outlook account. Verify the next background poll after the initial access token expires.
+3. Move an approved test message between selected folders, then out of scope. Interrupt one page and resume. Check for gaps, duplicates, removals and expiry.
+4. Withdraw Action Items access and verify that polling pauses. Test organizational revocation, local disconnect and reconnect. Confirm personal mail still syncs and no work data appears in shared views, applications, training, task results or webhooks.
+
+Record the build, pass or failure by step, time to first useful review, freshness and recovery. Omit addresses, identifiers, message content, provider URLs, sign-in codes and credentials.
 
 ### Topic coverage
 

@@ -2,7 +2,7 @@ import { Config, Effect, Exit, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { database, failure } from "../src/services.ts";
 import { unpackSelection } from "../src/mailbox-sync.ts";
-import { disabledWorkspaces } from "../src/workspace/owner.ts";
+import { disabledWorkspaces, workAwaitingReview } from "../src/workspace/owner.ts";
 
 // Deployment-wide operator check. Only fixed fields and aggregate counts leave this process.
 export const mailboxHealth = Effect.gen(function* () {
@@ -18,8 +18,9 @@ export const mailboxHealth = Effect.gen(function* () {
     const connections = yield* db<{
       tenant_id: string; account_id: string; folder_selection_box: string | null;
       disabled: boolean; incomplete: boolean; age: number | null; first_import_age: number | null;
-      failed: boolean; detector: boolean; gaps: number;
+      failed: boolean; detector: boolean; gaps: number; awaiting_access: boolean;
     }>`SELECT c.tenant_id,c.account_id,c.folder_selection_box,u.disabled_at IS NOT NULL AS disabled,
+      (c.tenant_id,c.account_id) IN (${workAwaitingReview(db)}) AS awaiting_access,
       a.synced_at IS NULL OR c.round_started_at IS NOT NULL AS incomplete,
       floor(extract(epoch FROM now()-a.synced_at))::float8 AS age,
       floor(extract(epoch FROM now()-c.round_started_at))::float8 AS first_import_age,
@@ -34,7 +35,7 @@ export const mailboxHealth = Effect.gen(function* () {
     };
     for (const c of connections) {
       if (c.disabled) { sync.disabled++; continue; }
-      if (unpackSelection(key, c.tenant_id, c.account_id, c.folder_selection_box)?.length === 0) {
+      if (c.awaiting_access || unpackSelection(key, c.tenant_id, c.account_id, c.folder_selection_box)?.length === 0) {
         sync.paused++;
         continue;
       }

@@ -4,28 +4,29 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createServer, type ServerResponse } from "node:http";
 import { Config, Effect, Redacted, Schema } from "effect";
-import { failure } from "../services.ts";
+import { failure } from "../errors.ts";
 
-export type Provider = "gmail" | "hotmail";
+export const mailboxProviders = ["gmail", "hotmail", "microsoft365"] as const;
+export type Provider = typeof mailboxProviders[number];
 // Which operator registration a stored refresh token belongs to. Adopting a
 // native row must keep refreshing with native config, so the kind is persisted.
 export type ClientKind = "native" | "web";
 
 const gmailRead = "https://www.googleapis.com/auth/gmail.readonly";
 const graphRead = "https://graph.microsoft.com/Mail.Read";
-const endpoints = {
-  gmail: {
-    authorize: "https://accounts.google.com/o/oauth2/v2/auth",
-    token: "https://oauth2.googleapis.com/token",
-    scope: gmailRead,
-  },
-  hotmail: {
-    authorize:
-      "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
-    token: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
-    scope: graphRead + " offline_access",
-  },
-} as const;
+const google = {
+  authorize: "https://accounts.google.com/o/oauth2/v2/auth",
+  token: "https://oauth2.googleapis.com/token",
+  scope: gmailRead,
+};
+const microsoft = (directory: string) => {
+  const base = "https://login.microsoftonline.com/" + directory + "/oauth2/v2.0/";
+  return { authorize: base + "authorize", token: base + "token", scope: graphRead + " offline_access" };
+};
+const personal = { gmail: google, hotmail: microsoft("consumers") };
+const guid = (id: string) => id !== "00000000-0000-0000-0000-000000000000" &&
+  /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
+const consumerDirectory = "9188040d-6c67-4c5b-b112-36a304b66dad";
 
 const tokenValue = Schema.String.check(Schema.isBetweenLength(1, 32768));
 const TokenReply = Schema.Struct({
@@ -47,7 +48,7 @@ const PublicClients = Schema.Struct({
 const publicClientsPath = fileURLToPath(
   new URL("../../deploy/oauth-public-clients.json", import.meta.url),
 );
-const publishedClient = (provider: Provider) =>
+const publishedClient = (provider: keyof typeof personal) =>
   Effect.gen(function* () {
     const path = yield* Config.String("SEMALITY_PUBLIC_CLIENTS_FILE").pipe(
       // Existing deployments may mount their OAuth registration under the old setting.
@@ -74,48 +75,56 @@ const publishedClient = (provider: Provider) =>
     );
   });
 
-// First-party web clients are configured as pairs (id plus secret) and are never
-// mixed with the native desktop identifiers. A missing or half-configured pair
-// leaves that connector unavailable with actionable text; the deployment never
-// downgrades to someone else's client.
+// An incomplete web registration must never fall back to a native app.
 const webClientConfig = (provider: Provider) =>
   Effect.gen(function* () {
-    const prefix = provider === "gmail" ? "GMAIL" : "HOTMAIL";
+    const prefix = provider.toUpperCase();
     const text = (name: string) =>
       Config.String(name).pipe(
         Config.orElse(() => Config.succeed("")),
         Config.map((value) => value.trim()),
       );
-    const [id, secret] = yield* Effect.all([
+    const [id, secret, tenant] = yield* Effect.all([
       text(prefix + "_WEB_CLIENT_ID"),
       text(prefix + "_WEB_CLIENT_SECRET"),
+      provider === "microsoft365" ? text("MICROSOFT365_TENANT_ID") : Effect.succeed(""),
     ]).pipe(
       Effect.mapError(() => failure(503, "invalid_oauth_app_registration")),
     );
-    if (!id && !secret)
+    if (!id && !secret && !tenant)
       return yield* failure(503, "provider_web_client_unavailable");
-    // An incomplete pair is unusable rather than silently native.
     if (!Schema.is(PublicClientId)(id) || !/^[\x21-\x7e]{1,512}$/.test(secret))
       return yield* failure(503, "invalid_oauth_app_registration");
-    return { clientId: id, secret: Redacted.make(secret) };
+    if (provider === "microsoft365") {
+      const directory = tenant.toLowerCase(), clientId = id.toLowerCase();
+      if (!guid(directory) || directory === consumerDirectory || !guid(clientId))
+        return yield* failure(503, "invalid_oauth_app_registration");
+      // Microsoft refresh tokens are not tenant-bound. Keep the registration in the encrypted grant.
+      const binding = `microsoft365/${directory}/${clientId}/`;
+      return { clientId, secret: Redacted.make(secret), endpoints: microsoft(directory), binding };
+    }
+    return { clientId: id, secret: Redacted.make(secret), endpoints: personal[provider], binding: "" };
   });
+export const microsoft365Configured = Effect.isSuccess(webClientConfig("microsoft365"));
+
 const clientConfig = (provider: Provider, kind: ClientKind = "native") =>
   Effect.gen(function* () {
     if (kind === "web") return yield* webClientConfig(provider);
+    if (provider === "microsoft365") return yield* failure(400, "web_client_required");
     const configured = (yield* Config.String(
       provider === "gmail" ? "GMAIL_CLIENT_ID" : "HOTMAIL_CLIENT_ID",
     ).pipe(Config.withDefault(""))).trim();
-    if (!configured)
-      return { clientId: yield* publishedClient(provider), secret: undefined };
     const secret =
-      provider === "gmail"
+      configured && provider === "gmail"
         ? yield* Config.Redacted("GMAIL_CLIENT_SECRET").pipe(
             Config.withDefault(Redacted.make("")),
           )
         : undefined;
     return {
-      clientId: configured,
+      clientId: configured || (yield* publishedClient(provider)),
       secret: secret && Redacted.value(secret) ? secret : undefined,
+      endpoints: personal[provider],
+      binding: "",
     };
   }).pipe(
     Effect.catchTag("ConfigError", () =>
@@ -179,11 +188,15 @@ async function tokenBody(res: Response) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
 }
 
-const exchange = (provider: Provider, params: URLSearchParams) =>
+const exchange = (
+  provider: Provider,
+  client: { endpoints: typeof google; binding: string },
+  params: URLSearchParams,
+) =>
   Effect.gen(function* () {
     const response = yield* Effect.tryPromise({
       try: async (signal) => {
-        const res = await fetch(endpoints[provider].token, {
+        const res = await fetch(client.endpoints.token, {
           method: "POST",
           body: params,
           redirect: "error",
@@ -215,6 +228,8 @@ const exchange = (provider: Provider, params: URLSearchParams) =>
         providerError === "unauthorized_client"
       )
         return yield* failure(503, "invalid_oauth_app_registration");
+      if (provider === "microsoft365" && providerError === "interaction_required")
+        return yield* failure(409, "reauthorize");
       const revoked = providerError === "invalid_grant";
       return yield* failure(
         revoked ? 401 : 502,
@@ -236,7 +251,7 @@ const exchange = (provider: Provider, params: URLSearchParams) =>
     }
     return {
       accessToken: reply.access_token,
-      refreshToken: reply.refresh_token,
+      refreshToken: reply.refresh_token && client.binding + reply.refresh_token,
     };
   });
 
@@ -246,15 +261,19 @@ export const refresh = (
   kind: ClientKind = "native",
 ) =>
   Effect.gen(function* () {
-    const { clientId, secret } = yield* clientConfig(provider, kind);
+    const client = yield* clientConfig(provider, kind);
+    const { clientId, secret, binding } = client;
+    if (binding ? !refreshToken.startsWith(binding) || refreshToken.length <= binding.length
+      : refreshToken.startsWith("microsoft365/"))
+      return yield* failure(409, "oauth_registration_changed");
     const params = new URLSearchParams({
       grant_type: "refresh_token",
       client_id: clientId,
-      refresh_token: refreshToken,
+      refresh_token: refreshToken.slice(binding.length),
     });
     if (secret) params.set("client_secret", Redacted.value(secret));
-    if (provider === "hotmail") params.set("scope", endpoints.hotmail.scope);
-    return yield* exchange(provider, params);
+    if (provider !== "gmail") params.set("scope", client.endpoints.scope);
+    return yield* exchange(provider, client, params);
   });
 
 function answer(res: ServerResponse, status: number, message: string) {
@@ -279,13 +298,13 @@ export const webAuthorizeUrl = (
   opts: { redirectUri: string; state: string; verifier: string },
 ) =>
   Effect.gen(function* () {
-    const { clientId } = yield* webClientConfig(provider);
-    const url = new URL(endpoints[provider].authorize);
+    const { clientId, endpoints, binding } = yield* webClientConfig(provider);
+    const url = new URL(endpoints.authorize);
     url.search = new URLSearchParams({
       client_id: clientId,
       response_type: "code",
       redirect_uri: opts.redirectUri,
-      scope: endpoints[provider].scope,
+      scope: endpoints.scope,
       state: opts.state,
       code_challenge_method: "S256",
       code_challenge: createHash("sha256")
@@ -299,7 +318,7 @@ export const webAuthorizeUrl = (
       url.searchParams.set("prompt", "select_account");
       url.searchParams.set("response_mode", "query");
     }
-    return url.href;
+    return { url: url.href, binding };
   });
 // The initial web grant must yield a refresh token under the checked read-only
 // scope, exactly as the native flow requires.
@@ -309,10 +328,14 @@ export const webExchange = (
     code: string;
     redirectUri: string;
     verifier: string;
+    binding: string;
   },
 ) =>
   Effect.gen(function* () {
-    const { clientId, secret } = yield* webClientConfig(provider);
+    const client = yield* webClientConfig(provider);
+    const { clientId, secret } = client;
+    if (opts.binding !== client.binding)
+      return yield* failure(409, "oauth_registration_changed");
     const params = new URLSearchParams({
       grant_type: "authorization_code",
       client_id: clientId,
@@ -321,7 +344,7 @@ export const webExchange = (
       code_verifier: opts.verifier,
     });
     if (secret) params.set("client_secret", Redacted.value(secret));
-    const reply = yield* exchange(provider, params);
+    const reply = yield* exchange(provider, client, params);
     if (!reply.refreshToken)
       return yield* failure(403, "offline_consent_required");
     return { accessToken: reply.accessToken, refreshToken: reply.refreshToken };
@@ -334,7 +357,8 @@ export const authorize = (
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { clientId, secret } = yield* clientConfig(provider);
+      const client = yield* clientConfig(provider);
+      const { clientId, secret, endpoints } = client;
       const state = randomBytes(32).toString("base64url");
       const verifier = randomBytes(32).toString("base64url");
       const port = yield* Config.Int("OAUTH_CALLBACK_PORT").pipe(
@@ -425,12 +449,12 @@ export const authorize = (
       if (!address || typeof address === "string")
         return yield* failure(500, "oauth_loopback_unavailable");
       redirect = new URL("http://" + host + ":" + address.port + path);
-      const url = new URL(endpoints[provider].authorize);
+      const url = new URL(endpoints.authorize);
       url.search = new URLSearchParams({
         client_id: clientId,
         response_type: "code",
         redirect_uri: redirect.href,
-        scope: endpoints[provider].scope,
+        scope: endpoints.scope,
         state,
         code_challenge_method: "S256",
         code_challenge: createHash("sha256")
@@ -460,7 +484,7 @@ export const authorize = (
         code_verifier: verifier,
       });
       if (secret) params.set("client_secret", Redacted.value(secret));
-      const reply = yield* exchange(provider, params);
+      const reply = yield* exchange(provider, client, params);
       if (!reply.refreshToken)
         return yield* failure(403, "offline_consent_required");
       return reply.refreshToken;

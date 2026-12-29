@@ -76,7 +76,7 @@ const gm = (id: string) => ({
     ],
   },
 });
-const read = (p: "gmail" | "hotmail", cursor: string | null) =>
+const read = (p: "gmail" | "hotmail" | "microsoft365", cursor: string | null) =>
   Effect.runPromise(readPage(p, token, cursor));
 
 test("Gmail takes an anchor before listing, fetches historical mail, then reconciles changes and resumes", async (t) => {
@@ -197,10 +197,10 @@ const folderRow = (
   childFolderCount = 0,
 ) => ({ id, parentFolderId, childFolderCount, isHidden: false });
 const defaults = ["deleteditems", "junkemail", "searchfolders"];
-async function graphRound(cursor: string | null) {
+async function graphRound(cursor: string | null, provider: "hotmail" | "microsoft365" = "hotmail") {
   const changes = [];
   for (let i = 0; i < 50; i++) {
-    const page = await read("hotmail", cursor);
+    const page = await read(provider, cursor);
     changes.push(...page.changes);
     cursor = page.cursor;
     if (page.complete) return { cursor, changes };
@@ -208,7 +208,8 @@ async function graphRound(cursor: string | null) {
   throw Error("Graph scan did not finish");
 }
 
-test("Hotmail inventories eligible folders, resumes their deltas, follows moves, and rediscovers folders", async (t) => {
+for (const provider of ["hotmail", "microsoft365"] as const)
+test(provider + " inventories eligible folders, resumes their deltas, follows moves, and rediscovers folders", async (t) => {
   let phase = 0;
   const runs = new Map<string, string[]>();
   const calls = mockProvider(t, (url, h) => {
@@ -317,7 +318,10 @@ test("Hotmail inventories eligible folders, resumes their deltas, follows moves,
     }
     throw Error("unexpected URL");
   });
-  const first = await graphRound(null);
+  const first = await graphRound(null, provider);
+  const previous = calls.length;
+  await assert.rejects(read(provider === "hotmail" ? "microsoft365" : "hotmail", first.cursor), { code: "reset_required" });
+  assert.equal(calls.length, previous);
   assert.deepEqual(first.changes, [
     {
       kind: "upsert",
@@ -335,7 +339,7 @@ test("Hotmail inventories eligible folders, resumes their deltas, follows moves,
   ]);
   assert.deepEqual(runs.get("archive"), ["initial", "intermediate"]);
   phase = 1;
-  const second = await graphRound(first.cursor);
+  const second = await graphRound(first.cursor, provider);
   assert.deepEqual(
     second.changes.map((m) => [m.id, m.kind]),
     [
@@ -361,7 +365,7 @@ test("Hotmail inventories eligible folders, resumes their deltas, follows moves,
     ),
   );
   phase = 2;
-  await assert.rejects(graphRound(second.cursor), { code: "reset_required" });
+  await assert.rejects(graphRound(second.cursor, provider), { code: "reset_required" });
 });
 
 test("Graph folder inventory rejects foreign and cross-folder pagination links before token use", async (t) => {

@@ -40,13 +40,16 @@ const seedProviders = Effect.gen(function* () {
     refresh: () => Effect.succeed({ accessToken: "fixture", refreshToken: undefined }),
     listFolders: () => Effect.succeed([{ id: "INBOX", name: "Inbox" }]),
     sanitize: sanitizeMailbox,
-    readPage: provider => Effect.succeed({
-      complete: true, cursor: "end",
-      changes: mailboxes[provider].map(row => ({
-        ...row, kind: "upsert" as const, names: [], folderIds: ["INBOX"],
-        thread: policyThread.includes(row.id) ? policyThread[0] : row.id,
-      })),
-    }),
+    readPage: provider => {
+      assert.ok(provider !== "microsoft365", "Work mail cannot be indexed");
+      return Effect.succeed({
+        complete: true, cursor: "end",
+        changes: mailboxes[provider].map(row => ({
+          ...row, kind: "upsert" as const, names: [], folderIds: ["INBOX"],
+          thread: policyThread.includes(row.id) ? policyThread[0] : row.id,
+        })),
+      });
+    },
   });
   const db = yield* SqlClient.SqlClient;
   const scopes: Scope[] = [];

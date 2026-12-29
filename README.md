@@ -22,7 +22,9 @@ Run `npm ci` and `npm run review:demo`, then open [the sample workspace](http://
 
 Mailbox owners connect through the provider’s consent screen. The Semality publisher or installation administrator supplies the OAuth registration. This source preview has no live publisher registration. Follow the [account dashboard setup](docs/personal-mail.md#connect-from-the-account-dashboard) for web sign-in or the [desktop client setup](docs/personal-mail.md#publisher-and-administrator-setup) for the CLI.
 
-The account dashboard starts with **Inbox only**, the past **30 UTC days** and private review. It keeps syncing new mail. The worker processes mail in memory and encrypts the saved request or summary for your browser.
+The account dashboard starts with **Inbox only**, the past **30 UTC days** and private review. The worker processes mail in memory and encrypts the saved request or summary for your browser.
+
+The [Microsoft 365 work or school pilot](docs/personal-mail.md#microsoft-365-work-or-school-setup) adds an Exchange Online mailbox in a single Entra directory alongside personal Outlook.com. Work sync starts after the owner grants Action Items access. The pilot covers private reviews only. Live organizational testing and release approval are pending.
 
 The [self-hosted CLI](docs/personal-mail.md) lets you choose Gmail labels or Hotmail folders and the import start date while connecting. It also supports `--local-index` for historical keyword and semantic search. The persistent database and owner credential are separate from the demo. For a small initial import, run `npm run mailbox -- connect gmail --folder INBOX --days 7`. To change the date later, use `npm run mailbox -- history gmail --edit`. Change folders later with `npm run mailbox -- folders gmail` or `npm run mailbox -- folders hotmail`. Newly selected folders import their history. Removing a folder immediately withdraws mail held only by that folder from local search. Stop the local mailbox service from any terminal in the project with `npm run mailbox:stop`, or double-click **Stop Semality.command** in Finder.
 

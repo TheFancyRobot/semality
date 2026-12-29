@@ -1,4 +1,4 @@
-# Connect Gmail and Outlook.com to Semality
+# Connect Gmail, Outlook.com and Microsoft 365 to Semality
 
 This profile runs on your own computer. Each provider grants read-only access to an operator-run sync worker. New connections store encrypted reviews for your browser. The optional indexed profile supports historical PostgreSQL searches when the providers are offline. A separate owner credential manages the connected mailboxes. Keep that credential private. The synthetic demo credential has no access to this database.
 
@@ -6,6 +6,7 @@ This profile runs on your own computer. Each provider grants read-only access to
 |---|---|---|
 | Gmail | Messages with any selected label, or all eligible messages including archived mail when you choose **all**. Spam and Trash are excluded. | Gmail history changes since an anchor taken before the initial enumeration. Leaving the allowed scope removes the local record. |
 | Hotmail / Outlook.com | Messages in the selected regular folders, which can include Inbox, Archive, Sent Items and nested custom folders. Deleted Items, Junk, hidden and virtual folders and their subtrees are excluded. | A delta cursor per folder. Each polling round discovers new folders and checks current membership when messages move. |
+| [Microsoft 365 work or school pilot](#microsoft-365-work-or-school-setup) | The signed-in user's Exchange Online mailbox in the configured directory. The same regular-folder rules apply. Account dashboard and private reviews only. | Separate consent, per-folder checkpoints and review access. Pausing work reviews leaves personal mail independent. |
 
 Microsoft folder discovery is bounded to 512 eligible folders and 2,048 inventory pages per round. An account exceeding those limits reports a sync error. An Exchange Online separate archive mailbox is outside this personal-account profile. [Microsoft folder list](https://learn.microsoft.com/en-us/graph/api/user-list-mailfolders?view=graph-rest-1.0) · [Child folders](https://learn.microsoft.com/en-us/graph/api/mailfolder-list-childfolders?view=graph-rest-1.0)
 
@@ -35,6 +36,8 @@ On a configured installation, start the dashboard, API, sync watcher and embeddi
 npm run mailbox:run
 ```
 
+The local CLI connects Gmail and personal Outlook.com. For work or school mail, use the [account dashboard](#microsoft-365-work-or-school-setup).
+
 In a second terminal, connect one provider at a time. First choose how much history to import. Press Enter for the past 30 days or enter a number of days, a start date, or `all`. On a supported local interactive terminal, Semality opens the provider in your browser. It also prints a link you can open **on the same computer**. At the provider, sign in to the intended account, and review the read-only consent. The browser redirects the result directly to Semality. Back in the terminal, choose the folders to import. Semality saves the selection before it starts importing mail. An interrupted import resumes at its last committed page.
 
 ```sh
@@ -51,6 +54,7 @@ New connections wait for the browser to create a review key. Open **Action Items
 | State | Meaning |
 |---|---|
 | `awaiting_key` | Open the review in the browser to create the owner’s recipient key. |
+| `awaiting_access` | Select Microsoft 365 in **Workspace settings → Action Items access**. The watcher skips this mailbox and operator health counts it as paused. |
 | `pending` | The first import is pending or a previous round still needs to finish. |
 | `syncing` | A worker holds a sync lease. If the worker crashed or lost its database connection, `lease_expires_at` shows when the watcher can retry from the last checkpoint. Leave the watcher running or run `npm run mailbox -- sync gmail` once the lease expires. |
 | `idle` | The last round finished. `synced_at` gives its coverage checkpoint. |
@@ -144,20 +148,37 @@ Recovery limits, consistent with [ADR 0005](decisions/0005-zero-access-review-st
 
 ### Connect from the account dashboard
 
-In the release candidate, **Overview → Connect a mailbox** starts read-only consent in the owner's browser. Each enabled provider needs a web OAuth registration. In `.secrets/mailbox/providers.env`, set both values from the same registration. Existing installations can add these names manually. Restart the dashboard and watcher after editing. Keep the secrets on the server.
+In the release candidate, **Overview → Connect a mailbox** starts read-only consent in the owner's browser. Each enabled provider needs its own web OAuth registration. In `.secrets/mailbox/providers.env`, set each provider's values from the same registration. Existing installations can add these names manually. Restart the dashboard and watcher after editing. Keep the secrets on the server.
 
 | Provider | Registration and delegated access | Client ID and secret | Callback path |
 |---|---|---|---|
 | Gmail | [Google web application](https://developers.google.com/identity/protocols/oauth2/web-server) with the Gmail API and `gmail.readonly` | `GMAIL_WEB_CLIENT_ID`, `GMAIL_WEB_CLIENT_SECRET` | `/api/account/oauth/gmail/callback` |
 | Personal Outlook.com or Hotmail | [Microsoft web application](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow) supporting personal accounts with `Mail.Read` and offline access | `HOTMAIL_WEB_CLIENT_ID`, `HOTMAIL_WEB_CLIENT_SECRET` | `/api/account/oauth/hotmail/callback` |
+| [Microsoft 365 work or school](#microsoft-365-work-or-school-setup) | Single-tenant Entra Web app with delegated `Mail.Read` and offline access | `MICROSOFT365_TENANT_ID`, `MICROSOFT365_WEB_CLIENT_ID`, `MICROSOFT365_WEB_CLIENT_SECRET` | `/api/account/oauth/microsoft365/callback` |
 
 Register the full redirect URI by appending the path to the exact dashboard origin, including any nondefault port. For example, a dashboard at `https://mail.example.org` uses `https://mail.example.org/api/account/oauth/gmail/callback` for Google. Existing [desktop connections](#publisher-and-administrator-setup) continue to use their own registrations. Missing web credentials leave that dashboard connector unavailable.
 
-1. Choose **Connect Gmail** or **Connect Outlook.com**. Confirm read-only access at the provider in the same browser profile within five minutes. If you cancel, sign out or restart the dashboard during consent, start again from Integrations.
+1. Choose **Connect Gmail**, **Connect Outlook.com** for personal mail or **Connect Microsoft 365** for work or school. Confirm read-only access at the provider in the same browser profile within five minutes. If you cancel, sign out or restart the dashboard during consent, start again from Integrations.
 2. Return to Integrations. Verify **Private review storage**. The initial scope includes the provider's Inbox and the last 30 UTC days with a fixed start date. A localized name is fine. Open **Configure** to change folders or dates.
 3. Select the mailbox under **Workspace settings → Action Items access**. Save and confirm the selection. The watcher handles sync, or use **Sync now** on the mailbox card. Open **Action Items** and check a request against its cited passage. Use **Open original** for the provider's copy.
 
 [Simulated connection and timing evidence](validation.md#managed-browser-onboarding)
+
+### Microsoft 365 work or school setup
+
+**Pilot candidate under review.** Use an organization-approved Exchange Online test mailbox in Microsoft's global cloud. Confirm that the organization permits read access, local processing, the selected inference destination, retention and backups. The model can see selected text after best-effort redaction. A Web app registration alone does not establish that approval.
+
+1. Back up the installation, then [start the local services](#start-the-local-services) on the reviewed build. `npm run mailbox:up` applies the database migrations. The candidate requires migration 053 and `DASHBOARD_MODE=accounts`. Verify the HTTPS dashboard and the configured `DASHBOARD_ORIGIN` before consent.
+2. In the [Microsoft Entra admin center](https://entra.microsoft.com/), open **Entra ID → App registrations → New registration** in the mailbox directory. Choose **Accounts in this organizational directory only**. Use a dedicated registration for this pilot. [Register an app](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app)
+3. Under **Authentication**, add a **Web** redirect using the exact dashboard origin and `/api/account/oauth/microsoft365/callback`. For a dashboard at `https://mail.example.org`, enter `https://mail.example.org/api/account/oauth/microsoft365/callback`. Keep the personal Outlook.com callback on its own registration. [Configure a redirect](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri)
+4. Under **API permissions**, choose **Microsoft Graph → Delegated permissions → Mail.Read**. Remove unrelated permissions such as the default `User.Read` from this dedicated app. Semality requests [offline access](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-offline_access-scope) during sign-in. Follow the directory's consent policy. The connector needs no send, write, shared-mail or application permission. [Delegated Mail.Read](https://learn.microsoft.com/en-us/graph/permissions-reference#mailread)
+5. In the server's private `.secrets/mailbox/providers.env` file, set `MICROSOFT365_TENANT_ID` to **Directory (tenant) ID** and `MICROSOFT365_WEB_CLIENT_ID` to **Application (client) ID**. Both must be GUIDs. Under **Certificates & secrets**, create a client secret and immediately save its **Value** as `MICROSOFT365_WEB_CLIENT_SECRET`. The Object ID and Secret ID cannot substitute for these values. Keep the file owner-only, out of version control, logs and chat. [Microsoft credential guidance](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-credentials)
+6. Restart the dashboard and watcher. Sign in to Semality and use **Integrations → Connect Microsoft 365**. Complete any Microsoft verification in that browser. Confirm the selected Inbox, history and rolling retention in **Configure**. The initial 30-day window has a fixed start. Set a rolling limit if required.
+7. Choose **Set up Action Items**, select Microsoft 365 alongside any personal mailboxes to keep, and confirm. Open **Action Items** to complete key setup if prompted. Start **Sync now** or allow the watcher to run. Check the first review and **Open original** against the intended work account. [Live pilot checks](validation.md#microsoft-365-work-mail-pilot)
+
+**Manage access.** Deselect Microsoft 365 to stop new work review processing and withdraw queue access. Existing encrypted items remain subject to retention. **Disconnect** removes the local mailbox, saved reviews and refresh credential. Revoke Microsoft consent separately when retiring the integration. These steps leave the original messages at Microsoft. A provider response of `invalid_grant` on sync or folder discovery also clears the affected local connection. A later connection needs new consent and a new Action Items grant.
+
+**Troubleshooting.** For **Setup needed**, check all three values and restart both processes. For a failed sign-in, check the redirect, expiry, consent policy, mailbox licensing and organization sign-in logs. Keep sign-in codes and raw callback URLs private. Rotate a secret on the same registration before expiry. Changing the directory or application prevents reuse of the stored refresh credential. Restore the original registration or deliberately disconnect and reconnect.
 
 ## Set up indexed Gmail for the Tasks pilot
 
@@ -244,7 +265,7 @@ In account mode, sign in to the dashboard and select your mailboxes in **Workspa
 
 For a standalone local review, issue a credential with `npm run mailbox:review -- issue gmail` and paste it into [the local Action Items queue](http://127.0.0.1:3472/review/). Use `hotmail` for a connected personal Outlook.com mailbox. Each issue replaces the preceding credential and its scope. `npm run mailbox:review -- revoke` withdraws access. Private mailboxes in this mode use a review passphrase that stays in the browser. Another browser can use the same passphrase and a valid review credential.
 
-**Open original** opens the conversation in Gmail or the message in Outlook.com using your provider session. **View conversation** shows excerpts from the messages this review can read in the same conversation, newest first. In the sample workspace, **Open original** opens the full fictional email in a separate sample mailbox tab. Disconnecting the final private mailbox also retires its encrypted key from the active database.
+**Open original** opens the conversation in Gmail or the message in Outlook on the web using your provider session. **View conversation** shows excerpts from the messages this review can read in the same conversation, newest first. In the sample workspace, **Open original** opens the full fictional email in a separate sample mailbox tab. Disconnecting the final private mailbox also retires its encrypted key from the active database.
 
 Upgrading the schema preserves existing indexed mailboxes. To convert one intentionally, run `npm run mailbox -- private-review gmail --replace-local-index` (substitute `hotmail` for Outlook.com). This atomically deletes the mailbox's existing indexed text, terms, vectors and jobs from the active database and resets its sync cursor. The worker reimports from the provider once a public key is registered. Existing backups follow their own retention policy. [Storage decision](decisions/0005-zero-access-review-storage.md)
 

@@ -1819,24 +1819,71 @@ test("an owner confirms each app grant and can replace or revoke the one-time cr
   assert.equal((await (await page.request.get(demo.origin + "/api/workspace/state")).json()).applications.length, 0);
 });
 
-test("managed onboarding from browser consent through the first cited Action Item", { timeout: 90_000 }, async t => {
+for (const providerName of ["Gmail", "Microsoft 365"])
+test(providerName + " managed onboarding from browser consent through the first cited Action Item", { timeout: 90_000 }, async t => {
+  const work = providerName === "Microsoft 365";
+  const directory = randomUUID(), client = randomUUID();
+  const authority = "https://login.microsoftonline.com/" + directory + "/oauth2/v2.0/";
+  const webLink = "https://outlook.office365.com/owa/?ItemID=fictional&viewmodel=ReadMessageItem";
+  const scope = work ? "https://graph.microsoft.com/Mail.Read offline_access" : "https://www.googleapis.com/auth/gmail.readonly";
+  let analyzed = 0;
+  const detector = createHttpServer((req, res) => {
+    assert.equal(req.url, "/analyze");
+    req.resume();
+    analyzed++;
+    res.writeHead(200, { "content-type": "application/json" }).end("[]");
+  }).listen(0, "127.0.0.1");
+  await once(detector, "listening");
+  t.after(() => detector.close());
+  const endpoint = detector.address();
+  assert.ok(endpoint && typeof endpoint === "object");
   const demo = await openAccountsDemo({
-    env: { GMAIL_WEB_CLIENT_ID: "synthetic-google", GMAIL_WEB_CLIENT_SECRET: "synthetic-secret" },
-    mail: { provider: "gmail", messages: [{ id: "18a0000123456789", subject: SUBJECT, body: BODY, hours: 3 }] },
+    env: work ? { MICROSOFT365_TENANT_ID: directory, MICROSOFT365_WEB_CLIENT_ID: client,
+      MICROSOFT365_WEB_CLIENT_SECRET: "synthetic-work", PRESIDIO_URL: "http://127.0.0.1:" + endpoint.port + "/analyze" }
+      : { GMAIL_WEB_CLIENT_ID: "synthetic-google", GMAIL_WEB_CLIENT_SECRET: "synthetic-secret" },
+    mail: work ? undefined : { provider: "gmail", messages: [{ id: "18a0000123456789", subject: SUBJECT, body: BODY, hours: 3 }] },
     embedded: { fixtureAttention: true },
   });
   t.after(demo.close);
   const real = fetch;
-  let exchanges = 0;
+  let exchanges = 0, refreshes = 0;
+  const receivedDateTime = new Date(Date.now() - 3 * 3600_000).toISOString();
   t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
     const url = new URL(input);
     if (url.hostname === "127.0.0.1") return real(input, init);
-    assert.equal(url.href, "https://oauth2.googleapis.com/token");
-    assert.equal(new URLSearchParams(String(init?.body)).get("code"), "fictional");
-    exchanges++;
+    if (work && url.origin === "https://graph.microsoft.com") {
+      assert.equal(init?.method, "GET");
+      assert.equal(new Headers(init.headers).get("authorization"), "Bearer synthetic-access");
+      const inbox = { id: "box", displayName: "Posteingang", isHidden: false };
+      const message = { id: "fictional", parentFolderId: "box", receivedDateTime };
+      const path = url.pathname;
+      if (path === "/v1.0/me/mailFolders/inbox") return Response.json(inbox);
+      if (/^\/v1\.0\/me\/mailFolders\/(deleteditems|junkemail|searchfolders)$/.test(path))
+        return Response.json({ id: path.split("/").at(-1) });
+      if (path === "/v1.0/me/mailFolders") return Response.json({ value: [{ ...inbox, parentFolderId: "root", childFolderCount: 0 }] });
+      if (path === "/v1.0/me/mailFolders/box/messages/delta")
+        return Response.json({ value: [message], "@odata.deltaLink": url.origin + path + "?$deltatoken=checkpoint" });
+      if (path === "/v1.0/me/messages") {
+        assert.equal(url.searchParams.get("$select"), "id");
+        return Response.json({ value: [{ id: message.id }] });
+      }
+      if (path === "/v1.0/me/messages/fictional") return Response.json(message);
+      assert.equal(path, "/v1.0/me/mailFolders/box/messages/fictional");
+      return Response.json({ ...message, conversationId: "thread", isRead: false, webLink,
+        subject: SUBJECT, body: { contentType: "text", content: BODY } });
+    }
+    assert.equal(url.href, work ? authority + "token" : "https://oauth2.googleapis.com/token");
+    const params = new URLSearchParams(String(init?.body));
+    if (work && params.get("grant_type") === "refresh_token") {
+      assert.equal(params.get("refresh_token"), "synthetic-refresh");
+      refreshes++;
+    } else {
+      assert.equal(params.get("code"), "fictional");
+      exchanges++;
+    }
     return Response.json({
       access_token: "synthetic-access", refresh_token: "synthetic-refresh", token_type: "Bearer",
-      scope: "https://www.googleapis.com/auth/gmail.readonly",
+      scope,
     });
   });
   const browser = await chromium.launch();
@@ -1848,13 +1895,13 @@ test("managed onboarding from browser consent through the first cited Action Ite
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.origin === demo.origin) return route.continue();
-    if (url.origin !== "https://accounts.google.com") {
+    if (work ? url.origin + url.pathname !== authority + "authorize" : url.origin !== "https://accounts.google.com") {
       errors.push("Unexpected browser request");
       return route.abort();
     }
     const redirect = new URL(url.searchParams.get("redirect_uri")!);
-    assert.equal(redirect.href, demo.origin + "/api/account/oauth/gmail/callback");
-    assert.equal(url.searchParams.get("scope"), "https://www.googleapis.com/auth/gmail.readonly");
+    assert.equal(redirect.href, demo.origin + "/api/account/oauth/" + (work ? "microsoft365" : "gmail") + "/callback");
+    assert.equal(url.searchParams.get("scope"), scope);
     const state = url.searchParams.get("state")!;
     assert.match(state, /^[A-Za-z0-9_-]{43}$/);
     await route.fulfill({
@@ -1877,13 +1924,22 @@ test("managed onboarding from browser consent through the first cited Action Ite
   const link = (name: string) => page.getByRole("link", { name, exact: true }).click();
   const button = (name: string) => page.getByRole("button", { name, exact: true }).click();
   await page.getByRole("link", { name: /Connect a mailbox/ }).click();
+  const workButton = page.getByRole("button", { name: "Connect Microsoft 365" });
+  await workButton.waitFor();
+  assert.equal(await workButton.isEnabled(), work);
+  if (work) {
+    await page.setViewportSize({ width: 375, height: 812 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.getByRole("button", { name: "Connect Outlook.com" }).waitFor();
+  }
   const enrolled = performance.now();
   const consent = async (decision: "Approve" | "Deny") => {
-    await button("Connect Gmail");
+    await button("Connect " + providerName);
     const modal = page.getByRole("dialog");
     await modal.getByText(/last 30 days of your Inbox/).waitFor();
+    if (work) await modal.getByText(/organization approves/).waitFor();
     const popup = context.waitForEvent("page");
-    await modal.getByRole("link", { name: /Continue to Gmail/ }).click();
+    await modal.getByRole("link", { name: "Continue to " + providerName }).click();
     const provider = await popup;
     const approve = provider.getByRole("link", { name: decision });
     await approve.waitFor();
@@ -1904,19 +1960,39 @@ test("managed onboarding from browser consent through the first cited Action Ite
   const approved = await consent("Approve");
   await page.getByText("Private review storage", { exact: true }).waitFor();
   assert.equal(exchanges, 1);
-  await button("Sync now");
-  await page.locator("#notice").filter({ hasText: /sync (completed|is running)/ }).waitFor();
-  await link("Workspace settings");
-  await page.getByRole("checkbox", { name: "Gmail", exact: true }).check();
+  const sync = async () => {
+    await button("Sync now");
+    await page.locator("#notice").filter({ hasText: /sync (completed|is running)/ }).waitFor();
+  };
+  if (work) {
+    assert.equal(await page.getByRole("button", { name: "Sync now" }).count(), 0);
+    assert.equal(refreshes, 0);
+    await link("Set up Action Items");
+    await page.setViewportSize({ width: 1280, height: 900 });
+  } else {
+    await sync();
+    await link("Workspace settings");
+  }
+  await page.getByRole("checkbox", { name: providerName, exact: true }).check();
   await button("Save mailbox access");
+  if (work) await page.getByRole("dialog").getByText(/configured model can see selected work mail/).waitFor();
   await button("Update access");
   await page.locator("#notice").filter({ hasText: /updated/i }).waitFor();
+  if (work) {
+    await link("Integrations");
+    await sync();
+  }
   await link("Action Items");
   const review = page.locator("#review-pane");
   await review.locator("#rows .row").filter({ hasText: SUBJECT }).click();
   await review.locator("blockquote.evidence").filter({ hasText: BODY }).waitFor();
+  if (work) await review.locator(".mail-preview .full-body").filter({ hasText: BODY }).waitFor();
   const source = await review.getByRole("link", { name: "Open original" }).getAttribute("href");
-  assert.equal(source, "https://mail.google.com/mail/#all/18a0000123456789");
+  assert.equal(source, work ? webLink : "https://mail.google.com/mail/#all/18a0000123456789");
+  if (work) {
+    assert.equal(refreshes, 2, "one sync and one owner-requested preview");
+    assert.equal(analyzed, 2);
+  }
   const cited = performance.now();
   assert.deepEqual(errors, []);
   t.diagnostic(JSON.stringify({ chromium: browser.version(), messages: 1, simulatedProvider: true,

@@ -34,12 +34,16 @@ import { MailboxOwner } from "../src/workspace/owner.ts";
 import * as store from "../src/workspace/store.ts";
 import * as identity from "../src/identity/store.ts";
 import * as org from "../src/identity/organizations.ts";
-import { connectMailbox, ensureOwner, MailSource } from "../src/mailbox-sync.ts";
+import { connectMailbox, ensureOwner, MailSource, syncMailbox, workspaceMailboxScope } from "../src/mailbox-sync.ts";
+import { changeApplication } from "../src/workspace/applications.ts";
+import { sendTrainingExample, trainingConsent, trainingStatus } from "../src/workspace/training.ts";
+import { Attention } from "../src/attention.ts";
+import { assess, modelReviewVersion } from "../src/review/triage.js";
 import { failure, GatewayError } from "../src/errors.ts";
 import { writeConnection } from "../src/inference/system-provider.ts";
-import { withInferenceCheck } from "../src/services.ts";
+import { Content, withInferenceCheck } from "../src/services.ts";
 import { encrypt } from "../src/privacy.ts";
-import { reviewPrincipal } from "../src/review-grant.ts";
+import { reviewPrincipal, rotateReviewCredential } from "../src/review-grant.ts";
 import { reviewKey } from "../src/review-keys.ts";
 import { authenticate } from "../src/search.ts";
 
@@ -761,6 +765,89 @@ test(
         await rejected;
       }
       assert.equal(await runA(identity.connectionExists(legacy.tenant, "hotmail")), false);
+    });
+
+    await t.test("Microsoft 365 pauses on withdrawal and keeps private work mail out of secondary uses", async () => {
+      const { tenant, owner, key } = await seedWorkspace(runA, runApi);
+      const user = await addUser(runA, "work.owner");
+      await runA(identity.mapWorkspace(user.id, tenant, owner));
+      const session = await addSession(runA, user.id);
+      const ownerScope = { tenant, principalId: owner, key, hash: null };
+      const o = { tenant, key, token: "" };
+      const grant = (...providers: string[]) => runB(rotateReviewCredential(tenant, owner, "issue", providers));
+      const work = "microsoft365";
+      let revoked = false, reads = 0, reviews = 0;
+      const source = MailSource.of({
+        authorize: () => Effect.die("Native work sign-in"),
+        refresh: (_, token, kind) => {
+          assert.equal(kind, "web");
+          assert.equal(token, "work-refresh");
+          return revoked ? failure(401, "oauth_grant_invalid") : Effect.succeed({ accessToken: "test", refreshToken: undefined });
+        },
+        listFolders: () => Effect.succeed([{ id: "box", name: "Posteingang" }]),
+        readPage: () => Effect.promise(async () => {
+          if (++reads === 1) await grant("gmail");
+          return { complete: true, cursor: "synthetic-delta", changes: [{
+            kind: "upsert" as const, id: "work-message", thread: "sample", folderIds: ["box"], names: [],
+            receivedAt: new Date(Date.now() - 3600_000).toISOString(), subject: "Fictional work review",
+            body: "Please confirm the booking today.", webLink: "https://outlook.office.com/owa/?ItemID=fictional",
+          }] };
+        }),
+        sanitize: (subject, body) => Effect.succeed({ subject, body }),
+      });
+      const run = <A, E>(effect: Effect.Effect<A, E, Sql | MailSource | Content | MailboxOwner>) => runA(effect.pipe(
+        Effect.provideService(MailSource, source), Effect.provideService(MailboxOwner, ownerScope),
+        Effect.provideService(Content, { key, model: "fixture", dimensions: 1, embed: () => Effect.die("Work embedding") }),
+        Effect.provideService(Attention, mail => {
+          reviews++;
+          return Effect.succeed({ ...assess(mail), version: modelReviewVersion });
+        }),
+      ));
+      const web = { confirm: identity.confirmMailboxSession(session, tenant, owner, Date.now() + 60_000),
+        accessToken: "synthetic", refreshToken: "work-refresh" };
+      await assert.rejects(run(connectMailbox(work)), e => refused(e, 400, "private_web_mailbox_required"));
+      await assert.rejects(run(connectMailbox(work, "inbox", undefined, undefined, "indexed", undefined, web)),
+        e => refused(e, 400, "private_web_mailbox_required"));
+      const id = await run(connectMailbox(work, "inbox", undefined, undefined, "private", undefined, web));
+      const scheduled = async () => (await runWriter(identity.accountConnections())).some(c => c.tenant === tenant && c.provider === work);
+      assert.equal(await scheduled(), false);
+      await assert.rejects(runB(query(db => db`UPDATE mailbox_connections SET oauth_client_kind='native' WHERE account_id=${id}`)),
+        pgRefusal(/mailbox_web_provider/));
+      await assert.rejects(runB(query(db => db`UPDATE accounts SET review_principal=NULL WHERE id=${id}`)),
+        pgRefusal(/microsoft365_private/));
+      const saved = () => runB(query(db => db<{id:string; envelope:string}>`SELECT id,envelope FROM private_review_items WHERE account_id=${id}`));
+      await grant("gmail", work);
+      assert.equal(await scheduled(), true);
+      await assert.rejects(run(syncMailbox(work)), e => refused(e, 409, "review_grant_required"));
+      assert.equal(await scheduled(), false);
+      assert.equal(reviews, 0);
+      assert.equal((await saved()).length, 0);
+      await grant("gmail", work);
+      await run(syncMailbox(work));
+      const [review] = await saved();
+      assert.equal(reviews, 1);
+      assert.doesNotMatch(review.envelope, /Fictional work review|outlook\.office|confirm the booking/);
+      assert.equal((await runB(query(db => db`SELECT 1 FROM messages WHERE account_id=${id}`))).length, 0);
+      const task = { id: randomUUID(), name: "All mail", provider: "any", read_filter: "any", days: 7, enabled: true, cadence: "manual" };
+      assert.equal((await runA(store.countTaskMatches(key, tenant, task))).matches, 1, "only the seeded Gmail item");
+      const orgRow = await runA(org.createOrganization("Work test", user.id, actor.id));
+      const shared = await runA(store.saveTask(org.organizationScope(orgRow, key), { ...task, id: undefined, read: "any" }));
+      await assert.rejects(runA(org.orgAction({ ...orgRow, role: "owner" }, user, {
+        action: "task.source.authorize", taskId: shared.id, version: "1", accountId: id,
+      }, key)), e => refused(e, 404, "account_unavailable"));
+      await assert.rejects(run(changeApplication(o, { action: "application.save", name: "Test", days: 1,
+        readMessages: true, accounts: [{ id, version: "1" }] }, Effect.void)), e => refused(e, 409, "application_scope_changed"));
+      const collector = { scope: "personal:" + tenant, url: "http://127.0.0.1:1/examples", destination: "test", policy: "test", token: "test" };
+      await runA(trainingConsent(o, collector, { enabled: true, policy: "test" }));
+      const consent = (await runA(trainingStatus(o, collector)))!.consent;
+      await assert.rejects(run(sendTrainingExample(o, collector, { approved: true, source: "mailbox", consent, id: randomUUID(),
+        accountId: id, messageId: review.id, input: "fictional", emailType: "correspondence", label: "attention", priority: "high",
+        recommendedAction: "reply" })), e => refused(e, 403, "training_source_ineligible"));
+      revoked = true;
+      await assert.rejects(run(workspaceMailboxScope(work)), e => refused(e, 401, "oauth_grant_invalid"));
+      assert.equal(await runB(identity.connectionExists(tenant, work)), false);
+      assert.equal((await saved()).length, 0);
+      assert.equal(await runB(identity.connectionExists(tenant, "gmail")), true);
     });
 
     await t.test(

@@ -39,6 +39,7 @@ import {
   sourceStillCurrent,
 } from "../identity/organizations.ts";
 import { createWebOAuth } from "../identity/web-oauth.ts";
+import { mailboxProviders, microsoft365Configured } from "../providers/oauth.ts";
 import { reviewPrincipal } from "../review-grant.ts";
 import * as store from "./store.ts";
 import { changeApplication } from "./applications.ts";
@@ -194,8 +195,8 @@ export function createManagedDashboard(opts: ManagedOptions) {
     GET: { ...routes.routes.GET },
     POST: { ...routes.routes.POST },
   };
-  mounted.GET["/api/account/oauth/gmail/callback"] = webOAuth.callback("gmail");
-  mounted.GET["/api/account/oauth/hotmail/callback"] = webOAuth.callback("hotmail");
+  for (const provider of mailboxProviders)
+    mounted.GET[`/api/account/oauth/${provider}/callback`] = webOAuth.callback(provider);
   mounted.POST["/api/account/oauth/connect"] = (req, res) => workspaceActions(req, res, true);
   // Organization endpoints mount in both modes so a disabled deployment answers
   // organization_unavailable rather than not_found.
@@ -252,6 +253,7 @@ export function createManagedDashboard(opts: ManagedOptions) {
       sample: false,
       account: { username: principal.username, role: principal.role },
       workspace: mapping.tenant,
+      microsoft365Configured: await run(microsoft365Configured),
       connections,
     });
   }
@@ -261,7 +263,7 @@ export function createManagedDashboard(opts: ManagedOptions) {
     const body = fieldObject(await readBody(req));
     const { o, scope, mapping } = await personal(principal.id);
     if (body.action === "mailbox.connect") {
-      const provider = store.choice(body.provider, ["gmail", "hotmail"] as const);
+      const provider = store.choice(body.provider, mailboxProviders);
       return json(res, 200, await webOAuth.start(req, res, scope, provider));
     }
     if (connectOnly) throw failure(400, "unknown_action");
@@ -554,7 +556,9 @@ export function createManagedDashboard(opts: ManagedOptions) {
                 "code" in err
               ? failure(502, String(err.code))
               : failure(500, "workspace_unavailable");
-        if (!res.headersSent) json(res, problem.status, { code: problem.code });
+        // A provider refusing its refresh token does not end the dashboard session.
+        if (!res.headersSent && problem.code === "oauth_grant_invalid") json(res, 409, { code: "reauthorize" });
+        else if (!res.headersSent) json(res, problem.status, { code: problem.code });
         else res.end();
       }
     },

@@ -2,6 +2,20 @@
 
 The account dashboard resolves personal workspace access, deployment administration and organization membership separately. The RBAC reference covers how a request acquires its scope, where PostgreSQL enforces ownership and when an existing session loses access. [Dashboard roles and permissions](rbac.md)
 
+## Planned Microsoft 365 work and school connection
+
+Use a separate `microsoft365` mailbox in the signed-in owner's private workspace. Allow one organizational Exchange Online mailbox alongside Gmail and personal Outlook.com. Migration 053 will permit the new provider only for a web client and private storage. Leave existing connections, keys and personal Microsoft consent on the consumers authority. No desktop or application-only sign-in for work mail.
+
+The operator configures one Entra directory ID, web application ID and client secret in private provider settings. Pin the directory and client for the full authorization attempt and inside the encrypted refresh credential. [Microsoft refresh tokens can cross tenants](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens). On a registration mismatch, stop before dispatch and preserve the connection for recovery. Allow secret rotation for the same registration. Use the directory GUID for both Microsoft identity endpoints and an exact Web redirect at `/api/account/oauth/microsoft365/callback`. Reuse the short-lived owner session, cookie, state, PKCE and commit checks. Keep codes, credentials and provider errors out of logs and redirects.
+
+Request delegated Graph `Mail.Read` and `offline_access`. Read only through `/me` on the global Graph endpoint. Reuse the well-known Inbox lookup, owner-selected folders, history, retention, delta replay and removal handling. Isolate checkpoints by account and provider. Follow [ADR 0005](decisions/0005-zero-access-review-storage.md) for encrypted reviews and links to Outlook on the web. Require an explicit Action Items grant. Explain model processing before consent. Exclude work mail from indexing, application reads, training, organization sharing and scheduled count deliveries, including pre-existing all-provider tasks.
+
+When the review grant is absent, skip that work account during watcher discovery, show that it awaits access and count it as paused in operator health. Check the live grant again for manual and automatic imports, including before a model call and when committing a page. Withdrawal is an intentional pause. Keep rolling expiry independent of sync.
+
+Keep provider sign-in failures distinct from dashboard session expiry. The managed API should request mailbox reauthorization without signing the user out. An interaction challenge or changed registration must leave the encrypted grant in place. Preserve the existing local purge on a definitive invalid refresh grant during sync or folder discovery. Verify the provider on both saved and live preview links.
+
+Test both Microsoft registrations together, registration changes, authorization denial, narrowed scopes, checkpoint replay and disconnect with synthetic mail. Gate the live pilot on organization approval for the exact data path, an owner sign-in on the registered HTTPS origin and verification of access removal. [Roadmap and acceptance criteria](roadmap.md#1a-microsoft-365-work-and-school-mail)
+
 ## Planned checks for provider changes, conversation edits and evidence
 
 Use the same HTTP check for background and on-demand classification and for document and query embeddings. Migration 052 lets the writer and API take a shared lock on the singleton settings row without permission to change it. Reread the destination under this lock. Release it and any worker locks as soon as the HTTP request starts. Test both orders with separate database connections.

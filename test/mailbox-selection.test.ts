@@ -27,6 +27,13 @@ test("original links require an authenticated revision and the matching mail pro
   assert.equal(openOriginal(key, "gmail", "T/A/M/1", box), null);
   assert.equal(openOriginal(key, "hotmail", "T/A/M/2", box), null);
   assert.equal(openOriginal(key, "hotmail", "T/A/M/1", null), null);
+  for (const host of ["outlook.office.com", "outlook.office365.com"]) {
+    const work = "https://" + host + "/owa/?ItemID=sample";
+    assert.equal(providerOriginal("microsoft365", "id", work), work);
+  }
+  for (const link of [url, "https://outlook.office.com.example/owa/", "http://outlook.office.com/mail/",
+    "https://user@outlook.office.com/mail/", "https://outlook.office.com/redirect", "https://outlook.office.com:8443/mail/"])
+    assert.equal(providerOriginal("microsoft365", "id", link), null);
   assert.equal(providerOriginal("gmail", "id/?#"), "https://mail.google.com/mail/#all/id%2F%3F%23");
   for (const link of [undefined, "http://outlook.live.com/owa/", "https://outlook.live.com.example/owa/",
     "https://user@outlook.live.com/owa/", "https://outlook.live.com:8080/owa/", "https://outlook.live.com/redirect"])

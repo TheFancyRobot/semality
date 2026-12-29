@@ -13,6 +13,7 @@ import {
   workspaceMailboxScope,
 } from "../mailbox-sync.ts";
 import { reviewPrincipal, rotateReviewCredential } from "../review-grant.ts";
+import { mailboxProviders } from "../providers/oauth.ts";
 import { readThreadReviews, readThreadForMessage } from "./thread-reviews.ts";
 import { runMailboxSummary } from "./summaries.ts";
 import {
@@ -50,8 +51,7 @@ export function personalActions(deps: {
     effect: Effect.Effect<A, E, WorkspaceEnv | MailboxOwner>,
   ) => run(scoped(effect, owner), signal);
   return async function action(f: store.Fields, request: AbortSignal) {
-    const provider = () =>
-      store.choice(f.provider, ["gmail", "hotmail"] as const);
+    const provider = () => store.choice(f.provider, mailboxProviders);
     const id = () => store.identifier(f.id);
     const account = () => store.identifier(f.accountId);
     const message = () => store.identifier(f.messageId);
@@ -88,11 +88,9 @@ export function personalActions(deps: {
         return run(sendTrainingExample(o, collector, f));
       case "review.grant": {
         const providers = f.providers;
-        if (!Array.isArray(providers) || providers.length > 2)
+        if (!Array.isArray(providers) || providers.length > mailboxProviders.length)
           throw failure(400, "invalid_option");
-        const chosen = providers.map((p) =>
-          store.choice(p, ["gmail", "hotmail"] as const),
-        );
+        const chosen = providers.map((p) => store.choice(p, mailboxProviders));
         return own(grantReviewFor(o, owner.principalId, chosen));
       }
       case "mailbox.sync.start":

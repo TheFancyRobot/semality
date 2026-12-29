@@ -1,4 +1,5 @@
 import { cachedCard, saveCard, expireOldCards } from "./queue-cache.js";
+import { originalURL } from "./original.js";
 import { el, icon, button, empty, setText, setAttribute } from "./dom.js";
 import { createQueueList } from "./queue-list.js";
 import { activeRequest, conversationReviewState, conversationKey, messageSections } from "./conversation.js";
@@ -130,11 +131,12 @@ export function mountReview(root) {
       subject.textContent = preview.subject || "(No subject)";
       sender.textContent = "From " + (preview.sender || "unknown sender");
       if (actions && preview.original) {
-        const url = new URL(preview.original);
-        if (url.protocol === "https:" && ["mail.google.com","outlook.live.com","outlook.office.com","outlook.office365.com"].includes(url.hostname)) {
+        const provider = ui.accounts.find(a => a.accountId === item.ref.accountId)?.provider;
+        const url = originalURL(provider, preview.original);
+        if (url) {
           const existing = actions.querySelector(".open-original");
           const link = existing ?? el("a","button outline open-original","Open original");
-          link.href = url.href; link.target = "_blank"; link.rel = "noopener noreferrer";
+          link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer";
           if (!existing) { link.append(icon("external-link",true)); actions.prepend(link); }
         }
       }
@@ -227,7 +229,7 @@ export function mountReview(root) {
     });
   const keyOf = (ref) => ref.accountId + "/" + ref.messageId;
   const providerName = (p) =>
-    ({ gmail: "Gmail", hotmail: "Outlook.com", synthetic: "Sample inbox" })[p] ??
+    ({ gmail: "Gmail", hotmail: "Outlook.com", microsoft365: "Microsoft 365", synthetic: "Sample inbox" })[p] ??
     "Mailbox";
 
   const views = [
@@ -438,7 +440,7 @@ export function mountReview(root) {
       original =
         ui.sample
           ? "/review/sample-original/" + encodeURIComponent(ref.messageId)
-          : keyring.originalURL(source.provider, source.original);
+          : originalURL(source.provider, source.original);
     }
     const item = {
       ...analysis,

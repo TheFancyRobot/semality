@@ -11,6 +11,7 @@ import { SqlClient } from "effect/sql";
 import { failure } from "../errors.ts";
 import { reviewPrincipal, rotateReviewCredential } from "../review-grant.ts";
 import { identifier } from "../workspace/store.ts";
+import { workAwaitingReview } from "../workspace/owner.ts";
 import type { GlobalRole } from "./rbac.ts";
 
 export type { GlobalRole } from "./rbac.ts";
@@ -738,7 +739,8 @@ export const accountConnections = () =>
     FROM user_workspaces u JOIN user_accounts a ON a.id=u.user_id
     JOIN workspaces w ON w.tenant_id=u.tenant_id
     JOIN mailbox_connections c ON c.tenant_id=u.tenant_id
-    WHERE a.disabled_at IS NULL ORDER BY c.tenant_id,c.provider`;
+    WHERE a.disabled_at IS NULL AND (c.tenant_id,c.account_id) NOT IN (${workAwaitingReview(db)})
+    ORDER BY c.tenant_id,c.provider`;
   });
 export const liveMapping = (tenant: string) =>
   Effect.gen(function* () {

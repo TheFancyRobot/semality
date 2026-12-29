@@ -42,7 +42,7 @@ import {
   workspaceMailboxScope,
   updateMailboxScope,
 } from "../mailbox-sync.ts";
-import { type Provider } from "../providers/oauth.ts";
+import { mailboxProviders, type Provider } from "../providers/oauth.ts";
 import * as store from "./store.ts";
 import { changeApplication } from "./applications.ts";
 import { deliver, type DeliveryRequest } from "./webhooks.ts";
@@ -168,7 +168,7 @@ export function validDashboardGate(
   path = (req.url ?? "").split("?")[0] ?? "",
 ): boolean {
   if (!managedHost(req, config)) return false;
-  if (/^\/api\/account\/oauth\/(?:gmail|hotmail)\/callback$/.test(path))
+  if (mailboxProviders.some(p => path === `/api/account/oauth/${p}/callback`))
     return req.method === "GET";
   const publicDocument = path === "/" || path === "/dashboard" ||
     path === "/review/" || path === "/review/index.html" ||

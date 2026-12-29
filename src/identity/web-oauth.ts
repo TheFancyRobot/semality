@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { failure } from "../errors.ts";
 import { connectMailbox } from "../mailbox-sync.ts";
-import { webAuthorizeUrl, webExchange, webRedirectUri, type Provider } from "../providers/oauth.ts";
+import { mailboxProviders, webAuthorizeUrl, webExchange, webRedirectUri, type Provider } from "../providers/oauth.ts";
 import { scoped, type Runner } from "../workspace/actions.ts";
 import type { OwnerScope } from "../workspace/owner.ts";
 import { constantTimeEquals, isOpaqueToken, opaqueToken, parseSessionCookie, sha256Digest, type IdentityConfig } from "./auth.ts";
@@ -11,6 +11,7 @@ import { confirmMailboxSession, connectionExists } from "./store.ts";
 type Pending = {
   digest: Buffer;
   binding: string;
+  registration: string;
   scope: OwnerScope;
   verifier: string;
   session: Buffer;
@@ -35,7 +36,7 @@ export function createWebOAuth(config: IdentityConfig, run: Runner) {
   }
   function connections(tenant: string) {
     const result: Record<string, { active: true }> = {};
-    for (const provider of ["gmail", "hotmail"] as const) {
+    for (const provider of mailboxProviders) {
       const row = pending.get(key(tenant, provider));
       if (row && row.expires > Date.now()) result[provider] = { active: true };
     }
@@ -48,20 +49,22 @@ export function createWebOAuth(config: IdentityConfig, run: Runner) {
     if (await run(connectionExists(scope.tenant, provider)))
       throw failure(409, "already_connected");
     const state = opaqueToken();
+    const verifier = randomBytes(32).toString("base64url");
+    const { url, binding: registration } = await run(webAuthorizeUrl(provider, {
+      redirectUri: webRedirectUri(provider, config.origin),
+      state,
+      verifier,
+    }));
     const row: Pending = {
       digest: sha256Digest(state),
       binding: opaqueToken(),
+      registration,
       scope,
-      verifier: randomBytes(32).toString("base64url"),
+      verifier,
       session,
       expires: Date.now() + 5 * 60_000,
       exchanging: false,
     };
-    const url = await run(webAuthorizeUrl(provider, {
-      redirectUri: webRedirectUri(provider, config.origin),
-      state,
-      verifier: row.verifier,
-    }));
     await run(confirmSession(row));
     const id = key(scope.tenant, provider);
     if (pending.get(id)?.exchanging) throw failure(409, "connection_in_progress");
@@ -97,6 +100,7 @@ export function createWebOAuth(config: IdentityConfig, run: Runner) {
         code: codes[0],
         redirectUri: webRedirectUri(provider, config.origin),
         verifier: match.verifier,
+        binding: match.registration,
       }));
       await run(confirm);
       await run(scoped(connectMailbox(provider, "inbox", undefined, undefined, "private", undefined,

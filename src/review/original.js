@@ -11,12 +11,9 @@ export function originalURL(provider, value) {
     )
       return url.href;
     if (
-      provider === "hotmail" &&
-      [
-        "outlook.live.com",
-        "outlook.office.com",
-        "outlook.office365.com",
-      ].includes(url.hostname) &&
+      (provider === "hotmail" || provider === "microsoft365") &&
+      ((provider === "hotmail" && url.hostname === "outlook.live.com") ||
+        ["outlook.office.com", "outlook.office365.com"].includes(url.hostname)) &&
       /^\/(?:owa|mail)(?:\/|$)/i.test(url.pathname)
     )
       return url.href;

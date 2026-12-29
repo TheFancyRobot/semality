@@ -20,7 +20,7 @@ export function retryDelay(provider: Provider, result: Exit.Exit<unknown, unknow
   if (Exit.isSuccess(result)) return 60;
   const error = Cause.squash(result.cause);
   const code = safeError(error);
-  if (!["not_connected_or_sync_busy", "review_key_required", "workspace_managed"].includes(code))
+  if (!["not_connected_or_sync_busy", "review_key_required", "review_grant_required", "workspace_managed"].includes(code))
     console.error(provider, code);
   return error && typeof error === "object" && "retryAfterSeconds" in error &&
     typeof error.retryAfterSeconds === "number"

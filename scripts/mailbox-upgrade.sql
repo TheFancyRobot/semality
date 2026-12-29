@@ -191,4 +191,9 @@ SELECT to_regprocedure('public.lock_inference_settings()') IS NULL AS needs_infe
 \if :needs_inference_dispatch
 \i /docker-entrypoint-initdb.d/052-inference-dispatch.sql
 \endif
+SELECT NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.mailbox_connections'::regclass
+  AND conname='mailbox_web_provider') AS needs_microsoft365 \gset
+\if :needs_microsoft365
+\i /docker-entrypoint-initdb.d/053-microsoft365.sql
+\endif
 SELECT pg_advisory_unlock(861275413);

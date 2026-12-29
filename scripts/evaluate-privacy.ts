@@ -77,10 +77,11 @@ const cases: { subject: string; body: string; names?: string[]; secrets: Record<
   {
     subject: "Dashboard configuration",
     body: "GMAIL_WEB_CLIENT_SECRET=MailboxSecretMarker\nHOTMAIL_WEB_CLIENT_SECRET='OutlookSecretMarker'\n"
+      + "MICROSOFT365_WEB_CLIENT_SECRET='WorkSecretMarker~+&='\n"
       + "INFERENCE_PROXY_TOKEN=ProxyMarker\nEMBEDDING_API_KEY=ModelKeyMarker\n"
       + JSON.stringify({ client_secret: 'quoted" ValueMarker', access_token: "AccessKeyMarker", amount: "$52.76" })
       + "\nDue 2026-12-23",
-    secrets: { gmail: "MailboxSecretMarker", outlook: "OutlookSecretMarker", proxy: "ProxyMarker",
+    secrets: { gmail: "MailboxSecretMarker", outlook: "OutlookSecretMarker", microsoft365: "WorkSecretMarker", proxy: "ProxyMarker",
       inference: "ModelKeyMarker", client: "ValueMarker", access: "AccessKeyMarker" },
     facts: ["$52.76", "2026-12-23"],
   },
