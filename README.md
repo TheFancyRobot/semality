@@ -85,12 +85,16 @@ This slice supports a top-ranked paged search, keyword/semantic/hybrid modes, da
 - Generic email classification supports custom multi-label taxonomies, explicit uncertainty, corrections and versioned reprocessing. Inference is configurable per task. Retrieval and keyword search remain available during inference outages. Application-specific interpretation, including receipt identification and spending analysis, belongs to consuming applications.
 - Self-hosting requires no gateway vendor account. One deployment can serve multiple tenants. The hosted design uses the same services with managed key custody, tenant quotas and operational isolation.
 - The future paid SaaS must support an independent SOC 2 examination. Build the shared product controls and their evidence hooks into the open-source foundation. The hosted operator owns the production controls, evidence and examination. Report scope and timing require a separate hosted-product decision.
-- The first public release pairs the self-hosted gateway with a small personal application offering a daily attention list, triage using 14 default categories, message and thread summaries, and drafts for review. Measure setup time, accuracy and reliability from the first pilot. A thin inbox integration and a priced pilot follow. A full desktop client is optional. Mailbox writes, billing infrastructure, enterprise SSO, IMAP, attachment content indexing and outbound webhooks are outside the initial release. Choose an open-source license before publication.
+- The first public release pairs the self-hosted gateway with a small personal application offering a daily attention list, triage using 14 default categories, message and thread summaries, and drafts for review. Measure setup time, accuracy and reliability from the first pilot. A thin inbox integration and a priced pilot follow. A full desktop client is optional. Mailbox writes, billing infrastructure, enterprise SSO, IMAP, attachment content indexing and outbound webhooks are outside the initial release.
 
 ## Decisions for architecture sign-off
 
-The agreed product scope and current implementation state are tracked in [the roadmap](docs/roadmap.md). The provider-policy interpretation, supported Gmail retention window, license, and benchmark targets still need owner disposition.
+The agreed product scope and current implementation state are tracked in [the roadmap](docs/roadmap.md). The provider-policy interpretation, supported Gmail retention window, and benchmark targets still need owner disposition.
 
 The implementation above covers a local self-hosted preview. The [roadmap](docs/roadmap.md) and documents below describe the broader v1 scope and its remaining release gates.
 
 [Local email categorization, search filters, and operator commands](docs/classification.md)
+
+## License
+
+Semality is licensed under the [Apache License 2.0](LICENSE). Bundled fonts, icons and third-party code retain their own license notices.
