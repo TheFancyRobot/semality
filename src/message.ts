@@ -137,15 +137,20 @@ const readMessages = (
       Effect.gen(function* () {
         const { actor, canRead } = yield* messageAccess(token, review);
         if (!canRead) return yield* failure(403, "missing_capability");
+        // Start with the bounded references even before PostgreSQL has import statistics.
         const rows = yield* db<StoredMessage>`
         SELECT ${cache ? queueRevision(db,false) : db`NULL`} AS cache_revision,m.account_id,m.id,m.thread_id,m.received_at::text AS received,m.revision,m.payload,m.category_labels,
           a.provider,m.original_box,m.attention_box,m.attention_policy,CASE WHEN m.label_principal=${actor.principal_id} THEN m.reviewed_labels END AS reviewed_labels
-        FROM messages m JOIN accounts a ON (a.tenant_id,a.id)=(m.tenant_id,m.account_id)
-        WHERE m.tenant_id=${actor.tenant_id} AND (m.account_id,m.id) IN
-          (SELECT (r->>'accountId')::uuid,(r->>'messageId')::uuid FROM jsonb_array_elements(${JSON.stringify(refs)}::jsonb) r)
-          AND EXISTS (SELECT FROM members x JOIN access_grants g USING (tenant_id,account_id,collection_id)
-            WHERE (x.tenant_id,x.account_id,x.message_id)=(m.tenant_id,m.account_id,m.id)
-            AND g.principal_id=${actor.principal_id} AND g.read_messages)`;
+        FROM (SELECT DISTINCT (r->>'accountId')::uuid AS account_id,(r->>'messageId')::uuid AS id
+              FROM jsonb_array_elements(${JSON.stringify(refs)}::jsonb) r) requested
+        CROSS JOIN LATERAL (
+          SELECT * FROM messages m
+          WHERE (m.tenant_id,m.account_id,m.id)=(${actor.tenant_id},requested.account_id,requested.id)
+            AND EXISTS (SELECT FROM members x JOIN access_grants g USING (tenant_id,account_id,collection_id)
+              WHERE (x.tenant_id,x.account_id,x.message_id)=(m.tenant_id,m.account_id,m.id)
+              AND g.principal_id=${actor.principal_id} AND g.read_messages)
+          LIMIT 1
+        ) m JOIN accounts a ON (a.tenant_id,a.id)=(m.tenant_id,m.account_id)`;
         const sources = [];
         for (const row of rows) {
           const identity = [

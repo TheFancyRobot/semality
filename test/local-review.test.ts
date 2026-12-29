@@ -113,6 +113,12 @@ test("local review credentials rotate, revoke and disclose only explicitly redac
     method:"POST",headers:headers(token),body:JSON.stringify([{accountId:fixture.account,messageId:fixture.receipt}]),
   });
   const [card] = await (await cards(current)).json();
+  const ref = { accountId: fixture.account, messageId: fixture.receipt };
+  const duplicate = await fetch(base + "/v1/review/cards", {
+    method: "POST", headers: headers(current),
+    body: JSON.stringify([ref, ref, { ...ref, accountId: randomUUID() }]),
+  });
+  assert.deepEqual(await duplicate.json(), [card]);
   assert.equal(card.review.kind,"decision");
   assert.equal(card.sourceVersion,first.sourceVersion);
   assert.equal(card.body,undefined);

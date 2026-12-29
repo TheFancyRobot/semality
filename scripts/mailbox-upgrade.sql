@@ -163,4 +163,5 @@ SELECT to_regclass('public.application_clients') IS NULL AS needs_application_gr
 \if :needs_application_grants
 \i /docker-entrypoint-initdb.d/045-application-grants.sql
 \endif
+\i /docker-entrypoint-initdb.d/046-member-message.sql
 SELECT pg_advisory_unlock(861275413);

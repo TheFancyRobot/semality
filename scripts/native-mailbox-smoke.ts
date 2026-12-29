@@ -56,6 +56,7 @@ import { decrypt } from "../src/privacy.ts";
 import { localId } from "../src/mail-projection.ts";
 import { verifyGmailReport } from "./gmail-report-smoke.ts";
 import { verifyReportWorkerBurst } from "./report-worker-smoke.ts";
+import { benchmarkMailbox } from "./mailbox-benchmark.ts";
 import {
   weeklyBillsMail,
   weeklyBillsParaphrase,
@@ -1256,6 +1257,8 @@ gateway_writer = pool_size=2
         await Promise.all([second.dispose(), dashboard.dispose()]);
       }
     }
+    if (process.argv.includes("--benchmark"))
+      await benchmarkMailbox((job, signal) => writer.runPromise(job, { signal }), base, realFetch);
   } finally {
     await client.close();
     if (api.server.listening) await api.close();
