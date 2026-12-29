@@ -101,6 +101,9 @@ export const prepareChange = (
   });
 export type LocalChange = Effect.Success<ReturnType<typeof prepareChange>>;
 
+export const sealOriginal = (key: Buffer, identity: string, link: string) =>
+  seal(key, "original/" + identity, Buffer.from(link));
+
 export function openOriginal(key: Buffer, provider: string, identity: string, box: string | null) {
   if (!box) return null;
   try {
@@ -152,7 +155,7 @@ export const storeChange = (
       ON CONFLICT (tenant_id,account_id,message_id) DO UPDATE SET folder_keys=excluded.folder_keys,seen_version=excluded.seen_version`;
     const identity = [tenant, account, change.id].join("/") + "/";
     const link = change.clean.redacted ? providerOriginal(provider, change.providerMessage, change.webLink) : null;
-    const linkBox = (revision: number) => link && seal(content.key, "original/" + identity + revision, Buffer.from(link));
+    const linkBox = (revision: number) => link && sealOriginal(content.key, identity + revision, link);
     if (
       old &&
       old.thread_id === change.thread &&

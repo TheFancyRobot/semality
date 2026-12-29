@@ -4,7 +4,7 @@ import { modelReviewVersion } from "./review/triage.js";
 import { createHash, randomUUID } from "node:crypto";
 import { Cause, Config, Context, Effect, Exit, Layer, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { type Content, failure, GatewayError } from "./services.ts";
+import { Content, failure, GatewayError } from "./services.ts";
 import { encrypt, decrypt } from "./privacy.ts";
 import {
   authorize,
@@ -13,7 +13,8 @@ import {
   type Provider,
 } from "./providers/oauth.ts";
 import { GmailImportPace, gmailImportPacer, MailboxError, readPage, listFolders, readOriginalPreview } from "./providers/mailbox.ts";
-import { prepareChange, storeChange, folderKeys, localId } from "./mail-projection.ts";
+import { prepareChange, storeChange, folderKeys, localId, sealOriginal } from "./mail-projection.ts";
+import { originalURL } from "./review/original.js";
 import { reviewPrincipal } from "./review-grant.ts";
 import {
   activeRecipient,
@@ -865,19 +866,27 @@ export const mailboxPreview = (tenant:string, account:string, message:string, re
   if (!w) return yield* failure(404,"preview_unavailable");
   if (reportFolders !== undefined && op.principalId !== w.owner_id) return yield* failure(404,"preview_unavailable");
   const principal = reportFolders !== undefined ? w.owner_id : reviewPrincipal(tenant,w.owner_id);
-  const access = db<{ provider:Provider; received:string; folder_keys:string[]; folder_selection_box:string|null; since:string|null; version:string }>`
+  const access = db<{
+    provider: Provider; received: string; folder_keys: string[]; folder_selection_box: string | null;
+    since: string | null; version: string; credential: string; revision: string; indexed: boolean; missing: boolean;
+  }>`
     SELECT c.provider, item.received_at::text AS received,item.folder_keys,c.folder_selection_box,
+      p.token_hash AS credential,item.revision::text,item.indexed,item.missing,
       to_char(retained_history_start(a.history_since,a.retention_days),'YYYY-MM-DD') AS since,c.folder_version::text AS version FROM mailbox_connections c
     JOIN accounts a ON (a.tenant_id,a.id)=(c.tenant_id,c.account_id)
     JOIN access_grants g ON (g.tenant_id,g.account_id,g.collection_id)=(c.tenant_id,c.account_id,c.collection_id)
+    JOIN principals p ON (p.tenant_id,p.id)=(g.tenant_id,g.principal_id)
     JOIN LATERAL (
-      SELECT i.received_at,i.folder_keys FROM private_review_items i WHERE i.tenant_id=c.tenant_id
+      SELECT i.received_at,i.folder_keys,i.revision,false AS indexed,false AS missing
+      FROM private_review_items i WHERE i.tenant_id=c.tenant_id
         AND i.account_id=c.account_id AND i.collection_id=c.collection_id AND i.principal_id=${principal} AND i.id=${message}
       UNION ALL
-      SELECT m.received_at, mf.folder_keys FROM members b JOIN messages m ON (m.tenant_id,m.account_id,m.id)=(b.tenant_id,b.account_id,b.message_id)
+      SELECT m.received_at,mf.folder_keys,m.revision,true,m.original_box IS NULL AND m.projection_redacted AND m.projection_revision=m.revision
+      FROM members b JOIN messages m ON (m.tenant_id,m.account_id,m.id)=(b.tenant_id,b.account_id,b.message_id)
       LEFT JOIN mailbox_message_folders mf ON (mf.tenant_id,mf.account_id,mf.message_id)=(m.tenant_id,m.account_id,m.id)
       WHERE (b.tenant_id,b.account_id,b.collection_id)=(c.tenant_id,c.account_id,c.collection_id) AND b.message_id=${message}
-    ) item ON true WHERE c.tenant_id=${tenant} AND c.account_id=${account} AND g.principal_id=${principal} AND g.read_messages`;
+    ) item ON true WHERE c.tenant_id=${tenant} AND c.account_id=${account} AND g.principal_id=${principal} AND g.read_messages
+      AND c.tenant_id NOT IN (${disabledWorkspaces(db)})`;
   const [row] = yield* access;
   if (!row) return yield* failure(404,"preview_unavailable");
   const currentSelection = unpackSelection(op.key,tenant,account,row.folder_selection_box);
@@ -889,7 +898,17 @@ export const mailboxPreview = (tenant:string, account:string, message:string, re
     id => localId(op.key,account,"message",id) === message, selection,
     folder => selection?.includes(folder) ?? !!row.folder_keys?.includes(localId(op.key,account,"folder",folder)),
     row.since ? Date.parse(row.since+"T00:00:00Z") : null);
-  const [current] = yield* access;
-  if (!current || current.version !== row.version) return yield* failure(404,"preview_unavailable");
-  return preview;
+  const current = db`SELECT * FROM (${access}) a WHERE a.version=${row.version} AND a.credential=${row.credential}
+    AND a.indexed=${row.indexed} AND a.revision=${row.revision} AND a.received=${row.received}`;
+  const original = originalURL(row.provider, preview.original);
+  // Repair a pre-044 link only from a preview already requested by the owner.
+  const box = original && row.missing && reportFolders === undefined
+    ? sealOriginal((yield* Content).key, [tenant, account, message, row.revision].join("/"), original) : null;
+  const [allowed] = yield* box ? db`WITH permitted AS (${current}), repaired AS (
+      UPDATE messages SET original_box=${box} WHERE tenant_id=${tenant} AND account_id=${account}
+        AND id=${message} AND revision=${row.revision} AND original_box IS NULL
+        AND projection_redacted AND projection_revision=revision AND EXISTS (SELECT FROM permitted WHERE missing)
+    ) SELECT 1 FROM permitted` : current;
+  if (!allowed) return yield* failure(404,"preview_unavailable");
+  return { ...preview, original };
 });

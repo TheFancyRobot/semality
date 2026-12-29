@@ -140,6 +140,7 @@ Run `npm test` for these synthetic H5 and H8 regressions in the candidate.
 
 | Change during processing | Observed result |
 |---|---|
+| Rotate review access while an owner preview fetches an original | The caller gets `preview_unavailable` and the link stays empty. Only a valid owner preview can repair the old indexed link. An unverified projection and a scheduled report both leave it empty. |
 | Disconnect while an Outlook.com fixture page is in flight | The returned page never reaches the sanitizer. Gmail remains connected. |
 | Expire one of two indexed messages while both are leased | Only the remaining source reaches the model. Its assessment commits. |
 | Change the configured provider after a first pass or remove a conversation's read grant | The second reader receives no request. A separate withdrawal during a summary withholds the completed output. |

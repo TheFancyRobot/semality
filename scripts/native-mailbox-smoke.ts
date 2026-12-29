@@ -47,6 +47,7 @@ import {
   editMailboxHistory,
   expireMail,
   disconnectMailbox,
+  mailboxPreview,
   mailboxStatus,
   syncMailbox,
 } from "../src/mailbox-sync.ts";
@@ -833,6 +834,17 @@ gateway_writer = pool_size=2
       );
     }
     assert.equal(count, providerCalls);
+    // A pre-044 indexed message gets its link on an owner preview only.
+    await writer.runPromise(configureReviewGrant("issue", ["gmail"]));
+    await writer.runPromise(Effect.gen(function* () {
+      const db = yield* SqlClient.SqlClient;
+      yield* db`UPDATE messages SET original_box=NULL WHERE id=${gmail.messageId}`;
+      const preview = yield* mailboxPreview(owner.tenant, gmail.accountId, gmail.messageId);
+      assert.equal(preview.original, message.citation.url);
+      const [row] = yield* db`SELECT original_box FROM messages WHERE id=${gmail.messageId}`;
+      assert.ok(row.original_box && !String(row.original_box).includes("old-gmail"));
+    }));
+    await writer.runPromise(configureReviewGrant("revoke", []));
     const bare = await realFetch(base + "/v1/search", {
       method: "POST",
       headers: { "content-type": "application/json" },

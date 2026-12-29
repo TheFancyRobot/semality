@@ -6,10 +6,13 @@ import { openDashboardDemo } from "../scripts/dashboard-demo.ts";
 import {
   connectMailbox,
   disconnectMailbox,
+  ensureOwner,
+  mailboxPreview,
   syncMailbox,
 } from "../src/mailbox-sync.ts";
 import { localId } from "../src/mail-projection.ts";
 import { grantReview } from "../src/workspace/store.ts";
+import { scopedOwner } from "../src/workspace/owner.ts";
 import { SummarySelector, summarize } from "../src/tasks/summarize.ts";
 import { runMailboxSummary, runThreadAttention } from "../src/workspace/summaries.ts";
 
@@ -84,6 +87,65 @@ test("a selected passage can lower certainty without implying a new assignment",
   assert.deepEqual(Object.fromEntries(result.points.map(p => [p.messageId, p.role])), {
     0: "unclear", 1: "unclear", 2: "request", 3: "request", 4: "request",
   });
+});
+
+test("an authorized preview can repair an old indexed citation without rewriting mail", async t => {
+  let link = "https://example.invalid/not-an-original";
+  let afterLookup = async () => {};
+  const demo = await openDashboardDemo(0, {
+    background: false, fixtureAttention: true,
+    preview: (_provider, _token, _received, matches) => Effect.promise(async () => {
+      assert.ok(matches("1"));
+      await afterLookup();
+      return { subject: "Private preview", text: "Preview only", sender: "Sender", formatted: null, original: link };
+    }),
+  });
+  t.after(demo.close);
+  const { tenant, token, key } = demo.o;
+  await demo.run(disconnectMailbox("gmail"));
+  const account = await demo.run(connectMailbox("gmail", undefined, ["INBOX"], undefined, "indexed"));
+  await demo.run(grantReview(demo.o, ["gmail"]));
+  await demo.run(syncMailbox("gmail"));
+  const message = localId(key, account, "message", "1");
+  const read = () => fetch(`http://127.0.0.1:${demo.gatewayPort}/v1/accounts/${account}/messages/${message}`,
+    { headers: { authorization: "Bearer " + token } }).then(r => { assert.equal(r.status, 200); return r.json(); });
+  const preview = () => demo.run(mailboxPreview(tenant, account, message));
+  const saved = () => demo.run(Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    const [row] = yield* db`SELECT m.revision,m.payload,m.terms::text,m.category_labels,c.cursor_box,c.folder_version
+      FROM messages m JOIN mailbox_connections c USING (tenant_id,account_id) WHERE m.id=${message}`;
+    return row;
+  }));
+  await demo.run(Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    yield* db`UPDATE messages SET original_box=NULL,category_labels=ARRAY['order'] WHERE id=${message}`;
+  }));
+  const before = await saved();
+  assert.equal((await preview()).original, null);
+  assert.equal((await read()).citation, undefined);
+  link = "https://mail.google.com/mail/#all/1";
+  await preview();
+  assert.deepEqual((await read()).citation, { provider: "gmail", url: link });
+  assert.deepEqual(await saved(), before);
+  await demo.run(Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    const run = Effect.runPromiseWith(yield* Effect.context<SqlClient.SqlClient>());
+    yield* db`UPDATE messages SET original_box=NULL,projection_redacted=false WHERE id=${message}`;
+    yield* mailboxPreview(tenant, account, message);
+    assert.equal((yield* db`SELECT original_box FROM messages WHERE id=${message}`)[0].original_box, null);
+    yield* db`UPDATE messages SET projection_redacted=true WHERE id=${message}`;
+    const principalId = yield* ensureOwner;
+    yield* mailboxPreview(tenant, account, message, null).pipe(
+      Effect.provide(scopedOwner({ tenant, key, principalId })),
+    );
+    assert.equal((yield* db`SELECT original_box FROM messages WHERE id=${message}`)[0].original_box, null);
+    afterLookup = () => run(grantReview(demo.o, ["gmail"]));
+    const result = yield* Effect.result(mailboxPreview(tenant, account, message));
+    assert.equal(result._tag, "Failure");
+    assert.ok("code" in result.failure && result.failure.code === "preview_unavailable");
+    const [row] = yield* db`SELECT original_box FROM messages WHERE id=${message}`;
+    assert.equal(row.original_box, null);
+  }));
 });
 
 test("withdrawal withholds the summary and stops a second thread reader", async (t) => {
