@@ -142,7 +142,22 @@ Recovery limits, consistent with [ADR 0005](decisions/0005-zero-access-review-st
 - Existing review passphrases still open the keys they originally protected. In **Security**, an account with an older key can rotate the recovery phrase to link it to saved reviews. After the phrase opens reviews in a fresh browser, use **Retire old review passphrase** to replace the old wrap without changing the saved reviews.
 - Saved reviews stay zero-access. Restoring the key opens the same saved ciphertext. If all working unlock methods are lost, the operator and database backups cannot recover the reviews. Keep a copy of the backup phrase available in case you lose your account password.
 
-Provider sign-in in account mode uses operator-registered first-party web OAuth clients (`GMAIL_WEB_CLIENT_ID`/`GMAIL_WEB_CLIENT_SECRET`, `HOTMAIL_WEB_CLIENT_ID`/`HOTMAIL_WEB_CLIENT_SECRET` in the provider settings; configured as pairs, with the callback URI `<DASHBOARD_ORIGIN>/api/account/oauth/<provider>/callback`). A missing pair leaves that connector unavailable with setup guidance; it never falls back to another registration. Existing native-CLI credentials keep refreshing with their original registration.
+### Connect from the account dashboard
+
+In the release candidate, **Overview → Connect a mailbox** starts read-only consent in the owner's browser. Each enabled provider needs a web OAuth registration. In `.secrets/mailbox/providers.env`, set both values from the same registration. Existing installations can add these names manually. Restart the dashboard and watcher after editing. Keep the secrets on the server.
+
+| Provider | Registration and delegated access | Client ID and secret | Callback path |
+|---|---|---|---|
+| Gmail | [Google web application](https://developers.google.com/identity/protocols/oauth2/web-server) with the Gmail API and `gmail.readonly` | `GMAIL_WEB_CLIENT_ID`, `GMAIL_WEB_CLIENT_SECRET` | `/api/account/oauth/gmail/callback` |
+| Personal Outlook.com or Hotmail | [Microsoft web application](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow) supporting personal accounts with `Mail.Read` and offline access | `HOTMAIL_WEB_CLIENT_ID`, `HOTMAIL_WEB_CLIENT_SECRET` | `/api/account/oauth/hotmail/callback` |
+
+Register the full redirect URI by appending the path to the exact dashboard origin, including any nondefault port. For example, a dashboard at `https://mail.example.org` uses `https://mail.example.org/api/account/oauth/gmail/callback` for Google. Existing [desktop connections](#publisher-and-administrator-setup) continue to use their own registrations. Missing web credentials leave that dashboard connector unavailable.
+
+1. Choose **Connect Gmail** or **Connect Outlook.com**. Confirm read-only access at the provider in the same browser profile within five minutes. If you cancel, sign out or restart the dashboard during consent, start again from Integrations.
+2. Return to Integrations. Verify **Private review storage**. The initial scope includes the provider's Inbox and the last 30 UTC days with a fixed start date. A localized name is fine. Open **Configure** to change folders or dates.
+3. Select the mailbox under **Workspace settings → Action Items access**. Save and confirm the selection. The watcher handles sync, or use **Sync now** on the mailbox card. Open **Action Items** and check a request against its cited passage. Use **Open original** for the provider's copy.
+
+[Simulated connection and timing evidence](validation.md#managed-browser-onboarding)
 
 ## Set up indexed Gmail for the Tasks pilot
 

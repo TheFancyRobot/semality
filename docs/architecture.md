@@ -2,6 +2,14 @@
 
 The account dashboard resolves personal workspace access, deployment administration and organization membership separately. The RBAC reference covers how a request acquires its scope, where PostgreSQL enforces ownership and when an existing session loses access. [Dashboard roles and permissions](rbac.md)
 
+## Planned first mailbox connection
+
+Both managed dashboard entry points will parse the request once and use only the selected provider's registered web client. Keep one short-lived attempt per personal workspace and provider in the dashboard process. Bind the single-use state and PKCE verifier to the initiating session and a separate callback cookie. Expose only whether consent is pending. A denied, replayed or expired callback must not link a mailbox. Recheck the active session, owner and workspace inside the connection transaction after provider access. Callback redirects must omit provider data.
+
+Use the initial read-only access token to select Gmail's system label or the folder returned by [Microsoft Graph's well-known Inbox name](https://learn.microsoft.com/en-us/graph/api/resources/mailfolder?view=graph-rest-1.0). Save only that selection, 30 days of history, the encrypted refresh credential and its client type for private reviews. A missing Inbox stops setup. The local desktop flow keeps its own registration and uses the same Inbox lookup. Confirm connection from persisted mailbox state. Exercise both HTTP flows with simulated providers and measure a clean browser connection through the first cited request separately from live provider acceptance.
+
+After the provider redirects, signal the initiating tab over the existing account channel without sending account or consent data. It will fetch mailbox state directly and check again on focus. Keep polling as a fallback. An expired attempt or denial must not produce a connected notice.
+
 ## Message storage and search boundary
 
 New private review mailboxes keep original mail at the provider and encrypt saved review items for the owner's browser. The server-side searchable corpus described below applies to indexed self-hosted mailboxes. [Zero-access review storage decision](decisions/0005-zero-access-review-storage.md)

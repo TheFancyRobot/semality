@@ -45,8 +45,6 @@ import {
 import { type Provider } from "../providers/oauth.ts";
 import * as store from "./store.ts";
 import { changeApplication } from "./applications.ts";
-import { attachWebOAuth } from "./managed.ts";
-import { webClientAvailable } from "../providers/oauth.ts";
 import { deliver, type DeliveryRequest } from "./webhooks.ts";
 
 type Env = Content | SqlClient.SqlClient | MailSource;
@@ -271,14 +269,7 @@ export function createWorkspace(
     void run(
       connectMailbox(
         provider,
-        (folders) => {
-          const inbox = folders.find(
-            (f) => f.id === "INBOX" || f.name.toLowerCase() === "inbox",
-          );
-          return inbox
-            ? Effect.succeed([inbox.id])
-            : failure(400, "inbox_unavailable");
-        },
+        "inbox",
         undefined,
         undefined,
         "private",
@@ -591,22 +582,6 @@ export async function startPersonalDashboard() {
       run: run as never,
       storageKey: Buffer.from(storage, "hex"),
     });
-    // Account-mode mailbox sign-in needs operator-registered web clients; when a
-    // pair is absent that connector stays unavailable instead of falling back.
-    const webReady = (
-      await Promise.all(
-        ["gmail", "hotmail"].map((provider) =>
-          run(webClientAvailable(provider as never) as never),
-        ),
-      )
-    ).some(Boolean);
-    if (webReady)
-      attachWebOAuth(app, {
-        config,
-        run: run as never,
-        gatewayPort: Number(process.env.PORT ?? 3472),
-        storageKey: Buffer.from(storage, "hex"),
-      });
     try {
       await listen(app.server, config.port);
       app.startJobs();

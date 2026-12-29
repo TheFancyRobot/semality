@@ -63,7 +63,8 @@ if (!existsSync(root)) {
     );
     save(
       "providers.env",
-      `# Google desktop app\nGMAIL_CLIENT_ID=\nGMAIL_CLIENT_SECRET=\n# Microsoft public client for personal accounts\nHOTMAIL_CLIENT_ID=\nOAUTH_CALLBACK_PORT=${callbackPort}\n`,
+      `# Google desktop app\nGMAIL_CLIENT_ID=\nGMAIL_CLIENT_SECRET=\n# Microsoft public client for personal accounts\nHOTMAIL_CLIENT_ID=\nOAUTH_CALLBACK_PORT=${callbackPort}\n` +
+      "# Dashboard web apps (configure each provider as a pair)\nGMAIL_WEB_CLIENT_ID=\nGMAIL_WEB_CLIENT_SECRET=\nHOTMAIL_WEB_CLIENT_ID=\nHOTMAIL_WEB_CLIENT_SECRET=\n",
     );
     renameSync(stage, root);
   } finally {

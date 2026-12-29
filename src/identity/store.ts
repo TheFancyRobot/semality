@@ -704,6 +704,21 @@ export const mappedOwners = () =>
     JOIN workspaces w ON w.tenant_id=u.tenant_id
     WHERE a.disabled_at IS NULL ORDER BY u.tenant_id,u.user_id`;
   });
+// Run again in the connection transaction after the last provider request.
+// Sign-out and workspace reassignment serialize with the credential write.
+export const confirmMailboxSession = (session: Buffer, tenant: string, owner: string | null, expires: number) =>
+  Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    const [live] = yield* db`SELECT 1 FROM user_sessions s
+      JOIN user_accounts a ON a.id=s.user_id
+      JOIN user_workspaces u ON u.user_id=s.user_id
+      JOIN workspaces w ON w.tenant_id=u.tenant_id
+      WHERE s.digest=${session} AND s.expires_at>clock_timestamp() AND a.disabled_at IS NULL
+        AND s.last_seen_at>clock_timestamp()-interval '30 minutes'
+        AND u.tenant_id=${tenant} AND w.owner_id=${owner}
+      FOR SHARE`.pipe(Effect.mapError(() => failure(503, "workspace_unavailable")));
+    if (!live || expires <= Date.now()) return yield* failure(401, "account_session_required");
+  });
 // Provider sign-in refuses an already-connected workspace before starting a
 // browser redirect.
 export const connectionExists = (tenant: string, provider: string) =>

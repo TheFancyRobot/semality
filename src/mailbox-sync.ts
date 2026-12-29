@@ -140,14 +140,16 @@ export const unpackSelection = (
 
 export const connectMailbox = (
   provider: Provider,
-  choose?: FolderChooser,
+  choose?: FolderChooser | "inbox",
   directSelection?: FolderSelection,
   since?: string | null,
   storage: "private" | "indexed" = "private",
   prompt?: (url: string) => void,
-  // The kind is persisted so later refreshes keep using the same registration.
-  kind: ClientKind = "native",
-  suppliedRefresh?: string,
+  web?: {
+    accessToken: string;
+    refreshToken: string;
+    confirm: Effect.Effect<void, GatewayError, SqlClient.SqlClient>;
+  },
 ) =>
   Effect.gen(function* () {
     yield* mailboxRedactionEnabled;
@@ -160,29 +162,25 @@ export const connectMailbox = (
     const start = since === undefined ? historyStartForDays(30) : since;
     if (start !== null && !validHistoryDate(start))
       return yield* failure(400, "invalid_history_start");
-    // Account mode supplies the refresh token already exchanged by the dashboard
-    // web client; the CLI and legacy installs run the native loopback flow.
-    let refreshToken =
-      suppliedRefresh ?? (yield* source.authorize(provider, prompt));
+    const kind = web ? "web" : "native";
+    let refreshToken = web?.refreshToken ?? (yield* source.authorize(provider, prompt));
     let selection: FolderSelection = null;
-    const pick: FolderChooser | undefined =
-      directSelection === undefined
-        ? choose
-        : () => Effect.succeed(directSelection);
     if (directSelection === null || directSelection?.length === 0) {
       selection = directSelection;
-    } else if (pick) {
-      const tokens = yield* source.refresh(provider, refreshToken);
+    } else if (choose || directSelection) {
+      const tokens = web ?? (yield* source.refresh(provider, refreshToken, kind));
       refreshToken = tokens.refreshToken ?? refreshToken;
-      const folders = yield* source.listFolders(provider, tokens.accessToken);
-      selection = yield* checkCatalog(yield* pick(folders, null), folders);
+      const folders = yield* source.listFolders(provider, tokens.accessToken, choose === "inbox" && !directSelection);
+      if (choose === "inbox" && !directSelection && folders.length !== 1)
+        return yield* failure(400, "inbox_unavailable");
+      const ids = directSelection ?? (typeof choose === "function" ? yield* choose(folders, null) : [folders[0].id]);
+      selection = yield* checkCatalog(ids, folders);
     }
     const account = randomUUID(),
       collection = randomUUID();
-    if (kind !== "native" && kind !== "web")
-      return yield* failure(400, "invalid_option");
     yield* db.withTransaction(
       Effect.gen(function* () {
+        if (web) yield* web.confirm;
         const key = yield* refreshKey(op.key, true);
         const box = encrypt(key, [op.tenant, account, "refresh"].join("/"), {
           subject: "", body: refreshToken,

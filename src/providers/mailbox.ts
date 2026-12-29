@@ -8,6 +8,7 @@ import {
   folderListUrl,
   graphCursor,
   graphFolderRef,
+  graphInbox,
   newRound,
   maxGraphFolders,
   maxInventoryPages,
@@ -913,9 +914,16 @@ const inventoryPage = (token: string, scan: Inventory, names: boolean) =>
 export const listFolders = (
   provider: Provider,
   accessToken: string,
+  inboxOnly = false,
 ): Effect.Effect<readonly { id: string; name: string }[], MailboxError> =>
   provider === "gmail"
-    ? gmailCatalog(accessToken)
+    ? gmailCatalog(accessToken).pipe(Effect.map(labels =>
+        inboxOnly ? labels.filter(label => label.id === "INBOX") : labels))
+    : inboxOnly
+    ? get(graphBase + "/mailFolders/inbox?$select=id,displayName,isHidden", accessToken, immutable).pipe(
+        Effect.flatMap(value => decode(graphInbox, value)),
+        Effect.map(folder => folder.isHidden ? [] : [{ id: folder.id, name: folder.displayName }]),
+      )
     : Effect.gen(function* () {
         let work: Inventory = yield* startGraphInventory(accessToken);
         const paths = new Map<string, string>();

@@ -1818,3 +1818,108 @@ test("an owner confirms each app grant and can replace or revoke the one-time cr
   await edit.waitFor({ state: "detached" });
   assert.equal((await (await page.request.get(demo.origin + "/api/workspace/state")).json()).applications.length, 0);
 });
+
+test("managed onboarding from browser consent through the first cited Action Item", { timeout: 90_000 }, async t => {
+  const demo = await openAccountsDemo({
+    env: { GMAIL_WEB_CLIENT_ID: "synthetic-google", GMAIL_WEB_CLIENT_SECRET: "synthetic-secret" },
+    mail: { provider: "gmail", messages: [{ id: "18a0000123456789", subject: SUBJECT, body: BODY, hours: 3 }] },
+    embedded: { fixtureAttention: true },
+  });
+  t.after(demo.close);
+  const real = fetch;
+  let exchanges = 0;
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.hostname === "127.0.0.1") return real(input, init);
+    assert.equal(url.href, "https://oauth2.googleapis.com/token");
+    assert.equal(new URLSearchParams(String(init?.body)).get("code"), "fictional");
+    exchanges++;
+    return Response.json({
+      access_token: "synthetic-access", refresh_token: "synthetic-refresh", token_type: "Bearer",
+      scope: "https://www.googleapis.com/auth/gmail.readonly",
+    });
+  });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  context.setDefaultTimeout(12_000);
+  const errors: string[] = [];
+  context.on("page", p => p.on("pageerror", error => errors.push(error.message)));
+  await context.route("**/*", async route => {
+    const url = new URL(route.request().url());
+    if (url.origin === demo.origin) return route.continue();
+    if (url.origin !== "https://accounts.google.com") {
+      errors.push("Unexpected browser request");
+      return route.abort();
+    }
+    const redirect = new URL(url.searchParams.get("redirect_uri")!);
+    assert.equal(redirect.href, demo.origin + "/api/account/oauth/gmail/callback");
+    assert.equal(url.searchParams.get("scope"), "https://www.googleapis.com/auth/gmail.readonly");
+    const state = url.searchParams.get("state")!;
+    assert.match(state, /^[A-Za-z0-9_-]{43}$/);
+    await route.fulfill({
+      contentType: "text/html",
+      body: `<a href="${redirect}?state=${state}&amp;code=fictional">Approve</a>
+        <a href="${redirect}?state=${state}&amp;error=access_denied">Deny</a>`,
+    });
+  });
+  const invite = await demo.mintBootstrap("consent.owner");
+  const page = await context.newPage();
+  const start = performance.now();
+  await page.goto(demo.origin + "/dashboard/#invite=" + invite.token);
+  const signup = gate(page);
+  await signup.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await signup.getByLabel("Confirm password").fill(PASSWORD);
+  await signup.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("link", { name: "Download phrase" }).click();
+  await signup.getByLabel(/saved both separately/i).check();
+  await signup.getByRole("button", { name: "Create account" }).click();
+  const link = (name: string) => page.getByRole("link", { name, exact: true }).click();
+  const button = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  await page.getByRole("link", { name: /Connect a mailbox/ }).click();
+  const enrolled = performance.now();
+  const consent = async (decision: "Approve" | "Deny") => {
+    await button("Connect Gmail");
+    const modal = page.getByRole("dialog");
+    await modal.getByText(/last 30 days of your Inbox/).waitFor();
+    const popup = context.waitForEvent("page");
+    await modal.getByRole("link", { name: /Continue to Gmail/ }).click();
+    const provider = await popup;
+    const approve = provider.getByRole("link", { name: decision });
+    await approve.waitFor();
+    const submitted = performance.now();
+    await approve.click();
+    if (decision === "Deny") await provider.locator("#notice").filter({ hasText: /could not be completed/ }).waitFor();
+    else await provider.getByRole("button", { name: "Configure", exact: true }).waitFor();
+    assert.equal(provider.url(), demo.origin + "/dashboard/integrations");
+    await provider.close();
+    await page.bringToFront();
+    await modal.waitFor({ state: "hidden" });
+    return submitted;
+  };
+  await consent("Deny");
+  await page.locator("#notice").filter({ hasText: /could not be completed/ }).waitFor();
+  assert.equal(exchanges, 0);
+  const retry = performance.now();
+  const approved = await consent("Approve");
+  await page.getByText("Private review storage", { exact: true }).waitFor();
+  assert.equal(exchanges, 1);
+  await button("Sync now");
+  await page.locator("#notice").filter({ hasText: /sync (completed|is running)/ }).waitFor();
+  await link("Workspace settings");
+  await page.getByRole("checkbox", { name: "Gmail", exact: true }).check();
+  await button("Save mailbox access");
+  await button("Update access");
+  await page.locator("#notice").filter({ hasText: /updated/i }).waitFor();
+  await link("Action Items");
+  const review = page.locator("#review-pane");
+  await review.locator("#rows .row").filter({ hasText: SUBJECT }).click();
+  await review.locator("blockquote.evidence").filter({ hasText: BODY }).waitFor();
+  const source = await review.getByRole("link", { name: "Open original" }).getAttribute("href");
+  assert.equal(source, "https://mail.google.com/mail/#all/18a0000123456789");
+  const cited = performance.now();
+  assert.deepEqual(errors, []);
+  t.diagnostic(JSON.stringify({ chromium: browser.version(), messages: 1, simulatedProvider: true,
+    enrollmentMs: Math.round(enrolled - start), retryToEvidenceMs: Math.round(cited - retry),
+    consentToEvidenceMs: Math.round(cited - approved), includingDenialMs: Math.round(cited - start) }));
+});

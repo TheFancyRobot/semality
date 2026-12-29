@@ -304,6 +304,10 @@ const messages = {
     "The recovery wrap does not match this key or recovery kit.",
   provider_web_client_unavailable:
     "This provider is not available for browser sign-in. Ask the operator to configure its web OAuth app.",
+  invalid_oauth_app_registration:
+    "Ask the operator to check the client ID and secret for this provider.",
+  inbox_unavailable:
+    "Semality couldn’t find the provider’s Inbox. Check mailbox access and try again.",
   invalid_oauth_callback:
     "The mailbox sign-in could not be completed. Start the connection again.",
   invalid_version: "This changed since the form opened. Reopen it and try again.",
@@ -1627,7 +1631,7 @@ async function refresh(force = false) {
   const number = ++refreshNumber,
     next = await api("state");
   if (number !== refreshNumber) return;
-  if (force || JSON.stringify(next) !== JSON.stringify(state)) {
+  if (force || (consentProvider && !next.connections[consentProvider]?.active) || JSON.stringify(next) !== JSON.stringify(state)) {
     const focus = document.activeElement?.closest("[data-act],[data-nav]");
     const restore = focus?.dataset.act
       ? [focus.dataset.act, focus.dataset.id]
@@ -1651,6 +1655,10 @@ async function refresh(force = false) {
       }
     }
     paint();
+    if (page === "integrations" && location.search === "?error=1") {
+      history.replaceState(history.state, "", location.pathname);
+      tell(messages.invalid_oauth_callback);
+    }
     if (consentProvider && !state.connections[consentProvider]?.active) {
       const p = consentProvider,
         err = state.connections[p]?.error;
@@ -1658,7 +1666,9 @@ async function refresh(force = false) {
       tell(
         err
           ? (messages[err] ?? err.replaceAll("_", " "))
-          : providers[p] + " connected.",
+          : state.mailboxes.some(m => m.provider === p)
+            ? providers[p] + " connected."
+            : messages.invalid_oauth_callback,
       );
     }
     if (restore && document.activeElement === document.body)
@@ -3045,6 +3055,7 @@ async function perform(name, id) {
       );
       return;
     case "connect": {
+      ++refreshNumber;
       const r = await act("mailbox.connect", { provider: id });
       if (r.url) {
         const u = new URL(r.url);
@@ -3057,7 +3068,7 @@ async function perform(name, id) {
           throw Error("Unexpected provider sign-in address.");
         modal(
           "Connect " + providers[id],
-          `<p class="dialog-help">Sign in with your mailbox provider and approve read-only access. Then return here.</p>
+          `<p class="dialog-help">Approve read-only access, then return here. Semality starts with the last 30 days of your Inbox. You can change folders and dates in Configure.</p>
           <a class="btn primary" href="${escape(u.href)}" target="_blank" rel="noopener noreferrer">Continue to ${providers[id]} ${icon("external-link")}</a>`,
         );
         consentProvider = id;
@@ -3593,7 +3604,11 @@ async function boot() {
     channel.addEventListener("message", (event) => {
       if (event.data?.type === "sign-out" && state)
         loseSession("Signed out in another tab.", false);
+      if (event.data?.type === "integrations-open" && state && consentProvider)
+        void refresh().catch(handleError);
     });
+    if (current.authenticated && page === "integrations")
+      channel.postMessage({ type: "integrations-open" });
   }
   session = current;
   if (!current.authenticated) {
@@ -3655,7 +3670,10 @@ setInterval(() => {
   }
   void refresh().catch(handleError);
 }, 5000);
-addEventListener("focus", () => void probe());
+addEventListener("focus", () => {
+  void probe();
+  if (state && consentProvider && !busy) void refresh().catch(handleError);
+});
 addEventListener("pageshow", () => void probe());
 // An invite link pasted into a tab that is already open arrives as a hash
 // change rather than a load; it is taken the same way, once, from the URL.

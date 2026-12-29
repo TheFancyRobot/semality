@@ -88,10 +88,10 @@ export async function openAccountsDemo(
             accessToken: "synthetic-access",
             refreshToken: undefined,
           }),
-        listFolders: () =>
+        listFolders: (_provider, _token, inboxOnly) =>
           Effect.succeed([
             { id: "INBOX", name: "Inbox" },
-            { id: "archive", name: "Archive" },
+            ...inboxOnly ? [] : [{ id: "archive", name: "Archive" }],
           ]),
         readPage: (provider, _token, cursor) =>
           Effect.succeed({

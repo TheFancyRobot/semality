@@ -9,6 +9,11 @@ const folderId = Schema.String.check(
 );
 const link = Schema.String.check(Schema.isBetweenLength(1, 16384));
 export const graphFolderRef = Schema.Struct({ id: folderId });
+export const graphInbox = Schema.Struct({
+  id: folderId,
+  displayName: Schema.String.check(Schema.isBetweenLength(1, 4096)),
+  isHidden: Schema.Boolean,
+});
 export const folderList = Schema.Struct({
   value: Schema.Array(
     Schema.Struct({

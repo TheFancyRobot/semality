@@ -95,22 +95,10 @@ const webClientConfig = (provider: Provider) =>
     if (!id && !secret)
       return yield* failure(503, "provider_web_client_unavailable");
     // An incomplete pair is unusable rather than silently native.
-    if (!id || !secret)
+    if (!Schema.is(PublicClientId)(id) || !/^[\x21-\x7e]{1,512}$/.test(secret))
       return yield* failure(503, "invalid_oauth_app_registration");
-    const valid = Schema.decodeUnknownSync(PublicClientId);
-    try {
-      valid(id);
-      valid(secret);
-    } catch {
-      return yield* failure(503, "invalid_oauth_app_registration");
-    }
     return { clientId: id, secret: Redacted.make(secret) };
   });
-export const webClientAvailable = (provider: Provider) =>
-  webClientConfig(provider).pipe(
-    Effect.as(true),
-    Effect.catch(() => Effect.succeed(false)),
-  );
 const clientConfig = (provider: Provider, kind: ClientKind = "native") =>
   Effect.gen(function* () {
     if (kind === "web") return yield* webClientConfig(provider);
@@ -336,7 +324,7 @@ export const webExchange = (
     const reply = yield* exchange(provider, params);
     if (!reply.refreshToken)
       return yield* failure(403, "offline_consent_required");
-    return reply;
+    return { accessToken: reply.accessToken, refreshToken: reply.refreshToken };
   });
 
 /** Local operator flow. The prompt receives only the provider's authorization URL. */

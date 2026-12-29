@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { test, type TestContext } from "node:test";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+import { enrollmentDigests, openAccountsDemo, randomKitSecrets } from "../scripts/accounts-demo.ts";
+import { historyStartForDays } from "../src/mail-history.ts";
+import type { Provider } from "../src/providers/oauth.ts";
+
+const actions = "/api/workspace/actions";
+const connect = "/api/account/oauth/connect";
+const success = "/dashboard/integrations";
+const failed = success + "?error=1";
+const gmail = "https://www.googleapis.com/auth/gmail.readonly";
+const outlook = "https://graph.microsoft.com/Mail.Read offline_access";
+const env = {
+  GMAIL_WEB_CLIENT_ID: "gmail-web", GMAIL_WEB_CLIENT_SECRET: "secret-google",
+  HOTMAIL_WEB_CLIENT_ID: "hotmail-web", HOTMAIL_WEB_CLIENT_SECRET: "secret~ms+&=",
+};
+
+async function setup(t: TestContext, environment: Record<string, string> = env) {
+  const demo = await openAccountsDemo({ env: environment });
+  t.after(demo.close);
+  const secrets = randomKitSecrets();
+  const username = "mail.owner";
+  const created = await demo.call("POST", "/api/account/signup", {
+    username, password: "correct horse battery staple",
+    inviteToken: (await demo.mintBootstrap(username)).token,
+    ...enrollmentDigests(secrets.phraseProof, secrets.resetCode),
+  });
+  assert.equal(created.status, 201);
+  const cookie = demo.cookieOf(created);
+  const post = (path: string, provider: Provider, action = "mailbox.connect") =>
+    demo.call("POST", path, { action, provider }, cookie);
+  const state = async () => (await demo.call("GET", "/api/workspace/state", undefined, cookie)).json();
+  const saved = () => demo.run(Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql`SELECT provider, oauth_client_kind FROM mailbox_connections ORDER BY provider`;
+  }));
+  const start = async (provider: Provider, path = actions) => {
+    const reply = await post(path, provider);
+    const data = await reply.json();
+    assert.equal(reply.status, 200, JSON.stringify(data));
+    const url = new URL(data.url);
+    const params = url.searchParams;
+    const redirect = "/api/account/oauth/" + provider + "/callback";
+    assert.equal(params.get("client_id"), provider + "-web");
+    assert.equal(params.get("redirect_uri"), demo.origin + redirect);
+    assert.equal(params.get("scope"), provider === "gmail" ? gmail : outlook);
+    assert.equal(params.get("code_challenge_method"), "S256");
+    assert.equal(params.has("client_secret"), false);
+    const binding = demo.cookieOf(reply);
+    assert.ok(binding.startsWith("semality_oauth_" + provider + "="));
+    assert.ok(reply.headers.get("set-cookie")?.includes("Path=" + redirect + "; HttpOnly; SameSite=Lax"));
+    const callback = async (query = "code=synthetic", browser = binding) => {
+      const res = await demo.call("GET", redirect + "?state=" + params.get("state") + "&" + query, undefined, browser);
+      assert.equal(res.status, 302);
+      assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+      assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+      return res.headers.get("location");
+    };
+    return { params, callback };
+  };
+  // Intercept only provider traffic. The dashboard and its session checks use real HTTP.
+  const real = fetch;
+  const requests: URLSearchParams[] = [];
+  const reads: string[] = [];
+  const behavior = { extraScope: false, hide: false, exchange: async () => {} };
+  t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.origin === demo.origin) return real(input, init);
+    assert.equal(init?.redirect, "error");
+    if (url.href === "https://oauth2.googleapis.com/token" ||
+        url.href === "https://login.microsoftonline.com/consumers/oauth2/v2.0/token") {
+      const params = new URLSearchParams(String(init?.body));
+      requests.push(params);
+      await behavior.exchange();
+      return Response.json({
+        access_token: "token", token_type: "Bearer", refresh_token: "refresh",
+        scope: (url.hostname === "oauth2.googleapis.com" ? gmail : outlook) + (behavior.extraScope ? " Mail.Send" : ""),
+      });
+    }
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("Authorization"), "Bearer token");
+    reads.push(url.pathname);
+    if (url.href.startsWith("https://gmail.googleapis.com/gmail/v1/users/me/labels?"))
+      return Response.json({ labels: [{ id: "custom", name: "Inbox" }, ...behavior.hide ? [] : [{ id: "INBOX", name: "Boîte de réception" }]] });
+    assert.equal(url.origin, "https://graph.microsoft.com");
+    assert.equal(headers.get("Prefer"), 'IdType="ImmutableId"');
+    const folder = { id: "AZ+7==", displayName: "Posteingang", isHidden: behavior.hide };
+    if (url.pathname.endsWith("/inbox")) return Response.json(folder);
+    if (url.pathname.endsWith("/mailFolders"))
+      return Response.json({ value: [folder, { id: "custom", displayName: "Inbox", isHidden: false }]
+        .map(item => ({ ...item, childFolderCount: 0, parentFolderId: "root" })) });
+    if (/\/(deleteditems|junkemail|searchfolders)$/.test(url.pathname))
+      return Response.json({ id: url.pathname.split("/").at(-1) });
+    throw Error("Unexpected request");
+  });
+  return { demo, start, post, state, saved, cookie, requests, reads, behavior };
+}
+
+test("both dashboard routes bind consent, select the provider's localized Inbox and refresh as web clients", async t => {
+  const { demo, start, post, state, saved, requests, reads } = await setup(t);
+  for (const provider of ["gmail", "hotmail"] as const) {
+    const { params, callback } = await start(provider, provider === "gmail" ? actions : connect);
+    assert.deepEqual((await state()).connections, { [provider]: { active: true } });
+    assert.equal(await callback("code=synthetic", ""), failed);
+    assert.equal(await callback("code=one&code=two"), failed);
+    assert.equal(requests.length, 0);
+    assert.equal(await callback(), success);
+    assert.equal(await callback(), failed);
+    assert.deepEqual(reads, [provider === "gmail" ? "/gmail/v1/users/me/labels" : "/v1.0/me/mailFolders/inbox"]);
+    assert.equal(requests.length, 1);
+    const initial = requests[0];
+    assert.equal(initial.get("redirect_uri"), params.get("redirect_uri"));
+    assert.equal(createHash("sha256").update(initial.get("code_verifier")!).digest("base64url"), params.get("code_challenge"));
+    const next = await state();
+    assert.deepEqual(next.connections, {});
+    assert.equal(next.mailboxes.find((m: { provider: string }) => m.provider === provider).storage, "private");
+    assert.equal(JSON.stringify(next).includes("secret-google"), false);
+    const scope = await post(actions, provider, "mailbox.scope");
+    assert.equal(scope.status, 200);
+    const { selection, since } = await scope.json();
+    assert.deepEqual(selection, [provider === "gmail" ? "INBOX" : "AZ+7=="]);
+    assert.equal(since, historyStartForDays(30));
+    assert.deepEqual(requests.map(p => p.get("grant_type")), ["authorization_code", "refresh_token"]);
+    for (const params of requests) {
+      assert.equal(params.get("client_id"), provider + "-web");
+      assert.equal(params.get("client_secret"), provider === "gmail" ? env.GMAIL_WEB_CLIENT_SECRET : env.HOTMAIL_WEB_CLIENT_SECRET);
+    }
+    assert.equal((await post(actions, provider)).status, 409);
+    requests.length = reads.length = 0;
+  }
+  assert.deepEqual(await saved(), ["gmail", "hotmail"].map(provider => ({ provider, oauth_client_kind: "web" })));
+  assert.equal((await demo.call("POST", actions, { action: "mailbox.connect", provider: "gmail" })).status, 401);
+});
+
+test("a missing or partial web registration never launches a desktop connection", async t => {
+  const { post, state } = await setup(t, { GMAIL_CLIENT_ID: "desktop", HOTMAIL_WEB_CLIENT_ID: "incomplete" });
+  for (const path of [actions, connect]) {
+    for (const provider of ["gmail", "hotmail"] as const) {
+      const res = await post(path, provider);
+      assert.equal(res.status, 503);
+      assert.equal((await res.json()).code, provider === "gmail" ? "provider_web_client_unavailable" : "invalid_oauth_app_registration");
+      assert.equal(res.headers.has("set-cookie"), false);
+    }
+  }
+  assert.equal((await post(connect, "gmail", "mailbox.sync")).status, 400);
+  assert.deepEqual((await state()).connections, {});
+});
+
+test("denial, supersession, a broader grant and an unavailable Inbox never link a mailbox", async t => {
+  const { start, state, saved, requests, reads, behavior } = await setup(t);
+  const old = await start("gmail");
+  const live = await start("gmail");
+  assert.equal(await old.callback(), failed);
+  assert.equal(await live.callback("error=access_denied"), failed);
+  assert.equal(await live.callback(), failed);
+  assert.equal(requests.length, 0);
+  behavior.extraScope = true;
+  assert.equal(await (await start("hotmail")).callback(), failed);
+  assert.equal(reads.length, 0);
+  behavior.extraScope = false;
+  behavior.hide = true;
+  for (const provider of ["gmail", "hotmail"] as const)
+    assert.equal(await (await start(provider)).callback(), failed);
+  assert.equal(reads.length, 2);
+  assert.deepEqual((await state()).connections, {});
+  assert.deepEqual(await saved(), []);
+});
+
+test("a replay during token exchange cannot spend the code twice", async t => {
+  const { start, requests, behavior } = await setup(t);
+  const waiting = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  behavior.exchange = async () => { waiting.resolve(); await resume.promise; };
+  const { callback } = await start("gmail");
+  const first = callback();
+  try {
+    await Promise.race([waiting.promise, first.then(() => assert.fail("exchange never started"))]);
+    assert.equal(await callback(), failed);
+  } finally {
+    resume.resolve();
+  }
+  assert.equal(await first, success);
+  assert.equal(requests.length, 1);
+});
+
+test("sign-out cancels a pending consent before any provider access", async t => {
+  const { demo, start, cookie, saved, requests } = await setup(t);
+  const { callback } = await start("gmail");
+  assert.equal((await demo.call("POST", "/api/account/logout", {}, cookie)).status, 200);
+  assert.equal(await callback(), failed);
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await saved(), []);
+});

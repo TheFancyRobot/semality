@@ -218,6 +218,20 @@ Use a local Ollama installation with the named models and a Playwright Chromium 
 
 The summary evaluation used chronological input. Presenting newest messages first caused four stale or disputed deadline errors on the same set, so the candidate retains the original order and instructions. Limiting valid passage numbers prevented an out-of-range choice on a separate `qwen3.5:4b` trial. That trial still flagged two outdated or disputed deadlines as requests. The default selector remains `gemma4:e2b`.
 
+### Managed browser onboarding
+
+Run `node --test --test-name-pattern='managed onboarding' scripts/accounts-browser.test.ts` with Playwright Chromium installed. Five fresh Chromium 151.0.7922.34 profiles on the M2 Max used an invitation, account and review-key enrollment, a simulated denial and retry, browser consent, one synthetic Gmail message, manual sync and an explicit Action Items grant. The test opens the request, checks the exact evidence and verifies the original link without following it. It reports durations and counts only.
+
+| Automated interval | Median | Range |
+|---|---:|---:|
+| Invitation through opening Integrations | 1,096 ms | 1,053–1,136 ms |
+| Provider approval through opening cited evidence | 644 ms | 615–665 ms |
+| Whole flow including denial and retry | 2,115 ms | 2,079–2,138 ms |
+
+The first run with five-second polling took 5,474 ms from approval to evidence. The candidate also signals the waiting tab to reread mailbox state after the callback. The simulated provider, deterministic assessment and automated clicks exclude installation, real provider latency, model startup and human decision time. This exercise does not establish a live five-minute pilot result.
+
+`npm run test:accounts` checks both start routes, localized Gmail and Outlook Inbox IDs, web refresh, refusal of excess scope, missing credentials, denial, callback replay and sign-out. `npm run test:accounts-native` races the final write against a concurrent sign-out in PostgreSQL. The connection stays absent when sign-out wins.
+
 ### Topic coverage
 
 The self-hosted candidate adds [a second category evaluation](classification.md#topic-classification-tests). We used the same 45 fictional messages and all 675 judgments to compare rules 8 and 10 with `gemma2:2b`. Each built-in label has at least three positives. The 50 expected assignments include overlaps. Five messages have no expected label. LLM and combined modes apply the same evidence checks to model findings.

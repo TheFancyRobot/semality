@@ -38,7 +38,7 @@ import {
   organizationScopes,
   sourceStillCurrent,
 } from "../identity/organizations.ts";
-import { createWebOAuth, oauthRoutes, type WebOAuth } from "../identity/web-oauth.ts";
+import { createWebOAuth } from "../identity/web-oauth.ts";
 import { reviewPrincipal } from "../review-grant.ts";
 import * as store from "./store.ts";
 import { changeApplication } from "./applications.ts";
@@ -67,10 +67,6 @@ import {
   validDashboardGate,
 } from "./server.ts";
 
-export type Runner = <A, E>(
-  effect: Effect.Effect<A, E, SqlClient.SqlClient>,
-  signal?: AbortSignal,
-) => Promise<A>;
 export type DashboardRuntime = {
   runtime: ManagedRuntime.ManagedRuntime<
     Content | MailSource | SqlClient.SqlClient,
@@ -135,8 +131,6 @@ export type ManagedOptions = {
     signal: AbortSignal,
   ) => Promise<unknown> | undefined;
   identityDeps?: IdentityDeps;
-  // Account-mode provider sign-in through operator-registered web clients.
-  oauth?: { start: WebOAuth["start"] };
 };
 const decimal = (value: unknown) => {
   if (typeof value !== "string" || !/^\d{1,19}$/.test(value))
@@ -180,13 +174,7 @@ export function createManagedDashboard(opts: ManagedOptions) {
         .update("semality/indexed-follow-ups/v1")
         .digest(),
     ).toString("base64url");
-  // Attaching the web connector happens after construction, so the request path
-  // reads the live binding rather than the construction options.
-  // Attaching happens after construction, so the request path reads the live
-  // binding rather than the construction-time options.
-  let webOAuth: { start: WebOAuth["start"] } | undefined = opts.oauth;
-  // Per workspace and provider, so one shared dashboard serves every account.
-  const connects = new Map<string, { url?: string; error?: string; active: boolean }>();
+  const webOAuth = createWebOAuth(config, run);
   const stop = new AbortController();
   const syncJobs = mailboxSyncJobs();
   const routes = createIdentityRoutes(run, config, {
@@ -206,6 +194,9 @@ export function createManagedDashboard(opts: ManagedOptions) {
     GET: { ...routes.routes.GET },
     POST: { ...routes.routes.POST },
   };
+  mounted.GET["/api/account/oauth/gmail/callback"] = webOAuth.callback("gmail");
+  mounted.GET["/api/account/oauth/hotmail/callback"] = webOAuth.callback("hotmail");
+  mounted.POST["/api/account/oauth/connect"] = (req, res) => workspaceActions(req, res, true);
   // Organization endpoints mount in both modes so a disabled deployment answers
   // organization_unavailable rather than not_found.
   mounted.GET["/api/organizations"] =
@@ -252,6 +243,7 @@ export function createManagedDashboard(opts: ManagedOptions) {
     const principal = await routes.authenticate(req, false);
     if (!principal) throw failure(401, "account_session_required");
     const { mapping, o, scope } = await personal(principal.id);
+    const connections = webOAuth.connections(mapping.tenant);
     const state = await run(scoped(store.workspaceState(o), scope));
     return json(res, 200, {
       ...state,
@@ -260,41 +252,28 @@ export function createManagedDashboard(opts: ManagedOptions) {
       sample: false,
       account: { username: principal.username, role: principal.role },
       workspace: mapping.tenant,
-      connections: Object.fromEntries(
-        [...connects]
-          .filter(([key]) => key.startsWith(mapping.tenant + "/"))
-          .map(([key, c]) => [
-            key.slice(mapping.tenant.length + 1),
-            { active: c.active, error: c.error },
-          ]),
-      ),
+      connections,
     });
   }
-  async function workspaceActions(req: IncomingMessage, res: ServerResponse) {
+  async function workspaceActions(req: IncomingMessage, res: ServerResponse, connectOnly = false) {
     const principal = await routes.authenticate(req, true);
     if (!principal) throw failure(401, "account_session_required");
     const body = fieldObject(await readBody(req));
     const { o, scope, mapping } = await personal(principal.id);
+    if (body.action === "mailbox.connect") {
+      const provider = store.choice(body.provider, ["gmail", "hotmail"] as const);
+      return json(res, 200, await webOAuth.start(req, res, scope, provider));
+    }
+    if (connectOnly) throw failure(400, "unknown_action");
     const disconnected = new AbortController();
     const cancel = () => disconnected.abort();
     res.once("close", cancel);
     try {
-      // Account-mode provider sign-in redirects the user's own browser through
-      // the operator-registered web client, so it is handled here rather than by
-      // the native loopback listener.
-      if (body.action === "mailbox.connect" && webOAuth) {
-        const data = await webOAuth.start(req, res, principal);
-        const digest = sessionDigest(req, config);
-        if (!digest || !(await run(identity.sessionAlive(digest))))
-          throw failure(401, "account_session_required");
-        return data;
-      }
       const dispatch = personalActions({
         o,
         run,
         owner: scope,
         collector,
-        connects,
         syncJobs,
         signal: stop.signal,
         extra: opts.extraActions,
@@ -649,19 +628,11 @@ export function createManagedDashboard(opts: ManagedOptions) {
     if (live) await (run as DashboardRuntime["run"])(scoped(processThreadReview(live.tenant),
       ownerScope(live,opts.storageKey)),stop.signal);
   });
-  const built = {
+  return {
     server,
     routes,
-    mounted,
-    get oauth() {
-      return webOAuth;
-    },
-    set oauth(value) {
-      webOAuth = value;
-    },
     reviewProxy: gatewayProxy,
     personal,
-    connects,
     tick,
     startJobs: () => {
       threadJobs.start();
@@ -692,72 +663,5 @@ export function createManagedDashboard(opts: ManagedOptions) {
       await ticking?.catch(() => {});
     },
   };
-  return built;
 }
 export { reviewPrincipal, MailboxOwner };
-// Account-mode provider sign-in glue: the dashboard process holds the pending
-// attempts, so a restart invalidates them and one backend serves start+callback.
-export function attachWebOAuth(
-  app: ReturnType<typeof createManagedDashboard>,
-  opts: {
-    config: IdentityConfig;
-    run: <A, E>(
-      effect: Parameters<Runner>[0] extends never ? never : SqlEffectOf<A, E>,
-      signal?: AbortSignal,
-    ) => Promise<A>;
-    gatewayPort: number;
-    storageKey: Buffer;
-  },
-) {
-  const oauth = createWebOAuth({
-    config: opts.config,
-    run: opts.run as never,
-    gatewayPort: opts.gatewayPort,
-    storageKey: opts.storageKey,
-    personal: async (userId) => {
-      const mapping = await opts.run(identity.workspaceMapping(userId));
-      if (!mapping) throw failure(404, "workspace_unavailable");
-      return { ...mapping, key: opts.storageKey };
-    },
-  });
-  const mountedRoutes = oauthRoutes(oauth, (req) =>
-    app.routes.authenticate(req, false),
-  );
-  for (const method of ["GET", "POST"] as const)
-    for (const [path, handler] of Object.entries(mountedRoutes[method] ?? {}))
-      app.mounted[method][path] = wrap(handler);
-  app.oauth = oauth;
-  return oauth;
-}
-type SqlEffectOf<A, E> = Effect.Effect<A, E, SqlClient.SqlClient>;
-// Callback errors must never echo a code, state or token: a redirect carries no
-// query values, and a failure answers with a bare code field.
-const wrap = (
-  handler: (req: IncomingMessage, res: ServerResponse) => Promise<unknown>,
-) =>
-  async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    try {
-      await handler(req, res);
-    } catch (err) {
-      if (res.headersSent) {
-        res.end();
-        return;
-      }
-      const code =
-        err instanceof GatewayError && req.url?.includes("/callback")
-          ? "invalid_oauth_callback"
-          : err instanceof GatewayError
-            ? err.code
-            : "oauth_exchange_failed";
-      if (req.url?.includes("/callback")) {
-        res
-          .writeHead(302, {
-            location: "/dashboard/integrations?error=1",
-            "cache-control": "no-store",
-          })
-          .end();
-        return;
-      }
-      json(res, err instanceof GatewayError ? err.status : 500, { code });
-    }
-  };

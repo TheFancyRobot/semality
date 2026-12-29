@@ -33,7 +33,7 @@ import { MailboxOwner } from "../src/workspace/owner.ts";
 import * as store from "../src/workspace/store.ts";
 import * as identity from "../src/identity/store.ts";
 import * as org from "../src/identity/organizations.ts";
-import { ensureOwner } from "../src/mailbox-sync.ts";
+import { connectMailbox, ensureOwner, MailSource } from "../src/mailbox-sync.ts";
 import { GatewayError } from "../src/errors.ts";
 import { encrypt } from "../src/privacy.ts";
 import { reviewPrincipal } from "../src/review-grant.ts";
@@ -96,7 +96,7 @@ const watched = <A>(promises: Promise<A>[]) => {
 };
 // A third connection holds a lock inside an open transaction until the test
 // releases it, so racing statements start while genuinely blocked.
-function hold(run: Run, lock: (db: Sql) => Effect.Effect<unknown, unknown, never>) {
+function hold(run: Run, lock: (db: Sql) => Effect.Effect<unknown, unknown, Sql>) {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const done = run(
@@ -649,6 +649,35 @@ test(
         assert.equal(profile.recoverable, false);
       },
     );
+
+    await t.test("account sign-out racing an OAuth callback prevents the credential write", async () => {
+      const session = await addSession(runA, claimant.id);
+      const confirm = identity.confirmMailboxSession(session, legacy.tenant, legacy.owner, Date.now() + 60_000);
+      await runA(confirm);
+      const logout = hold(runB, () => identity.deleteSession(session));
+      await logout.entered;
+      const attempt = runA(Effect.gen(function* () {
+        const source = yield* MailSource;
+        return yield* connectMailbox("hotmail", "inbox", undefined, undefined, "private", undefined,
+          { accessToken: "synthetic", refreshToken: "synthetic", confirm }).pipe(
+          Effect.provideService(MailSource, {
+            ...source, listFolders: () => Effect.succeed([{ id: "local", name: "Posteingang" }]),
+          }),
+          Effect.provideService(MailboxOwner, {
+            tenant: legacy.tenant, principalId: legacy.owner, key: storageKey, hash: null,
+          }),
+        );
+      }).pipe(Effect.provide(MailSource.live)));
+      const rejected = assert.rejects(attempt, error => refused(error, 401, "account_session_required"));
+      try {
+        await blockedAt(runObserver, /SELECT 1 FROM user_sessions s/, 1);
+      } finally {
+        logout.release();
+        await logout.done;
+        await rejected;
+      }
+      assert.equal(await runA(identity.connectionExists(legacy.tenant, "hotmail")), false);
+    });
 
     await t.test(
       "gateway_api cannot read or write identity, recovery or organization tables",
