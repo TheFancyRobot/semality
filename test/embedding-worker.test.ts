@@ -183,14 +183,6 @@ test("disabled workspaces pause indexing and a lost lease stops further embeddin
   assert.equal(await pauseEmbedding(() => db.exec("UPDATE embedding_jobs SET lease_until=now()-interval '1 second'")), "superseded");
   assert.equal(fetch.mock.callCount(), 0, "expired document lease before initial embedding");
   await db.exec("UPDATE embedding_jobs SET attempts=4,lease_id=NULL,lease_until=NULL");
-  assert.equal(await pauseEmbedding(() => db.exec(
-    "RESET ROLE; REVOKE EXECUTE ON FUNCTION public.lock_index_owner(uuid) FROM gateway_writer; SET ROLE gateway_writer",
-  )), "deferred");
-  assert.equal(fetch.mock.callCount(), 0);
-  const [interruptedJob] = await runtime.runPromise(embeddingStatus);
-  assert.equal(interruptedJob.attempts, 4);
-  assert.equal(interruptedJob.last_error, "embedding_check_unavailable");
-  await db.exec("RESET ROLE; GRANT EXECUTE ON FUNCTION public.lock_index_owner(uuid) TO gateway_writer; SET ROLE gateway_writer; UPDATE embedding_jobs SET available_at=now()");
   let destinations = 0;
   assert.equal(await runtime.runPromise(processEmbedding().pipe(Effect.provideService(Content, {
     ...content,
@@ -198,7 +190,22 @@ test("disabled workspaces pause indexing and a lost lease stops further embeddin
   }))), "deferred");
   assert.equal(fetch.mock.callCount(), 0, "destination changed before embedding");
   assert.equal((await runtime.runPromise(embeddingStatus))[0].attempts, 4);
-  await db.exec("UPDATE embedding_jobs SET attempts=0,available_at=now()");
+  await db.exec("UPDATE embedding_jobs SET available_at=now()");
+  const breakCheck = () => db.exec(
+    "RESET ROLE; REVOKE EXECUTE ON FUNCTION public.lock_index_owner(uuid) FROM gateway_writer; SET ROLE gateway_writer",
+  );
+  const restoreCheck = () => db.exec(
+    "RESET ROLE; GRANT EXECUTE ON FUNCTION public.lock_index_owner(uuid) TO gateway_writer; SET ROLE gateway_writer",
+  );
+  assert.equal(await pauseEmbedding(breakCheck), "failed");
+  assert.equal(fetch.mock.callCount(), 0);
+  const [blocked] = await runtime.runPromise(embeddingStatus);
+  assert.equal(blocked.attempts, 5);
+  assert.equal(blocked.last_error, "embedding_check_unavailable");
+  await restoreCheck();
+  await db.exec("UPDATE embedding_jobs SET available_at=now()");
+  assert.equal(await runtime.runPromise(processEmbedding()), "idle");
+  assert.equal(await runtime.runPromise(retryEmbedding(blocked.id)), true);
   assert.equal(await runtime.runPromise(processEmbedding()), "superseded");
   assert.equal(fetch.mock.callCount(), 1);
   await db.exec("UPDATE embedding_jobs SET attempts=4");
@@ -252,13 +259,16 @@ test("disabled workspaces pause indexing and a lost lease stops further embeddin
     await db.exec(`UPDATE messages SET projection_redacted=true,category_labels=NULL,category_source=NULL,
       category_attempts=4,category_lease=NULL,category_due=now()`);
   }
-  assert.equal(await attempt("auto", () => db.exec(
-    "RESET ROLE; REVOKE EXECUTE ON FUNCTION public.lock_index_owner(uuid) FROM gateway_writer; SET ROLE gateway_writer",
-  )), "deferred");
+  assert.equal(await attempt("auto", breakCheck), "deferred");
   assert.equal(fetch.mock.callCount(), 3);
   assert.deepEqual((await db.query("SELECT category_attempts,category_labels,category_lease FROM messages")).rows,
-    [{ category_attempts: 4, category_labels: null, category_lease: null }]);
-  await db.exec("RESET ROLE; GRANT EXECUTE ON FUNCTION public.lock_index_owner(uuid) TO gateway_writer; SET ROLE gateway_writer; UPDATE messages SET category_due=now()");
+    [{ category_attempts: 5, category_labels: null, category_lease: null }]);
+  await restoreCheck();
+  await db.exec("UPDATE messages SET category_due=now()");
+  assert.equal(await runtime.runPromise(classify), "idle");
+  const retry = queueClassification("retry", fixture.tenant, service.version, undefined);
+  assert.equal((await runtime.runPromise(retry)).queued, 1);
+  await db.exec("UPDATE messages SET category_attempts=4");
   fetch.mock.mockImplementation(async () => {
     await disable();
     return Response.json({ choices: [{ message: { content: JSON.stringify({ findings: [] }) } }] });
@@ -280,7 +290,6 @@ test("disabled workspaces pause indexing and a lost lease stops further embeddin
   await db.exec("UPDATE messages SET category_labels=NULL,category_due=now()-interval '1 second'");
   assert.equal(await runtime.runPromise(classify), "idle");
 
-  const retry = queueClassification("retry", fixture.tenant, service.version, undefined);
   await db.exec("UPDATE messages SET category_attempts=4");
   const expired = classify.pipe(Effect.provideService(Classifier, {
     ...service, current: undefined,

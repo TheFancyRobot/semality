@@ -86,8 +86,8 @@ export const processClassification = (scope?: {
         ),
       ),
     );
-    if (result._tag === "Failure" && ["classification_source_changed", "inference_check_unavailable",
-      "inference_destination_changed", "inference_settings_unavailable"].includes(result.failure.code)) {
+    if (result._tag === "Failure" &&
+        ["classification_source_changed", "inference_destination_changed"].includes(result.failure.code)) {
       const rows = yield* db`UPDATE messages SET category_lease=NULL,category_due=now()+interval '30 seconds',
         category_attempts=greatest(0,category_attempts-1) WHERE ${current} RETURNING id`;
       return rows.length ? "deferred" : "superseded";

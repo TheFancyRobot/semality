@@ -72,16 +72,19 @@ export const processEmbedding = (target?: {
       }).pipe(
         Effect.flatMap(mail => withInferenceCheck(check,
           send => content.embed(mail.subject + "\n" + mail.body, "document", job.tenant_id, send), db,
-        ).pipe(Effect.mapError(e => e.code === "embedding_source_changed" ? e.code :
-          e.code === "inference_check_unavailable" || e.code === "inference_settings_unavailable"
-            ? "embedding_check_unavailable" : "inference_unavailable"))),
+        ).pipe(Effect.mapError(e => {
+          if (e.code === "embedding_source_changed") return e.code;
+          if (e.code === "inference_check_unavailable" || e.code === "inference_settings_unavailable")
+            return "embedding_check_unavailable";
+          return "inference_unavailable";
+        }))),
       ),
     );
     if (embedding._tag === "Failure") {
       const reason = embedding.failure;
       const updated = yield* db<{ attempts: number }>`UPDATE embedding_jobs SET
       attempts = CASE WHEN ${reason} = 'invalid_payload' THEN 5
-        WHEN ${reason} IN ('embedding_source_changed','embedding_check_unavailable') THEN greatest(0,attempts-1)
+        WHEN ${reason} = 'embedding_source_changed' THEN greatest(0,attempts-1)
         ELSE attempts END,
       last_error = ${reason}, lease_id = NULL, lease_until = NULL,
       available_at = now() + (interval '1 second' * power(2, attempts))

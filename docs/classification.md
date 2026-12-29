@@ -12,7 +12,7 @@ Search supports explicit category filters alongside keyword, semantic, and hybri
 
 Automatic mode applies matching regex rules and asks the configured model for additional labels. If model inference is unavailable, it falls back to regex. Transient failures back off. In the candidate, a failed or expired fifth attempt needs `npm run mailbox:classify -- retry` once its delay has elapsed. A worker cannot overwrite a result after its lease expires. Disabling an owner cancels live work and returns the interrupted attempt. After re-enabling the owner, classification can resume at the original due time. Classification does not grant collection membership or provider access.
 
-In the candidate, the worker rechecks authorization, redaction, revision and lease before handing mail to the HTTP client. This covers the local endpoint, configured system provider and signed cloud requests. If the check fails, the worker withholds both the model request and the fallback labels. A still-current job can retry after 30 seconds without losing the reserved attempt. [Model request checks](security.md#candidate-checks-before-model-requests)
+In the candidate, the worker rechecks authorization, redaction, revision and lease before handing mail to the HTTP client. This covers the local endpoint, configured system provider and signed cloud requests. If the check fails, the worker withholds both the model request and the fallback labels. A changed source or model returns the reserved attempt when the job is still current. An operational failure during the check counts toward the five-attempt limit. [Model request checks](security.md#candidate-checks-before-model-requests)
 
 ## Configure methods and rules
 
