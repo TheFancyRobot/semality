@@ -98,6 +98,7 @@ export function createWebOAuth(config: IdentityConfig, run: Runner) {
         redirectUri: webRedirectUri(provider, config.origin),
         verifier: match.verifier,
       }));
+      await run(confirm);
       await run(scoped(connectMailbox(provider, "inbox", undefined, undefined, "private", undefined,
         { ...tokens, confirm }), match.scope));
     } finally {

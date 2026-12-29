@@ -197,6 +197,13 @@ main {
 .button.primary:hover {
   background: var(--action-hover);
 }
+@media (forced-colors: active) {
+  .button.primary, .button.primary:hover {
+    color: ButtonText;
+    background: ButtonFace;
+    border: 1px solid ButtonText;
+  }
+}
 .workspace-button {
   min-height: 33px;
   min-width: 0;
@@ -1262,6 +1269,10 @@ dialog .account-line {
   .training-choice { justify-content:flex-start; padding-inline:12px; }
 }
 
+.review-labels { display:grid; gap:14px; margin-top:18px; }
+.review-labels > * { min-width:0; }
+.review-labels .button, .review-labels .hint { margin:0; }
+.review-labels .button { justify-self:end; }
 .training-type { display:grid; gap:6px; font-weight:600; }
 .training-type select { font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--line); border-radius:6px; min-height:44px; padding:6px 10px; width:100%; }
 .training-type .hint { margin:0; font-weight:400; }

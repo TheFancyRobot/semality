@@ -4,11 +4,17 @@ The account dashboard resolves personal workspace access, deployment administrat
 
 ## Planned first mailbox connection
 
-Both managed dashboard entry points will parse the request once and use only the selected provider's registered web client. Keep one short-lived attempt per personal workspace and provider in the dashboard process. Bind the single-use state and PKCE verifier to the initiating session and a separate callback cookie. Expose only whether consent is pending. A denied, replayed or expired callback must not link a mailbox. Recheck the active session, owner and workspace inside the connection transaction after provider access. Callback redirects must omit provider data.
+Both managed dashboard entry points will parse the request once and use only the selected provider's registered web client. Keep one short-lived attempt per personal workspace and provider in the dashboard process. Bind the single-use state and PKCE verifier to the initiating session and a separate callback cookie. Expose only whether consent is pending. A denied, replayed or expired callback must not link a mailbox. Recheck the active session, owner and workspace before token exchange, before Inbox lookup and inside the connection transaction after provider access. Expiry while the provider is responding must stop the next request. Callback redirects must omit provider data.
 
 Use the initial read-only access token to select Gmail's system label or the folder returned by [Microsoft Graph's well-known Inbox name](https://learn.microsoft.com/en-us/graph/api/resources/mailfolder?view=graph-rest-1.0). Save only that selection, 30 days of history, the encrypted refresh credential and its client type for private reviews. A missing Inbox stops setup. The local desktop flow keeps its own registration and uses the same Inbox lookup. Confirm connection from persisted mailbox state. Exercise both HTTP flows with simulated providers and measure a clean browser connection through the first cited request separately from live provider acceptance.
 
 After the provider redirects, signal the initiating tab over the existing account channel without sending account or consent data. It will fetch mailbox state directly and check again on focus. Keep polling as a fallback. An expired attempt or denial must not produce a connected notice.
+
+## Planned local review corrections
+
+Add **Edit labels** beside the selected message's existing controls. The owner can change the displayed topic and attention routing independently, including marking an unsupported request or deadline as uncertain. Uncertain mail keeps its evidence for checking and loses the suggested request and date. The original settings remain available. Keep existing draft edits and the one-click Attention control.
+
+Store overrides only with the tab's message notes. Reopen the authorized source on save. Reject a stale edit and clear the override on revision change, access loss, expiry or lock. Preserve the source classifier, encrypted review, browser cache and approved training labels. A temporary correction must not create a persistent follow-up, change the provider, train a model or share an example. Test keyboard use, narrow screens, restoration and source changes with fictional mail. Use short topic names on small screens and system colors and borders for primary controls in forced-colors mode.
 
 ## Message storage and search boundary
 

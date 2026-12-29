@@ -111,6 +111,40 @@ test("the sample review opens the selected fictional original in another tab", {
   assert.equal(await draft.getAttribute("aria-describedby"), "review-retention");
   await page.getByText(/Completed and dismissed items are remembered in this browser/).waitFor();
   await draft.fill("A draft for this browser tab.");
+  const editLabels = page.getByRole("button", { name: "Edit labels", exact: true });
+  const labels = page.getByRole("dialog", { name: "Edit labels", exact: true });
+  const topic = labels.getByRole("combobox", { name: "Topic" });
+  const attention = labels.getByRole("combobox", { name: "Attention" });
+  const apply = labels.getByRole("button", { name: "Apply labels" });
+  await editLabels.focus();
+  await page.keyboard.press("Enter");
+  await labels.waitFor();
+  assert.ok(await topic.evaluate(el => el.matches(":focus")));
+  await page.keyboard.press("Escape");
+  assert.ok(await editLabels.evaluate(el => el.matches(":focus")));
+  await page.setViewportSize({ width: 320, height: 640 });
+  await editLabels.click();
+  await topic.selectOption("invoice");
+  await attention.selectOption("uncertain");
+  assert.ok(await labels.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await apply.click();
+  await page.getByRole("button", { name: "Uncertain 2", exact: true }).click();
+  await page.locator("#rows").getByRole("button", { name: new RegExp(subject) }).click();
+  await page.getByText("Edited in this tab · Invoice").waitFor();
+  assert.equal(await page.locator("#reader").getByText(/Timing in source/).count(), 0);
+  await page.locator("blockquote.evidence").filter({ hasText: "by tomorrow" }).waitFor();
+  assert.equal(await draft.inputValue(), "A draft for this browser tab.");
+  await editLabels.click();
+  assert.equal(await topic.inputValue(), "invoice");
+  assert.equal(await attention.inputValue(), "uncertain");
+  await topic.selectOption("");
+  await attention.selectOption("");
+  await apply.click();
+  await page.getByText("Original labels restored.").waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: /^Attention \d/ }).click();
+  await page.locator("#rows").getByRole("button", { name: new RegExp(subject) }).click();
+  await page.locator("#reader").getByText(/Timing in source/).waitFor();
   await page.getByRole("button", { name: "Remove from Attention" }).click();
   await page.getByText("Removed from Attention. Find it in All mail.").waitFor();
   assert.equal(await page.locator("#rows").getByRole("button", { name: new RegExp(subject) }).count(), 0);
@@ -846,6 +880,12 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   );
   await page.locator("#rows").getByRole("button", { name: /Choose the cover/ }).click();
   await selected();
+  const localLabels = page.getByRole("button", { name: "Edit labels", exact: true });
+  await localLabels.click();
+  await page.getByRole("combobox", { name: "Topic" }).selectOption("development");
+  await page.getByRole("button", { name: "Apply labels" }).click();
+  await page.getByText("Edited in this tab · Software development").waitFor();
+  assert.ok(await localLabels.evaluate(el => el.matches(":focus")));
   const replacement = encrypt(
     key,
     [fixture.tenant, fixture.account, fixture.receipt, 1].join("/"),
@@ -870,6 +910,10 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
     .getByText("The source changed. Review the updated passage.")
     .waitFor();
   assert.notEqual(await page.getByLabel("Reply draft").inputValue(), edit);
+  assert.equal(await page.getByText(/Edited in this tab/).count(), 0);
+  await localLabels.click();
+  assert.equal(await page.getByRole("combobox", { name: "Topic" }).inputValue(), "");
+  await page.getByRole("combobox", { name: "Topic" }).selectOption("travel");
   await db.transaction(async (tx) => {
     await tx.exec("SET LOCAL ROLE gateway_writer");
     await tx.query(
@@ -877,8 +921,9 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
       [fixture.principal],
     );
   });
-  await page.getByRole("button", { name: "Full message" }).click();
+  await page.getByRole("button", { name: "Apply labels" }).click();
   await page.getByRole("heading", { name: "Review incomplete" }).waitFor();
+  assert.equal(await page.getByText(/Edited in this tab/).count(), 0);
   assert.equal(await page.getByLabel("Reply draft").count(), 0);
   assert.doesNotMatch(
     await page.locator("main").innerText(),

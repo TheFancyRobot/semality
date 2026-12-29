@@ -169,6 +169,17 @@ test("denial, supersession, a broader grant and an unavailable Inbox never link 
   assert.deepEqual(await saved(), []);
 });
 
+test("expiry during token exchange prevents even the Inbox lookup", async t => {
+  const { start, saved, requests, reads, behavior } = await setup(t);
+  const { callback } = await start("hotmail");
+  const expired = Date.now() + 301_000;
+  behavior.exchange = async () => { t.mock.method(Date, "now", () => expired); };
+  assert.equal(await callback(), failed);
+  assert.equal(requests.length, 1);
+  assert.equal(reads.length, 0);
+  assert.deepEqual(await saved(), []);
+});
+
 test("a replay during token exchange cannot spend the code twice", async t => {
   const { start, requests, behavior } = await setup(t);
   const waiting = Promise.withResolvers<void>();

@@ -81,6 +81,7 @@ export function mountReview(root) {
     return typeof node !== "string" && (node.quoted || node.children.some(containsQuote));
   }
   function clearMessageContext() {
+    if ($("details").querySelector(".review-labels")) $("details").close();
     clearConversation();
     selectedPreview?.controller.abort();
     selectedPreview = selectedReceipt = null;
@@ -423,13 +424,14 @@ export function mountReview(root) {
     note.status = storedFollowUps.get(key)?.status || "";
     const labels = source.humanLabels;
     const categories = (source.categories ?? []).filter(value => Object.hasOwn(emailTypes,value));
-    const marketing = labels ? labels.emailType === "promotion" :
-      Boolean(analysis.promotion || source.providerPromotion || categories.includes("promotion"));
-    const transaction = categories.find(type => ["payment","bill","refund","order","shipping","subscription","appointment","security"].includes(type));
-    const emailType = labels?.emailType ?? (analysis.primaryPromotion ? "promotion" : transaction) ?? (marketing ? "promotion" : categories[0] ?? "");
+    const suggestedMarketing = Boolean(analysis.promotion || source.providerPromotion || categories.includes("promotion"));
+    const assigned = note.topic ?? labels?.emailType;
+    const marketing = assigned ? assigned === "promotion" : suggestedMarketing;
+    const transaction = categories.find(type => ["payment","bill","invoice","refund","order","shipping","subscription","appointment","security"].includes(type));
+    const emailType = labels?.emailType ?? (analysis.primaryPromotion ? "promotion" : transaction) ??
+      (suggestedMarketing ? "promotion" : categories[0] ?? "");
     const chosenKind = labels?.label === "attention" ? (activeRequest(analysis.kind) ? analysis.kind : "action") : labels?.label;
     const kind = note.correction ?? chosenKind ?? (analysis.assessmentPending && !ref.encryptedReview ? "pending" : analysis.kind);
-    note.carry = activeRequest(kind) && !note.status;
     let original = null;
     if (ref.encryptedReview) {
       original =
@@ -445,6 +447,9 @@ export function mountReview(root) {
       kind,
       label: kind === "information" && marketing ? "Marketing" : kinds[kind].label,
       deadline: activeRequest(kind) ? analysis.deadline : "",
+      ...(note.correction === "uncertain" && {
+        headline: "", applicability: "", hint: "You marked this as uncertain. Check the source before acting.",
+      }),
       subject: source.subject.trim() || "(No subject)",
       ref,
       key,
@@ -855,6 +860,10 @@ export function mountReview(root) {
     }
     if (summariesAvailable) messageActions.append(button("Summarize message", null, "button outline",
       () => openSummary(item, "message")));
+    const edit = button("Edit labels", null, "button outline", () => editLabels(item));
+    edit.id = "edit-labels";
+    edit.setAttribute("aria-haspopup", "dialog");
+    messageActions.append(edit);
     const provider = ui.accounts.find(a => a.accountId === item.ref.accountId)?.provider;
     let contribution;
     if (training?.consent && ui.token && (provider === "hotmail" || (training.personal && provider === "gmail")))
@@ -878,7 +887,11 @@ export function mountReview(root) {
       evidence.append(el("p", "hint", "Timing in source · " + item.deadline));
     else if (item.kind === "uncertain")
       evidence.append(el("p", "hint", item.hint));
-    if (item.humanLabeled) evidence.append(el("p","metadata-note","Labeled by you · " + emailTypes[item.emailType]));
+    const topic = emailTypes[note.topic || item.emailType];
+    if (note.topic || note.correction)
+      evidence.append(el("p", "metadata-note", ["Edited in this tab", topic].filter(Boolean).join(" · ")));
+    else if (topic)
+      evidence.append(el("p", "metadata-note", (item.humanLabeled ? "Labeled by you · " : "Suggested topic · ") + topic));
     if (ui.fullText !== null)
       evidence.append(
         el("div", "full-body", ui.fullText || "The source has no body text."),
@@ -1085,7 +1098,40 @@ export function mountReview(root) {
       );
     });
   }
-  function setAttentionCorrection(item, source, correction) {
+  function editLabels(item) {
+    const note = ui.notes.get(item.key);
+    const form = el("form", "review-labels");
+    const field = (label, options, value) => {
+      const group = el("label", "training-type", label);
+      const select = el("select");
+      select.append(new Option("Use original", ""));
+      for (const [id, text] of Object.entries(options)) select.append(new Option(text, id));
+      select.value = value ?? "";
+      group.append(select);
+      form.append(group);
+      return select;
+    };
+    const topic = field("Topic", { ...emailTypes, correspondence: "Conversation" }, note.topic);
+    const attention = field("Attention", {action: "Needs action", information: "No action needed", uncertain: "Uncertain"}, note.correction);
+    const save = el("button", "button primary", "Apply labels");
+    save.type = "submit";
+    form.append(
+      el("p", "hint", "Choose Uncertain if the passage doesn’t support the request or deadline. These edits stay in this tab. Applying them doesn’t share a training example."),
+      save,
+    );
+    form.onsubmit = event => {
+      event.preventDefault();
+      $("details").close();
+      void verified(item, source => {
+        note.topic = topic.value || undefined;
+        setAttentionCorrection(item, source, attention.value || undefined, "edit-labels");
+        toast(note.topic || note.correction ? "Labels updated in this tab." : "Original labels restored.");
+      }, () => ui.selected === item.key && ui.notes.get(item.key) === note);
+    };
+    dialog("Edit labels", [form]);
+    topic.focus();
+  }
+  function setAttentionCorrection(item, source, correction, focusId = "toggle-attention") {
     ui.notes.get(item.key).correction = correction;
     const updated = accept(item.ref, source, ui.items.has(item.key) ? ui.items : conversation?.extra);
     queue = conversationReviewState(ui.items.values(),ui.notes);
@@ -1102,7 +1148,7 @@ export function mountReview(root) {
     const queueFocus = $("rows").querySelector('[aria-current="true"]') ??
       $("views").querySelector('[aria-pressed="true"]');
     const focus = visible && $("reader").getClientRects().length
-      ? $("toggle-attention")
+      ? $(focusId)
       : queueFocus;
     focus?.focus({ preventScroll: true });
   }
@@ -1111,8 +1157,12 @@ export function mountReview(root) {
       const note = ui.notes.get(item.key);
       const removing = activeRequest(item.kind);
       const before = note.correction;
-      let after;
-      if (!before) after = removing ? "information" : "action";
+      let after = removing ? "information" : "action";
+      if (before) {
+        delete note.correction;
+        const original = accept(item.ref, source, ui.items.has(item.key) ? ui.items : conversation?.extra);
+        if (activeRequest(original.kind) !== removing) after = undefined;
+      }
       setAttentionCorrection(item, source, after);
       const sameChange = () =>
         ui.notes.get(item.key) === note &&
@@ -1321,7 +1371,7 @@ export function mountReview(root) {
     };
     let store;
     async function rememberRequest(item) {
-      if (!store || !activeRequest(item.kind) || storedFollowUps.has(item.key)) return;
+      if (!store || !activeRequest(item.kind) || storedFollowUps.has(item.key) || ui.notes.get(item.key)?.correction) return;
       try {
         await store.save(item.ref, "", true);
         if (current() && !storedFollowUps.has(item.key)) storedFollowUps.set(item.key, {ref:item.ref,status:""});
@@ -1843,7 +1893,10 @@ export function mountReview(root) {
         if (!current()) return;
         if (saved && ui.selected === item.key) {
           const note = ui.notes.get(item.key);
-          if (note) delete note.correction;
+          if (note) {
+            delete note.correction;
+            delete note.topic;
+          }
           accept(item.ref, saved, ui.items.has(item.key) ? ui.items : conversation?.extra);
           paintQueue();
           chooseDefault();

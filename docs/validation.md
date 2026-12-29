@@ -218,6 +218,12 @@ Use a local Ollama installation with the named models and a Playwright Chromium 
 
 The summary evaluation used chronological input. Presenting newest messages first caused four stale or disputed deadline errors on the same set, so the candidate retains the original order and instructions. Limiting valid passage numbers prevented an out-of-range choice on a separate `qwen3.5:4b` trial. That trial still flagged two outdated or disputed deadlines as requests. The default selector remains `gemma4:e2b`.
 
+### Temporary review corrections
+
+In the candidate, `npm run test:review-ui` covers opening **Edit labels** with the keyboard, restoring focus, applying **Invoice** and **Uncertain** at 320 pixels, checking the cited passage, hiding the suggested deadline, retaining an edited draft and restoring the original assessment. A changed source clears both the draft and the correction. Revoking access while the form is open blocks the edit and removes the item. `npm run test:dashboard-ui` also checks that editing a previously contributed example sends no training request and leaves its approved labels intact.
+
+A local axe-core 4.14.1 check in Chromium found no violations for the selected WCAG A and AA rules on the fictional queue and the form, including the narrow dark and forced-colors views. This was a targeted check, with keyboard and layout inspection. Screen reader testing remains open.
+
 ### Managed browser onboarding
 
 Run `node --test --test-name-pattern='managed onboarding' scripts/accounts-browser.test.ts` with Playwright Chromium installed. Five fresh Chromium 151.0.7922.34 profiles on the M2 Max used an invitation, account and review-key enrollment, a simulated denial and retry, browser consent, one synthetic Gmail message, manual sync and an explicit Action Items grant. The test opens the request, checks the exact evidence and verifies the original link without following it. It reports durations and counts only.
@@ -230,7 +236,7 @@ Run `node --test --test-name-pattern='managed onboarding' scripts/accounts-brows
 
 The first run with five-second polling took 5,474 ms from approval to evidence. The candidate also signals the waiting tab to reread mailbox state after the callback. The simulated provider, deterministic assessment and automated clicks exclude installation, real provider latency, model startup and human decision time. This exercise does not establish a live five-minute pilot result.
 
-`npm run test:accounts` checks both start routes, localized Gmail and Outlook Inbox IDs, web refresh, refusal of excess scope, missing credentials, denial, callback replay and sign-out. `npm run test:accounts-native` races the final write against a concurrent sign-out in PostgreSQL. The connection stays absent when sign-out wins.
+`npm run test:accounts` checks both start routes, localized Gmail and Outlook Inbox IDs, web refresh, refusal of excess scope, missing credentials, denial, callback replay, expiry during exchange and sign-out. `npm run test:accounts-native` races the final write against a concurrent sign-out in PostgreSQL. The connection stays absent when sign-out wins.
 
 ### Topic coverage
 

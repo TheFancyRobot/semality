@@ -537,11 +537,23 @@ for (const mode of ["shared", "personal"]) test(mode + " collector accepts an ap
   await frame.locator("#rows").getByRole("button",{name:/Fictional proof/}).click();
   await frame.getByText("Contributed",{exact:true}).waitFor();
   assert.equal(await frame.getByRole("button",{name:"Label for training"}).count(),0);
+  let shared = 0;
+  await page.route(actionsUrl, route => {
+    if (route.request().postDataJSON().action === "training.send") shared++;
+    return route.continue();
+  });
+  await frame.getByRole("button", { name: "Edit labels", exact: true }).click();
+  await frame.getByRole("combobox", { name: "Topic" }).selectOption("order");
+  await frame.getByRole("button", { name: "Apply labels" }).click();
+  await frame.getByText("Edited in this tab · Order confirmation").waitFor();
+  assert.equal(shared, 0);
+  await page.unroute(actionsUrl);
   await frame.getByRole("button",{name:"View receipt"}).click();
   assert.equal(await frame.locator("#dialog-content code").innerText(),secondReceipt);
   await frame.getByRole("dialog").getByRole("button", {name:"Close", exact:true}).click();
   await frame.getByRole("button",{name:"Update labels"}).click();
   await update.waitFor();
+  assert.equal(await update.getByLabel("What kind of email is this?").inputValue(), "promotion");
   assert.equal(await update.getByLabel("What priority should this email have?").inputValue(), "high");
   await update.getByLabel("What priority should this email have?").selectOption("low");
   await update.getByLabel("What action should the model recommend?").selectOption("archive");
