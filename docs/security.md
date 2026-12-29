@@ -22,7 +22,7 @@ Automated redaction is best-effort. Names, addresses, health information, secret
 
 The [candidate](roadmap.md#1a-microsoft-365-work-and-school-mail) binds each sign-in attempt and encrypted refresh credential to the configured directory and application. Microsoft [refresh tokens can be used across tenants](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens). A changed registration stops refresh before dispatch. Rotating the secret on the same registration preserves the binding. The dashboard gives signed-in users a setup status and directs consent to Microsoft. Keep client secrets in private server settings.
 
-The owner's Action Items grant controls work review processing and access. Withdrawing it pauses imports and retains encrypted reviews under the configured retention policy. A challenge requiring interaction preserves the local connection. An invalid refresh grant during sync or folder discovery triggers local removal, as does disconnect. Disconnect separately in Microsoft to end provider consent. [Setup and recovery](personal-mail.md#microsoft-365-work-or-school-setup)
+The owner's Action Items grant controls work review processing and access. Withdrawing it pauses imports and retains encrypted reviews under the configured retention policy. A challenge requiring interaction preserves the local connection. An invalid refresh grant without a recognized interaction challenge or a refresh with excess scope during sync or folder discovery triggers local removal, as does disconnect. Disconnect separately in Microsoft to end provider consent. [Setup and recovery](personal-mail.md#microsoft-365-work-or-school-setup)
 
 ## Model inputs for the first public release
 

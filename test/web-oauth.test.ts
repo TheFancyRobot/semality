@@ -72,7 +72,7 @@ async function setup(t: TestContext, environment: Record<string, string> = env) 
   const real = fetch;
   const requests: URLSearchParams[] = [];
   const reads: string[] = [];
-  const behavior = { extraScope: false, hide: false, tokenError: "", exchange: async () => {} };
+  const behavior = { extraScope: false, hide: false, tokenError: "", suberror: "", exchange: async () => {} };
   t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
     const url = new URL(input);
     if (url.origin === demo.origin) return real(input, init);
@@ -84,7 +84,7 @@ async function setup(t: TestContext, environment: Record<string, string> = env) 
       assert.equal(url.href === authority + "token", params.get("client_id") === clientId("microsoft365"));
       requests.push(params);
       await behavior.exchange();
-      if (behavior.tokenError) return Response.json({ error: behavior.tokenError, error_description: "private-marker" }, { status: 400 });
+      if (behavior.tokenError) return Response.json({ error: behavior.tokenError, suberror: behavior.suberror, error_description: "private-marker" }, { status: 400 });
       return Response.json({
         access_token: "token", token_type: "Bearer", refresh_token: "refresh",
         scope: (url.hostname === "oauth2.googleapis.com" ? gmail : outlook) + (behavior.extraScope ? " Mail.Send" : ""),
@@ -297,11 +297,21 @@ test("personal and work attempts cannot trade callbacks, review grants or revoca
   assert.equal((await post(actions, "microsoft365", "mailbox.disconnect")).status, 200);
   assert.deepEqual((await state()).reviewProviders, ["gmail", "hotmail"]);
   assert.equal(await (await start("microsoft365")).callback(), success);
-  for (const error of ["interaction_required", "invalid_grant"]) {
+  for (const [error, suberror, code] of [
+    ["interaction_required", "", "work_sign_in_required"],
+    ["consent_required", "", "work_sign_in_required"],
+    ["login_required", "", "work_sign_in_required"],
+    ["invalid_grant", "basic_action", "work_sign_in_required"],
+    ["invalid_grant", "additional_action", "work_sign_in_required"],
+    ["invalid_grant", "user_password_expired", "work_sign_in_required"],
+    ["invalid_grant", "bad_token", "reauthorize"],
+    ["invalid_grant", "", "reauthorize"],
+  ]) {
     behavior.tokenError = error;
+    behavior.suberror = suberror;
     const denied = await post(actions, "microsoft365", "mailbox.scope");
     assert.equal(denied.status, 409);
-    assert.deepEqual(await denied.json(), { code: "reauthorize" });
+    assert.deepEqual(await denied.json(), { code });
   }
   // The embedded HTTP runner wraps the entire request in a transaction.
   // The networked PostgreSQL test checks that the purge commits on this error.

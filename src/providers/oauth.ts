@@ -207,20 +207,14 @@ const exchange = (
       catch: () => failure(503, "oauth_endpoint_unavailable"),
     });
     if (!response.ok) {
-      const providerError =
-        typeof response.body === "object" &&
-        response.body !== null &&
-        "error" in response.body
-          ? response.body.error
-          : undefined;
+      const body = typeof response.body === "object" && response.body !== null ? response.body : {};
+      const providerError = "error" in body ? body.error : undefined;
       if (
         provider === "gmail" &&
         !params.has("client_secret") &&
-        typeof response.body === "object" &&
-        response.body !== null &&
-        "error_description" in response.body &&
-        typeof response.body.error_description === "string" &&
-        /client_secret is missing\b/i.test(response.body.error_description)
+        "error_description" in body &&
+        typeof body.error_description === "string" &&
+        /client_secret is missing\b/i.test(body.error_description)
       )
         return yield* failure(503, "gmail_app_secret_required");
       if (
@@ -228,8 +222,14 @@ const exchange = (
         providerError === "unauthorized_client"
       )
         return yield* failure(503, "invalid_oauth_app_registration");
-      if (provider === "microsoft365" && providerError === "interaction_required")
-        return yield* failure(409, "reauthorize");
+      if (provider === "microsoft365") {
+        // Entra can signal an interactive step under invalid_grant. Preserve the saved reviews.
+        const action = providerError === "invalid_grant" && "suberror" in body && typeof body.suberror === "string" &&
+          ["basic_action", "additional_action", "message_only", "user_password_expired", "consent_required",
+            "ui_not_allowed", "interrupted_user"].includes(body.suberror);
+        if (action || providerError === "interaction_required" || providerError === "login_required" || providerError === "consent_required")
+          return yield* failure(409, "work_sign_in_required");
+      }
       const revoked = providerError === "invalid_grant";
       return yield* failure(
         revoked ? 401 : 502,

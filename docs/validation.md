@@ -300,7 +300,7 @@ The first run with five-second polling took 5,474 ms from approval to evidence. 
 | --- | --- |
 | `npm run test:accounts` and `npm run test:https` | Personal and organizational registration coexist. The work flow uses the configured directory, PKCE and a separate HTTPS callback. A changed directory or client, wrong callback, denied request or excessive scope cannot install a work grant. |
 | `npm run test:accounts-browser` | In Chromium, the owner declined and retried, selected Action Items access, synced the localized Inbox, unlocked the encrypted review and checked the link to the original. The same scenario passed in separate Firefox and WebKit runs. The provider and assessment were simulated. |
-| `npm run test:accounts-native` and `npm test` | PostgreSQL enforced private web connections. Withdrawing access during a provider read stopped inference and the page write. Tests covered independent personal access, delta checkpoints, restricted originals, paused polling, health, sharing, training, task counts and invalid refresh grants. |
+| `npm run test:accounts-native` and `npm test` | PostgreSQL enforced private web connections. Withdrawing access during a provider read stopped inference and the page write. Tests covered independent personal access, delta checkpoints, restricted originals, paused polling, health, sharing, training and task counts. An interactive challenge left the encrypted review intact. A subsequent revoked grant cleared the affected mailbox. |
 
 For a live decision, use the [work mailbox setup](personal-mail.md#microsoft-365-work-or-school-setup) on a reviewed build. Agree on retention and the model destination with the organization first.
 

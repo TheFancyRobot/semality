@@ -776,12 +776,13 @@ test(
       const o = { tenant, key, token: "" };
       const grant = (...providers: string[]) => runB(rotateReviewCredential(tenant, owner, "issue", providers));
       const work = "microsoft365";
-      let revoked = false, reads = 0, reviews = 0;
+      let challenge = false, revoked = false, reads = 0, reviews = 0;
       const source = MailSource.of({
         authorize: () => Effect.die("Native work sign-in"),
         refresh: (_, token, kind) => {
           assert.equal(kind, "web");
           assert.equal(token, "work-refresh");
+          if (challenge) return failure(409, "work_sign_in_required");
           return revoked ? failure(401, "oauth_grant_invalid") : Effect.succeed({ accessToken: "test", refreshToken: undefined });
         },
         listFolders: () => Effect.succeed([{ id: "box", name: "Posteingang" }]),
@@ -843,6 +844,11 @@ test(
       await assert.rejects(run(sendTrainingExample(o, collector, { approved: true, source: "mailbox", consent, id: randomUUID(),
         accountId: id, messageId: review.id, input: "fictional", emailType: "correspondence", label: "attention", priority: "high",
         recommendedAction: "reply" })), e => refused(e, 403, "training_source_ineligible"));
+      challenge = true;
+      await assert.rejects(run(syncMailbox(work)), e => refused(e, 409, "work_sign_in_required"));
+      assert.equal(await runB(identity.connectionExists(tenant, work)), true);
+      assert.deepEqual(await saved(), [review]);
+      challenge = false;
       revoked = true;
       await assert.rejects(run(workspaceMailboxScope(work)), e => refused(e, 401, "oauth_grant_invalid"));
       assert.equal(await runB(identity.connectionExists(tenant, work)), false);

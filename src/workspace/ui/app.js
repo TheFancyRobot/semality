@@ -245,6 +245,8 @@ const messages = {
   not_connected_or_sync_busy:
     "Check whether the mailbox is connected or already syncing, then try again.",
   reauthorize: "Reconnect the mailbox in Integrations, then retry sync.",
+  work_sign_in_required:
+    "Microsoft needs another sign-in step. Check with your organization before disconnecting. Disconnecting removes saved work reviews.",
   oauth_callback_timeout:
     "The sign-in window expired. Start the connection again.",
   invalid_workspace_request: "Refresh the dashboard and try again.",
