@@ -66,11 +66,11 @@ paths:
         '403':
           description: Missing message-read permission or method forbidden by deployment
         '503':
-          description: Required classification model unavailable
+          description: Required classification model or inference check unavailable
         '404':
           description: Message unavailable
         '409':
-          description: The source changed during classification
+          description: The source or inference settings changed during classification
   /v1/search:
     post:
       operationId: searchEmails
@@ -90,6 +90,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SearchResult'
+        '409':
+          description: Inference settings changed during search
+        '503':
+          description: Required inference check unavailable
         '422':
           description: Semantic search has only redaction markers left. Add a product, reference or topic.
           content:

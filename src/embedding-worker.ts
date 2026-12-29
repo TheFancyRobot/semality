@@ -46,7 +46,7 @@ export const processEmbedding = (target?: {
     if (!job) return "idle" as const;
 
     const check = Effect.gen(function* () {
-      if (content !== (yield* currentContent)) return yield* failure(409, "embedding_source_changed");
+      if (content !== (yield* currentContent)) return yield* failure(409, "inference_destination_changed");
       const active = yield* db`SELECT 1 FROM embedding_jobs j JOIN messages m
         ON (m.tenant_id,m.account_id,m.id,m.revision)=(j.tenant_id,j.account_id,j.message_id,j.revision)
         WHERE j.id=${job.id} AND j.lease_id=${job.lease_id} AND j.lease_until>clock_timestamp() AND j.revision=${job.revision}
@@ -71,9 +71,10 @@ export const processEmbedding = (target?: {
         catch: () => "invalid_payload" as const,
       }).pipe(
         Effect.flatMap(mail => withInferenceCheck(check,
-          send => content.embed(mail.subject + "\n" + mail.body, "document", job.tenant_id, send), db,
+          send => content.embed(mail.subject + "\n" + mail.body, "document", job.tenant_id, send),
         ).pipe(Effect.mapError(e => {
-          if (e.code === "embedding_source_changed") return e.code;
+          if (e.code === "embedding_source_changed" || e.code === "inference_destination_changed")
+            return "embedding_source_changed";
           if (e.code === "inference_check_unavailable" || e.code === "inference_settings_unavailable")
             return "embedding_check_unavailable";
           return "inference_unavailable";

@@ -35,7 +35,9 @@ import * as store from "../src/workspace/store.ts";
 import * as identity from "../src/identity/store.ts";
 import * as org from "../src/identity/organizations.ts";
 import { connectMailbox, ensureOwner, MailSource } from "../src/mailbox-sync.ts";
-import { GatewayError } from "../src/errors.ts";
+import { failure, GatewayError } from "../src/errors.ts";
+import { writeConnection } from "../src/inference/system-provider.ts";
+import { withInferenceCheck } from "../src/services.ts";
 import { encrypt } from "../src/privacy.ts";
 import { reviewPrincipal } from "../src/review-grant.ts";
 import { reviewKey } from "../src/review-keys.ts";
@@ -680,6 +682,56 @@ test(
       assert.equal(await eligible(own.tenant), false);
       await runA(identity.setStatus(user.id, actor.id, false));
       assert.equal(await eligible(own.tenant), true);
+    });
+
+    await t.test("a provider update and an inference handoff serialize only until fetch starts", async t => {
+      for (const run of [runApi, runWriter])
+        await assert.rejects(run(writeConnection(null)), pgRefusal(/permission denied/));
+      const respond = Promise.withResolvers<Response>();
+      let waitForSave = false;
+      let calls = 0;
+      t.mock.method(globalThis, "fetch", () => {
+        calls++;
+        return waitForSave ? respond.promise : Promise.resolve(new Response());
+      });
+      const dispatch = (run: Run, check: Effect.Effect<void>) => run(withInferenceCheck(
+        check, send => Effect.tryPromise({
+          try: () => send("https://model.invalid/"),
+          catch: () => failure(503, "inference_unavailable"),
+        }),
+      ));
+      const edit = hold(runA, () => writeConnection(null));
+      await edit.entered;
+      try {
+        for (const run of [runApi, runWriter])
+          await assert.rejects(dispatch(run, Effect.void), e => refused(e, 409, "inference_destination_changed"));
+        assert.equal(calls, 0);
+      } finally {
+        edit.release();
+        await edit.done;
+      }
+
+      waitForSave = true;
+      const checking = Promise.withResolvers<void>(), proceed = Promise.withResolvers<void>();
+      const request = dispatch(runWriter, Effect.promise(() => {
+        checking.resolve();
+        return proceed.promise;
+      }));
+      await Promise.race([checking.promise, request]);
+      const save = runB(query(db => db.withTransaction(Effect.gen(function* () {
+        yield* db`SET LOCAL statement_timeout='20s'`;
+        yield* writeConnection(null);
+        return calls;
+      }))));
+      try {
+        await blockedAt(runObserver, /UPDATE system_settings SET inference_connection/, 1);
+        proceed.resolve();
+        assert.equal(await save, 1);
+      } finally {
+        proceed.resolve();
+        respond.resolve(new Response());
+        await Promise.all([request, save]);
+      }
     });
 
     await t.test("account sign-out racing an OAuth callback prevents the credential write", async () => {

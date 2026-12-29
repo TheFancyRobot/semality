@@ -82,7 +82,7 @@ export const processClassification = (scope?: {
         catch: () => failure(500, "invalid_payload"),
       }).pipe(
         Effect.flatMap((mail) =>
-          withInferenceCheck(check, send => classifier.classify(mail, method, job.tenant_id, send), db),
+          withInferenceCheck(check, send => classifier.classify(mail, method, job.tenant_id, send)),
         ),
       ),
     );

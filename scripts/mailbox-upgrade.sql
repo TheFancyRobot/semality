@@ -187,4 +187,8 @@ SELECT to_regprocedure('public.pause_indexing()') IS NULL AS needs_pause_indexin
 \if :needs_pause_indexing
 \i /docker-entrypoint-initdb.d/051-pause-indexing.sql
 \endif
+SELECT to_regprocedure('public.lock_inference_settings()') IS NULL AS needs_inference_dispatch \gset
+\if :needs_inference_dispatch
+\i /docker-entrypoint-initdb.d/052-inference-dispatch.sql
+\endif
 SELECT pg_advisory_unlock(861275413);

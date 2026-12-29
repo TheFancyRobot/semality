@@ -235,6 +235,12 @@ test("local PostgreSQL retrieval, REST/MCP parity, private reply exclusion and r
   );
   assert.equal(analyzed.length, previousAnalyses);
   const question = "how much did I spend on bicycle parts?";
+  await db.exec("RESET ROLE; REVOKE EXECUTE ON FUNCTION public.lock_inference_settings() FROM gateway_api; SET ROLE gateway_api");
+  const unchecked = await rest({ query: question, mode: "hybrid" });
+  assert.equal(unchecked.status, 503);
+  assert.equal((await unchecked.json()).code, "inference_check_unavailable");
+  assert.equal(modelInputs.length, previousCalls);
+  await db.exec("RESET ROLE; GRANT EXECUTE ON FUNCTION public.lock_inference_settings() TO gateway_api; SET ROLE gateway_api");
   const generic = await (
     await rest({ query: question, mode: "semantic" })
   ).json();

@@ -255,9 +255,9 @@ const openApi = {
             description:
               "Missing message-read permission or method forbidden by deployment",
           },
-          "503": { description: "Required classification model unavailable" },
+          "503": { description: "Required classification model or inference check unavailable" },
           "404": { description: "Message unavailable" },
-          "409": { description: "The source changed during classification" },
+          "409": { description: "The source or inference settings changed during classification" },
           "429": appLimit,
         },
       },
@@ -283,8 +283,10 @@ const openApi = {
               }),
             ),
           },
+          "409": { description: "Inference settings changed during search" },
           "422": { description: "semantic_query_redacted. Add a product, reference or another searchable term." },
           "429": appLimit,
+          "503": { description: "Required inference check unavailable" },
           default: {
             description: "Error with code, message and correlationId",
           },

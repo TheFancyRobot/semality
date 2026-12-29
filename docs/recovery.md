@@ -88,7 +88,7 @@ SQL
 )
 ```
 
-The first number is the number of expired items removed. Check the connection and revocation counts against the inventory. Both usable applications and runtime logins must be zero. Failure stops the rehearsal. The quarantine check needs at least migration 049. The current candidate upgrade includes 051. Restore older snapshots under their own version and follow the upgrade path while isolated.
+The first number is the number of expired items removed. Check the connection and revocation counts against the inventory. Both usable applications and runtime logins must be zero. Failure stops the rehearsal. The quarantine check needs at least migration 049. The current candidate upgrade includes 052. Restore older snapshots under their own version and follow the upgrade path while isolated.
 
 ## Rehearse an unopened report
 

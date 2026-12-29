@@ -1,5 +1,5 @@
 import { Config, Context, Effect, Layer, Redacted, Schema } from "effect";
-import type { SqlClient } from "effect/sql/SqlClient";
+import { SqlClient } from "effect/sql/SqlClient";
 import { PgClient } from "@effect/sql-pg";
 
 import { watchConnection } from "./inference/system-provider.ts";
@@ -17,25 +17,27 @@ export { failure, GatewayError } from "./errors.ts";
 export function withInferenceCheck<A, R>(
   check: Effect.Effect<unknown, unknown, R>,
   request: (send: typeof fetch) => Effect.Effect<A, GatewayError>,
-  lock?: SqlClient,
 ) {
   return Effect.gen(function* () {
+    const db = yield* SqlClient;
     const run = Effect.runPromiseWith(yield* Effect.context<R>());
     let refused: GatewayError | undefined;
     const send: typeof fetch = async (input, init) => {
       if (refused) throw refused;
       const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
       const start = Effect.gen(function* () {
+        const [settings] = yield* db<{ ready: boolean }>`SELECT public.lock_inference_settings() AS ready`;
+        if (!settings?.ready) return yield* failure(409, "inference_destination_changed");
         yield* check;
         signal?.throwIfAborted();
         const response = fetch(input, init);
-        // Release worker locks before waiting. Rejection can precede the commit.
+        // Release locks before waiting. Rejection can precede the commit.
         void response.catch(() => {});
         return { response };
       });
       let started;
       try {
-        started = await run(lock ? lock.withTransaction(start) : start, { signal });
+        started = await run(db.withTransaction(start), { signal });
       } catch (error) {
         refused = error instanceof GatewayError ? error : failure(503, "inference_check_unavailable");
         throw refused;
