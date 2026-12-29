@@ -1323,6 +1323,7 @@ gateway_writer = pool_size=2
               privateKey: pair.privateKey, wrappedPrivateKey,
             }, messageId, () => providerCalls,
             process.argv.includes("--report-worker") ? databaseUrl("gateway_writer") : undefined,
+            recovery ? container : undefined,
           );
         } finally {
           await Promise.all([restarted.dispose(), dashboard.dispose()]);

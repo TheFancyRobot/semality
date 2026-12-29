@@ -90,6 +90,12 @@ SQL
 
 The first number is the number of expired items removed. Check the connection and revocation counts against the inventory. Both usable applications and runtime logins must be zero. Failure stops the rehearsal. The check assumes the candidate schema through migration 049. Restore older snapshots under their own version and follow the upgrade path while isolated.
 
+## Rehearse an unopened report
+
+With the [native test setup](validation.md#synthetic-gmail-tasks-ingestion-and-search), run `npm run test:mailbox-native -- --gmail-tasks --gmail-report --recovery` against disposable fixtures. The candidate test makes the first of two cited messages expire in 30 seconds. It backs up the encrypted report before anyone opens it and restores it without a network. Both databases must give the report the first source's deadline.
+
+After that deadline, opening the original must fail. The first cleanup in each database must remove two items and a second pass must remove zero. On the restored copy the envelope, source snapshot and key reference must be empty. The later message must survive. This check passed locally with synthetic mail. It does not verify how long a backup service keeps older copies.
+
 ## Before allowing a real recovery to serve traffic
 
 Keep all runtime logins and external networking disabled on a separate recovery deployment. Apply the same quarantine step. Disable schedules and outgoing deliveries, invalidate sessions and reconcile owner access, provider disconnections, deletions, narrower scopes, retention changes and key rotations against trusted records kept outside the backup. Repeat expiry. Check tenant isolation, citations and saved review access with the owners. Require fresh app grants. If the post-snapshot record is incomplete, keep the affected data unavailable. A restored database cannot supply a record of later deletions.

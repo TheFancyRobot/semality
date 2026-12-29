@@ -23,6 +23,7 @@ import { openReportCitation, openReportRun, processReportRun } from "../src/task
 import { scoped, type WorkspaceEnv } from "../src/workspace/actions.ts";
 import { initialize, type Owner } from "../src/workspace/store.ts";
 import { interruptReportWorker } from "./report-worker-smoke.ts";
+import { verifyUnopenedReportRecovery } from "./mailbox-recovery-drill.ts";
 
 type Run = <A, E>(effect: Effect.Effect<A, E, WorkspaceEnv>) => Promise<A>;
 const exactSelector: typeof BillSelector.Service = (stage, prompt, calendar, sources, bills) => {
@@ -64,6 +65,7 @@ export async function verifyGmailReport(
   syntheticId: (id: string) => string,
   providerCalls: () => number,
   workerDatabase?: string,
+  recoveryContainer?: string,
 ) {
   const initialProviderCalls = providerCalls();
   await run(Effect.gen(function* () {
@@ -274,5 +276,28 @@ export async function verifyGmailReport(
   const afterRevocation = providerCalls();
   await assert.rejects(original(), { code: "report_grant_changed" });
   assert.equal(providerCalls(), afterRevocation);
+  if (recoveryContainer) {
+    // Reauthorize the new scope. Shorten one source's lifetime before the worker takes its snapshot.
+    await run(saveReportTask(o, task.id, definition, true));
+    const early = syntheticId("heat-notice");
+    const late = syntheticId("water-failure");
+    const unopened = await run(queueReportRun(o, task.id, "2026-12-03T20:30:00Z"));
+    assert.ok(unopened);
+    await run(Effect.gen(function* () {
+      const db = yield* SqlClient.SqlClient;
+      yield* db`UPDATE messages SET retention_until=date_trunc('second',clock_timestamp())+interval '30 seconds'
+        WHERE tenant_id=${o.tenant} AND account_id=${accountId} AND id=${early}`;
+    }));
+    await run(execute());
+    const state = await run(reportTasksState(o));
+    assert.equal(state.runs.find(r => r.id === unopened.id)?.saved, true);
+    await verifyUnopenedReportRecovery(recoveryContainer, {
+      tenant: o.tenant, gmail: accountId, report: unopened.id, early, late,
+    });
+    await assert.rejects(open(unopened.id), { code: "report_unavailable" });
+    assert.equal((await run(expireMail)).removed, 2);
+    assert.equal((await run(expireMail)).removed, 0);
+    console.log("The unopened report and its first expiring source were removed on both live and restored fixture databases.");
+  }
   console.log("Scheduled Gmail report passed for fixed retry dates, database claims, cited status updates, encrypted reopening, coverage, and grant narrowing.");
 }

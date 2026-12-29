@@ -147,6 +147,10 @@ On 7 December 2026 the migration and access regressions verified that raw cipher
 
 For H3, `test/mailbox-adapter.test.ts` supplies a permission denial on Gmail and Graph. No message body is read. `test/mailbox-sync.test.ts` checks one refresh and retry at the same checkpoint, a visible `reauthorize` error after denial, and recovery from that checkpoint once access returns.
 
+### Unopened reports on restore
+
+The [unopened report drill](recovery.md#rehearse-an-unopened-report) passed with an encrypted synthetic backup. The report inherited the earliest source deadline. Expiry removed that message and the unopened report on both the source and the isolated restore. A second cleanup removed nothing and the later source remained available.
+
 ### Withdrawal during processing
 
 Run `npm test` for these synthetic H5 and H8 regressions in the candidate.

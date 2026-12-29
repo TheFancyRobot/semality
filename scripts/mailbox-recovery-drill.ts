@@ -78,18 +78,13 @@ async function until(check: () => boolean, description: string) {
   throw Error(description);
 }
 
-export async function verifyFixtureRecovery(
+async function withRestoredFixture(
   snapshot: ReturnType<typeof snapshotFixture>,
-  records: {
-    tenant: string;
-    gmail: string;
-    message: string;
-    hotmail: string;
-    principal: string;
-    client: string;
-    delivery: string;
-  },
-  contentKey: Buffer,
+  records: Record<string, string>,
+  check: (fixture: {
+    sql: (statement: string) => string; name: string; args: string[]; ready: () => Promise<void>;
+    restoreMs: number; encryptedArchiveBytes: number; quarantine: string;
+  }) => Promise<void>,
 ) {
   const name = "semality-recovery-" + randomUUID();
   const dir = mkdtempSync(join(tmpdir(), "semality-recovery-"));
@@ -132,14 +127,6 @@ export async function verifyFixtureRecovery(
         return false;
       }
     }, "The quarantined PostgreSQL instance did not start");
-  const visible = () =>
-    sql(`
-    BEGIN;
-    SET LOCAL ROLE gateway_api;
-    SET LOCAL gateway.tenant TO :'tenant';
-    SET LOCAL gateway.principal TO :'principal';
-    SELECT count(*) FROM messages;
-    COMMIT;`);
   let createdVolume = false;
   let createdContainer = false;
   try {
@@ -211,12 +198,68 @@ export async function verifyFixtureRecovery(
       ),
       "3",
     );
+    const quarantine = readFileSync(new URL("./quarantine-applications.sql", import.meta.url), "utf8");
+    await check({ sql, name, args, ready, restoreMs, encryptedArchiveBytes: sealed.length, quarantine });
+  } finally {
+    snapshot.key.fill(0);
+    rmSync(dir, { recursive: true, force: true });
+    try {
+      if (createdContainer) docker(["rm", "-f", name]);
+    } finally {
+      if (createdVolume) docker(["volume", "rm", name]);
+    }
+  }
+}
+
+export async function verifyUnopenedReportRecovery(
+  container: string,
+  records: { tenant: string; gmail: string; report: string; early: string; late: string },
+) {
+  await withRestoredFixture(snapshotFixture(container), records, async ({ sql, quarantine }) => {
+    const remaining = sql(`SELECT greatest(0,extract(epoch FROM r.retention_until-clock_timestamp())*1000)::int
+      FROM report_runs r JOIN messages a ON a.tenant_id=r.tenant_id AND a.account_id=:'gmail' AND a.id=:'early'
+      JOIN messages b ON b.tenant_id=r.tenant_id AND b.account_id=a.account_id AND b.id=:'late'
+      WHERE r.tenant_id=:'tenant' AND r.id=:'report' AND r.envelope IS NOT NULL AND r.snapshot_box IS NOT NULL
+        AND r.key_id IS NOT NULL AND r.retention_until=a.retention_until AND a.retention_until<b.retention_until`);
+    assert.match(remaining, /^\d+$/);
+    assert.ok(Number(remaining) <= 30_000);
+    await delay(Number(remaining) + 50);
+    assert.equal(sql(quarantine), "2");
+    assert.equal(sql(quarantine), "0");
+    assert.equal(sql(`SELECT envelope IS NULL AND snapshot_box IS NULL AND key_id IS NULL
+      FROM report_runs WHERE tenant_id=:'tenant' AND id=:'report'`), "t");
+    assert.equal(sql(`SELECT id FROM messages WHERE tenant_id=:'tenant' AND account_id=:'gmail'
+      AND id IN (:'early',:'late')`), records.late);
+  });
+}
+
+export async function verifyFixtureRecovery(
+  snapshot: ReturnType<typeof snapshotFixture>,
+  records: {
+    tenant: string;
+    gmail: string;
+    message: string;
+    hotmail: string;
+    principal: string;
+    client: string;
+    delivery: string;
+  },
+  contentKey: Buffer,
+) {
+  await withRestoredFixture(snapshot, records, async ({ sql, name, args, ready, restoreMs, encryptedArchiveBytes, quarantine }) => {
+    const visible = () =>
+      sql(`
+      BEGIN;
+      SET LOCAL ROLE gateway_api;
+      SET LOCAL gateway.tenant TO :'tenant';
+      SET LOCAL gateway.principal TO :'principal';
+      SELECT count(*) FROM messages;
+      COMMIT;`);
     assert.equal(sql("SELECT count(*) FROM mailbox_connections"), "2");
     assert.equal(sql("SELECT pg_has_role('gateway_dashboard','gateway_writer','USAGE')"), "t");
     const activeClient = () => sql(`SELECT count(*) FROM principals p
       CROSS JOIN LATERAL authenticate(p.token_hash) WHERE p.tenant_id=:'tenant' AND p.id=:'client'`);
     assert.equal(activeClient(), "1");
-    const quarantine = readFileSync(new URL("./quarantine-applications.sql", import.meta.url), "utf8");
     sql(quarantine);
     sql(quarantine);
     assert.equal(activeClient(), "0");
@@ -338,7 +381,7 @@ export async function verifyFixtureRecovery(
       console.log(
         JSON.stringify({
           recovery: "passed",
-          encryptedArchiveBytes: sealed.length,
+          encryptedArchiveBytes,
           restoreMs,
           crashRestartMs: restartMs,
           appliedFixtureDeletionRecords: 2,
@@ -350,13 +393,5 @@ export async function verifyFixtureRecovery(
     } finally {
       openTx.kill();
     }
-  } finally {
-    snapshot.key.fill(0);
-    rmSync(dir, { recursive: true, force: true });
-    try {
-      if (createdContainer) docker(["rm", "-f", name]);
-    } finally {
-      if (createdVolume) docker(["volume", "rm", name]);
-    }
-  }
+  });
 }

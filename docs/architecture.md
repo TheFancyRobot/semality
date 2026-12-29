@@ -16,6 +16,10 @@ Add **Edit labels** beside the selected message's existing controls. The owner c
 
 Store overrides only with the tab's message notes. Reopen the authorized source on save. Reject a stale edit and clear the override on revision change, access loss, expiry or lock. Preserve the source classifier, encrypted review, browser cache and approved training labels. A temporary correction must not create a persistent follow-up, change the provider, train a model or share an example. Test keyboard use, narrow screens, restoration and source changes with fictional mail. Use short topic names on small screens and system colors and borders for primary controls in forced-colors mode.
 
+## Planned recovery check for unopened reports
+
+Exercise the normal report worker with two cited mail sources on different retention schedules. Give one synthetic source a short deadline before report generation, read the stored timestamps without opening the report and start an encrypted database backup. Verify the live report and restored copy both inherit that earlier deadline. Use the real clock and the standard quarantine SQL on an isolated restore with login disabled. After the deadline the run must not open, cleanup must remove the envelope, source snapshot and key reference along with the earlier message, and the later source must survive. Repeat cleanup to check idempotence. No production storage, key material or provider access is needed.
+
 ## Planned release quality check
 
 Separate the agreed thresholds and independently judged case list from the predictions. An offline command will check that both providers are represented, that every built-in category and the needs-attention decision have positive and negative examples, and that the minimum support, prediction count, precision and recall have been specified for each. Report a digest of each input so reviewers can match an earlier plan and case list to the scored run. No thresholds are approved by the application.
