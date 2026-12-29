@@ -122,7 +122,11 @@ Keep foreground reads bounded during import. Look up each requested account and 
 
 The browser measurement uses the fictional dashboard's encrypted review flow. Commit an initial page, pause the remaining fixture pages, and time key creation through the first cited request and repeated transitions back to the queue. Measure the same transitions again once the last page is visible. The demo excludes real consent, inference, detector latency and human time to judge the result.
 
+For a selected summary passage that explicitly says the owner is unassigned or the deadline is disputed, show the quote under unclear. This guard can only lower certainty. It cannot add an obligation, guess an owner or copy a new date into a response. Include multi-message reversals, distinct simultaneous requests, quoted instructions and ordinary confirmations in the regression set.
+
 ## Operations and deployment
+
+Before a restored database can serve clients, treat named application credentials as untrusted. Provide an explicit recovery script for the offline restore only. Require all three runtime roles to have login disabled, remove app grants, advance the client versions and record revocation in the same transaction. Leave owner and private review grants intact. A second execution should make no further change. The synthetic drill must restore a grant revoked after the snapshot, prove the verifier would otherwise work and prove it fails after quarantine. Retain separate deletion replay, address session and provider revocations separately and require fresh owner approval for every replacement app.
 
 All changes to the default branch go through pull requests, including changes made by repository administrators. GitHub protects the branch from deletion and force pushes. CI runs on GitHub-hosted runners with read-only repository access, uses actions pinned to immutable commits, and requires maintainer approval to run code from outside collaborators' forks. GitHub also scans pushes for supported secrets and limits concurrent pull requests from each outside contributor.
 
