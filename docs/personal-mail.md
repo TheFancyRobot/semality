@@ -169,7 +169,7 @@ COMPOSE_PROJECT_NAME=semality-pilot MAILBOX_DB_PORT=55483 MAILBOX_API_PORT=23472
 
 Then run `npm run mailbox:up` from that checkout. Setup saves the port choices for subsequent commands and preserves settings that already exist. A Microsoft desktop client must register the chosen callback port if you use Outlook.com in that installation.
 
-The index retains redacted subject and body ciphertext, PostgreSQL search terms and vectors. The configured history start establishes an inclusive lower bound. Imported mail stays in scope as it ages. Narrowing the date or labels removes excluded projections from the active database. Disconnect purges the local connection and its index. Backups follow the operator's retention policy and can contain sensitive search terms and vectors. Keep backups encrypted and reconcile deletions and revocations before restoring search access. Attachments and original mail stay at Gmail. [Storage rules](security.md) · [Recovery and retention verification](validation.md#local-backup-and-crash-recovery)
+The index retains redacted subject and body ciphertext, PostgreSQL search terms and vectors. The configured history start establishes an inclusive lower bound. Without an optional [rolling limit](#rolling-retention), imported mail stays in scope as it ages. Narrowing the date or labels removes excluded projections from the active database. Disconnect purges the local connection and its index. Backups follow the operator's retention policy and can contain sensitive search terms and vectors. Keep backups encrypted and reconcile deletions and revocations before restoring search access. Attachments and original mail stay at Gmail. [Storage rules](security.md) · [Recovery and retention verification](validation.md#local-backup-and-crash-recovery)
 
 This pilot uses Gmail's read-only API for sync and the local index for retrieval. Google lists February 1, 2027 for enforcement of its published external agent access requirement. Before running a real-mail pilot under those terms, confirm which access route and retention provisions apply to the deployment. [Google Workspace quotas and rollout](https://developers.google.com/workspace/guides/quota-usage-tiers) · [Workspace AI Tools Addendum](https://workspace.google.com/terms/ai-tools/)
 
@@ -229,7 +229,7 @@ npm run mailbox -- connect gmail --folder INBOX --days 7
 npm run mailbox -- connect hotmail --days 30
 ```
 
-The start date is inclusive. Semality saves it once and continues syncing new arrivals. Previously imported messages remain searchable as they age. Folder and history choices apply together. Each mailbox has its own settings.
+The start date is inclusive. Semality saves it once and continues syncing new arrivals. Unless you set a rolling limit, previously imported messages remain searchable as they age. Folder and history choices apply together. Each mailbox has its own settings.
 
 | After connecting | Command |
 |---|---|
@@ -239,9 +239,19 @@ The start date is inclusive. Semality saves it once and continues syncing new ar
 | Limit the existing Hotmail import to the past seven days | `npm run mailbox -- history hotmail --days 7` |
 | Include all Gmail history in the selected folders | `npm run mailbox -- history gmail --all-history` |
 
-An earlier date makes more mail eligible for the next sync. A later date immediately removes older messages, their search entries and their embeddings from Semality. Both operations leave the source mailbox untouched. The `status` command shows the saved date. REST and MCP search report the earliest eligible date in `coverage[].historyStart`. A query reaching further back reports `history_start_limit`.
+An earlier date makes more mail eligible for the next sync. A later date immediately removes older messages, their search entries and their embeddings from Semality. Both operations leave the source mailbox untouched. The `status` command shows the effective date. The `history` command shows the fixed date. REST and MCP search report the earliest eligible date in `coverage[].historyStart`. A query reaching further back reports `history_start_limit`.
 
 Gmail filters the initial list by date. Hotmail may still scan message IDs and received dates across the selected folders to establish its change tracking. It skips older bodies, redaction and embeddings. A busy mailbox can still have many messages within even a short date range.
+
+### Rolling retention
+
+The self-hosted candidate adds an optional **Rolling retention (days)** field in **Integrations → Configure** for each mailbox. Existing mailboxes have no rolling limit. Enter a whole number from 1 to 36,500. Today counts as day one, in UTC. With a seven-day limit on Wednesday, messages from the previous Thursday onward are eligible. A later fixed start still applies. The CLI option `--days 7` continues to set a fixed date.
+
+**Before saving**, check whether you need any of this mailbox's previous reports. Changing retention clears their saved contents and source snapshots and removes mail outside the new window. It also stops app access to that mailbox and invalidates the current report grant. Review the narrower scope before authorizing clients or scheduled reports again. The provider keeps its originals. Clearing a limit allows the next import to retrieve older messages again if the fixed date and selected folders permit them.
+
+At midnight UTC the database excludes expired items from new reads, including while sync is stopped. A saved report becomes unavailable at the first deadline among its checked sources. The watcher starts a cleanup pass each minute independent of provider connectivity. Cleanup removes expired encrypted content, search terms, vectors, jobs, labels and thread assessments. The scheduler keeps occurrence times and states. For a one-time sweep across this installation, run `npm run mailbox -- expire` with the candidate database online. It reports mailbox and removal counts. Investigate `retention_cleanup_failed` in the watcher log and repeat the sweep after correcting the problem.
+
+The browser rechecks saved references and skips persistent card caching for mail with a deadline. Previously delivered copies, offline browser storage, independently approved training examples, audit IDs, database logs and backups have separate lifetimes. A row deletion cannot securely erase physical media. Restrict and encrypt backups, limit their lifetime, and replay deletions and scope changes before reopening a restore. [Restore procedure](applications.md#limits-and-recovery)
 
 ## Choose or change synced folders
 

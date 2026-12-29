@@ -276,6 +276,24 @@ export function mountReview(root) {
   };
   let toastTimer;
   let pendingImportTimer;
+  let expiryTimer, nextExpiry = Infinity;
+  function checkExpiry() {
+    clearTimeout(expiryTimer);
+    nextExpiry = Infinity;
+    let expired = false;
+    const now = Date.now();
+    for (const [id, note] of ui.notes) {
+      if (note.expires <= now) {
+        ui.notes.delete(id);
+        expired = true;
+      } else if (note.expires < nextExpiry) nextExpiry = note.expires;
+    }
+    if (nextExpiry < Infinity) expiryTimer = setTimeout(checkExpiry, Math.min(nextExpiry - now, 2_147_483_647));
+    if (expired && ui.token) {
+      hideMail();
+      if (!document.hidden && active()) void loadReview();
+    }
+  }
   let threadController;
   function clearToast() {
     clearTimeout(toastTimer);
@@ -351,6 +369,7 @@ export function mountReview(root) {
         signal, undefined, cache,
       );
       const source = await keyring.openReview(vault, ref, box.envelope, box.labelEnvelope);
+      if (box.retentionDeadline) source.retentionDeadline = box.retentionDeadline;
       if (cache && ref.cacheKey && box.cacheKey === ref.cacheKey && !signal?.aborted)
         await saveCard(ref, vault, source, box).catch(() => {});
       return source;
@@ -380,6 +399,8 @@ export function mountReview(root) {
     return ["Only if you want to " + goal + ".", condition].filter(Boolean).join(" ");
   }
   function accept(ref, source, destination = ui.items) {
+    const expires = source.retentionDeadline ? Date.parse(source.retentionDeadline) : Infinity;
+    if (!(expires > Date.now())) throw new RequestError(404);
     const key = keyOf(ref);
     const analysis = queueAssessment(source);
     let note = ui.notes.get(key);
@@ -392,6 +413,8 @@ export function mountReview(root) {
       ui.notes.set(key, note);
     }
     note.ref = ref;
+    note.expires = expires;
+    if (expires < nextExpiry) checkExpiry();
     note.status = storedFollowUps.get(key)?.status || "";
     const labels = source.humanLabels;
     const categories = (source.categories ?? []).filter(value => Object.hasOwn(emailTypes,value));
@@ -1855,6 +1878,8 @@ export function mountReview(root) {
     ui.interaction++;
     unlockAttempt++;
     clearTimeout(pendingImportTimer);
+    clearTimeout(expiryTimer);
+    nextExpiry = Infinity;
     vaultProfile = null;
     unlockedVault?.hybrid?.clear();
     unlockedVault = null;
@@ -2265,22 +2290,24 @@ export function mountReview(root) {
     // Recheck the account before reloading mail content after a long absence.
     if (active() && ui.managed && document.visibilityState === "visible") void boot();
   }, { signal: lifetime.signal });
+  function hideMail() {
+    clearMessageContext();
+    ui.loading?.abort();
+    ui.interaction++;
+    clearToast();
+    ui.items.clear();
+    ui.fullText = null;
+    queueList.clear();
+    $("reader").replaceChildren();
+    $("views").replaceChildren();
+    $("summary").textContent = "";
+    if ($("details").open) $("details").close();
+    $("dialog-content").replaceChildren();
+  }
   document.addEventListener("visibilitychange", () => {
     if (!ui.token || !$("vault").hidden || !ui.range) return;
-    if (document.hidden) {
-      clearMessageContext();
-      ui.loading?.abort();
-      ui.interaction++;
-      clearToast();
-      ui.items.clear();
-      ui.fullText = null;
-      queueList.clear();
-      $("reader").replaceChildren();
-      $("views").replaceChildren();
-      $("summary").textContent = "";
-      if ($("details").open) $("details").close();
-      $("dialog-content").replaceChildren();
-    } else loadReview();
+    if (document.hidden) hideMail();
+    else loadReview();
   }, { signal: lifetime.signal });
   // Recheck visible sources even if this tab stays in front while grants change.
   // A stable selected source preserves the owner's current edit and caret.

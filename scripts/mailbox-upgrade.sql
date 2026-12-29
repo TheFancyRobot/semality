@@ -168,4 +168,9 @@ SELECT to_regclass('public.mailbox_refresh_key') IS NULL AS needs_refresh_key \g
 \if :needs_refresh_key
 \i /docker-entrypoint-initdb.d/047-refresh-key.sql
 \endif
+SELECT NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public'
+  AND table_name='accounts' AND column_name='retention_days') AS needs_retention \gset
+\if :needs_retention
+\i /docker-entrypoint-initdb.d/048-rolling-retention.sql
+\endif
 SELECT pg_advisory_unlock(861275413);

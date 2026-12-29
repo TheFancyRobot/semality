@@ -47,7 +47,7 @@ const withMailboxMessages = <A extends object, E, R>(
       WHERE (b.tenant_id,b.account_id,b.message_id)=(m.tenant_id,m.account_id,m.id) AND g.read_messages AND g.principal_id=${principal})`);
     const snapshot = db<SourceRow>`WITH permitted AS (
     SELECT c.collection_id, c.folder_version::text AS scope, p.token_hash AS credential,
-      a.history_since AS since, a.synced_at IS NULL OR c.round_started_at IS NOT NULL OR c.cursor_box IS NULL OR EXISTS(SELECT FROM mailbox_gaps gap WHERE
+      retained_history_start(a.history_since,a.retention_days) AS since, a.synced_at IS NULL OR c.round_started_at IS NOT NULL OR c.cursor_box IS NULL OR EXISTS(SELECT FROM mailbox_gaps gap WHERE
         (gap.tenant_id,gap.account_id)=(c.tenant_id,c.account_id)) AS incomplete
     FROM mailbox_connections c JOIN accounts a ON (a.tenant_id,a.id)=(c.tenant_id,c.account_id)
     JOIN access_grants g ON (g.tenant_id,g.account_id,g.collection_id)=(c.tenant_id,c.account_id,c.collection_id)

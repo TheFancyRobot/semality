@@ -202,8 +202,10 @@ test(
     await notice.waitFor({ state: "hidden" });
     await outlook.getByRole("button", { name: "Configure" }).click();
     await dlg.getByLabel("Folders to sync").selectOption("paused");
+    await dlg.getByLabel("Rolling retention (days)").fill("7");
     await dlg.getByRole("button", { name: "Save mailbox scope" }).click();
     await outlook.getByText("Paused", { exact: true }).waitFor();
+    await outlook.getByText(/7 UTC days/).waitFor();
     await go("Workspace settings");
     await page.getByLabel("Workspace name").fill("Field studio");
     await page.getByRole("button", { name: "Save workspace" }).click();

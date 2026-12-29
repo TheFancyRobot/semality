@@ -66,7 +66,7 @@ const indexedMailbox = (o: Owner, account?: string, lock = false) =>
     if (!live) return;
     const [mailbox] = yield* db<Mailbox>`
       SELECT c.account_id AS id,c.collection_id,c.folder_version::text,c.folder_selection_box,
-        to_char(a.history_since,'YYYY-MM-DD') AS history_start
+        to_char(retained_history_start(a.history_since,a.retention_days),'YYYY-MM-DD') AS history_start
       FROM mailbox_connections c JOIN accounts a
         ON (a.tenant_id,a.id)=(c.tenant_id,c.account_id)
       JOIN access_grants g
@@ -97,7 +97,7 @@ export const reportTasksState = (o: Owner) =>
     const runs = yield* db`
       SELECT r.id,r.task_id,r.trigger,r.occurrence::text,r.state,r.error_code,r.finished_at::text,
         r.queued_at::text,r.started_at::text,
-        r.envelope IS NOT NULL AND r.grant_id=t.grant_id AS saved
+        r.envelope IS NOT NULL AND r.grant_id=t.grant_id AND (r.retention_until IS NULL OR r.retention_until>statement_timestamp()) AS saved
       FROM report_tasks t JOIN LATERAL (
         SELECT * FROM report_runs r WHERE (r.tenant_id,r.task_id)=(t.tenant_id,t.id)
           AND (r.id IN (SELECT h.id FROM report_runs h WHERE (h.tenant_id,h.task_id)=(t.tenant_id,t.id)

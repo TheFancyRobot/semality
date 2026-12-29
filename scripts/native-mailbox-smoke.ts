@@ -45,6 +45,7 @@ import {
   convertToPrivateReview,
   editMailboxFolders,
   editMailboxHistory,
+  expireMail,
   disconnectMailbox,
   mailboxStatus,
   syncMailbox,
@@ -1043,13 +1044,18 @@ gateway_writer = pool_size=2
       body: JSON.stringify({ publicKey, wrappedPrivateKey }),
     });
     assert.equal(registration.status, 201);
+    await writer.runPromise(Effect.gen(function* () {
+      const db = yield* SqlClient.SqlClient;
+      yield* db`UPDATE accounts SET retention_days=36500 WHERE id=${removed.accountId}`;
+    }));
     await writer.runPromise(syncMailbox("gmail"));
     const privateRead = await realFetch(
       base + "/v1/review/items/" + removed.accountId + "/" + removed.messageId,
       { headers: privateHeaders },
     );
     assert.equal(privateRead.status, 200);
-    const { envelope } = await privateRead.json();
+    const { envelope, retentionDeadline } = await privateRead.json();
+    assert.ok(Date.parse(retentionDeadline) > Date.now());
     assert.ok(!envelope.includes(label));
     const decrypted = await compactDecrypt(envelope, pair.privateKey);
     assert.match(
@@ -1057,9 +1063,18 @@ gateway_writer = pool_size=2
       /sprocket/i,
     );
     assert.equal((await search()).length, 0);
+    const privateSql = (query: string) => docker(["exec", "-i", container, "psql", "-XqAt",
+      "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "semality"], query);
+    privateSql("UPDATE private_review_items SET retention_until=statement_timestamp() WHERE retention_until IS NOT NULL");
+    const expired = await realFetch(base + "/v1/review/items/" + removed.accountId + "/" + removed.messageId,
+      { headers: privateHeaders });
+    assert.equal(expired.status, 404);
+    assert.ok((await writer.runPromise(expireMail)).removed > 0);
+    assert.equal(privateSql("SELECT count(*) FROM private_review_items WHERE retention_until IS NOT NULL").trim(), "0");
+    assert.equal((await writer.runPromise(expireMail)).removed, 0);
     await writer.runPromise(disconnectMailbox("gmail"));
     console.log(
-      "Native private review passed for key enrollment, scoped ciphertext retrieval, client decryption and disconnect.",
+      "Native private review passed for key enrollment, scoped ciphertext retrieval, client decryption, rolling expiry and disconnect.",
     );
     console.log(
       "Native PostgreSQL/pgvector passed for repeat upgrades, Gmail and Hotmail fixture sync and read-state changes, scoped REST/MCP reads and listings, deletion and disconnect with local Presidio.",

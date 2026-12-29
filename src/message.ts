@@ -76,7 +76,7 @@ export const ReviewSource = Schema.Struct({
       action: Schema.optionalKey(Schema.String),
     }),
   ),
-  retentionDeadline: Schema.Null,
+  retentionDeadline: Schema.NullOr(Schema.String),
 });
 
 const messageAccess = (token: string, allowReview = false) =>
@@ -107,6 +107,7 @@ const ReviewBatch = Schema.Array(MessageRequest).check(
 );
 type StoredMessage = {
   cache_revision: string | null;
+  retention_until: string | null;
   account_id: string;
   id: string;
   thread_id: string;
@@ -140,7 +141,7 @@ const readMessages = (
         // Start with the bounded references even before PostgreSQL has import statistics.
         const rows = yield* db<StoredMessage>`
         SELECT ${cache ? queueRevision(db,false) : db`NULL`} AS cache_revision,m.account_id,m.id,m.thread_id,m.received_at::text AS received,m.revision,m.payload,m.category_labels,
-          a.provider,m.original_box,m.attention_box,m.attention_policy,CASE WHEN m.label_principal=${actor.principal_id} THEN m.reviewed_labels END AS reviewed_labels
+          a.provider,m.original_box,m.retention_until::text,m.attention_box,m.attention_policy,CASE WHEN m.label_principal=${actor.principal_id} THEN m.reviewed_labels END AS reviewed_labels
         FROM (SELECT DISTINCT (r->>'accountId')::uuid AS account_id,(r->>'messageId')::uuid AS id
               FROM jsonb_array_elements(${JSON.stringify(refs)}::jsonb) r) requested
         CROSS JOIN LATERAL (
@@ -228,6 +229,7 @@ const readMessages = (
           sources.push({
             message,
             provider: row.provider,
+            retentionDeadline: row.retention_until && new Date(row.retention_until).toISOString(),
             original: row.original_box,
             identity,
             payload,
@@ -273,6 +275,7 @@ const reviewSource = ({
   sourceVersion,
   categories,
   humanLabels,
+  retentionDeadline,
   review,
 }: Effect.Success<ReturnType<typeof readMessage>>) =>
   Schema.decodeUnknownEffect(ReviewSource)({
@@ -282,7 +285,7 @@ const reviewSource = ({
     review,
     ...(payload.providerPromotion && { providerPromotion: true }),
     sourceVersion,
-    retentionDeadline: null,
+    retentionDeadline,
   });
 
 export const getReviewSource = (token: string, input: unknown) =>

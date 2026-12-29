@@ -465,6 +465,36 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   assert.match(await page.locator("#reader .source-subject").innerText(), /Studio visit invitation/);
   await page.getByRole("button", {name:"Attention 1",exact:true}).click();
   assert.equal(await page.locator("#rows .row[data-kind=optional_reply]").count(), 0);
+  // Let the database and an already open reader cross the same simulated deadline.
+  const expiring = await browser.newPage();
+  try {
+    const deadline = +reviewTime + 90_000;
+    await db.transaction(async tx => {
+      await tx.exec("SET LOCAL ROLE gateway_writer");
+      await tx.query("UPDATE messages SET retention_until=$1 WHERE id=$2", [new Date(deadline).toISOString(),fixture.receipt]);
+    });
+    await expiring.clock.install({time: reviewTime});
+    await expiring.goto(base + "/review/");
+    await expiring.getByLabel("Review credential").fill(token);
+    await expiring.getByRole("button",{name:"Open Action Items",exact:true}).click();
+    const visible = expiring.getByRole("heading",{name:"Choose the cover"});
+    await visible.waitFor();
+    await db.transaction(async tx => {
+      await tx.exec("SET LOCAL ROLE NONE");
+      await tx.query("UPDATE messages SET retention_until=statement_timestamp() WHERE id=$1", [fixture.receipt]);
+    });
+    const reloaded = expiring.waitForResponse(r => r.url().endsWith("/v1/messages/list") && r.request().postDataJSON().receivedRange);
+    await expiring.clock.fastForward(91000);
+    await reloaded;
+    await visible.waitFor({state:"hidden"});
+    assert.equal(await expiring.getByLabel("Reply draft").count(),0);
+  } finally {
+    await expiring.close();
+    await db.transaction(async tx => {
+      await tx.exec("SET LOCAL ROLE NONE");
+      await tx.query("UPDATE messages SET retention_until=NULL WHERE id=$1", [fixture.receipt]);
+    });
+  }
   // Keep the real gateway cards unchanged and replace only the saved thread
   // assessment. Its condition can change independently of the card and title.
   const assessed = await browser.newPage();

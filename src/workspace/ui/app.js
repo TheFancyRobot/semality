@@ -231,6 +231,7 @@ const messages = {
   owner_session_required: "Your session ended. Sign in again.",
   connection_in_progress: "Finish the current mailbox connection first.",
   invalid_history_start: "Choose today or an earlier date.",
+  invalid_retention_days: "Enter a whole number from 1 to 36,500 or leave the field empty.",
   invalid_days: "Choose a lookback of 1 to 365 days.",
   invalid_name: "Enter a name of 1 to 80 characters.",
   workspace_unavailable:
@@ -593,7 +594,7 @@ function integrations() {
         return `<article class="card mailbox-card">${header}
           <dl class="mailbox-facts">
             ${meta("Saved items", m.messages.toLocaleString())}
-            ${meta("History starts", historyStart)}
+            ${meta(m.retention_days ? "Rolling history" : "History starts", m.retention_days ? `${m.retention_days} UTC day${m.retention_days === 1 ? "" : "s"} · since ${historyStart}` : historyStart)}
             ${meta("Last full sync", format(m.synced_at))}
           </dl>
           <div class="actions">
@@ -1771,7 +1772,8 @@ function editApplication(app, revoke = false) {
     <label>App name<input name="name" required maxlength="80" value="${escape(app?.name)}" placeholder="Hermes"></label>
     <fieldset><legend>Indexed mailboxes</legend>
       ${mailboxes.map(m => check("mailbox", m.account_id, providers[m.provider] +
-        (m.history_since ? " · Since " + m.history_since : " · All history"), app?.accounts.includes(m.account_id))).join("")}
+        (m.history_since ? " · Since " + m.history_since : " · All history") +
+        (m.retention_days ? " · Rolling " + m.retention_days + "d" : ""), app?.accounts.includes(m.account_id))).join("")}
     </fieldset>
     <p class="hint">The app can list messages and search redacted excerpts in the configured folders, including new mail.</p>
     ${check("read", "yes", "Also read and classify full redacted messages and get source links", app?.read_messages)}
@@ -1839,7 +1841,9 @@ async function editScope(p) {
       .filter((id) => !known.has(id))
       .map((id) => check("folder", id, "Previously selected folder", true))
       .join("")}</fieldset>
-    <label>History start (UTC)<input name="since" type="date" max="${new Date().toISOString().slice(0, 10)}" value="${escape(scope.since)}"></label><p class="hint">Leave the date empty for all available history.</p>`,
+    <label>History start (UTC)<input name="since" type="date" max="${new Date().toISOString().slice(0, 10)}" value="${escape(scope.since)}"></label>
+    <label>Rolling retention (days)<input name="retention" type="number" min="1" max="36500" step="1" value="${scope.retentionDays ?? ""}" placeholder="No rolling limit" aria-describedby="retention-help"></label>
+    <p class="hint" id="retention-help">Count today as day one. The later limit applies. Leave both fields empty for all history. Changing retention removes older local mail and saved reports for this mailbox. Reconnect apps and review task access after a scope change.</p>`,
     async (f) => {
       const mode = f.get("mode"),
         selection =
@@ -1850,6 +1854,7 @@ async function editScope(p) {
         provider: p,
         selection,
         since: f.get("since") || null,
+        retentionDays: f.get("retention") ? Number(f.get("retention")) : null,
         version: scope.version,
       });
       return "Mailbox scope saved.";

@@ -182,7 +182,7 @@ export const listMessages = (token: string, input: unknown) =>
         const accounts =
           yield* db<Account>`SELECT a.id,a.provider,CASE WHEN a.review_principal IS NULL THEN 'indexed' ELSE 'private' END AS storage,
       to_char(a.synced_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS as_of,
-      to_char(a.history_since,'YYYY-MM-DD') AS since,
+      to_char(retained_history_start(a.history_since,a.retention_days),'YYYY-MM-DD') AS since,
       EXISTS (SELECT FROM mailbox_gaps g WHERE (g.tenant_id,g.account_id)=(a.tenant_id,a.id)) AS gaps,
       (SELECT jsonb_agg(jsonb_build_array(g.collection_id,g.read_messages) ORDER BY g.collection_id)::text
         FROM access_grants g WHERE (g.tenant_id,g.account_id)=(a.tenant_id,a.id)) AS grants
@@ -221,7 +221,7 @@ export const listMessages = (token: string, input: unknown) =>
           selectedThread ?? null,
           ...(req.messageIds ? [req.messageIds] : []),
           limit,
-          accounts.map((a) => [a.id, a.grants]),
+          accounts.map((a) => [a.id, a.grants, a.since]),
           generation.total,
           generation.version,
         ]);

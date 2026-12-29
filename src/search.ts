@@ -225,7 +225,7 @@ const scopedSearch = <E>(
           partial: boolean;
           category_state: string | null;
           missing: number;
-        }>`SELECT a.id,a.provider,to_char(a.history_since,'YYYY-MM-DD') AS since,a.synced_at::text AS synced,a.index_epoch::text AS epoch,
+        }>`SELECT a.id,a.provider,to_char(retained_history_start(a.history_since,a.retention_days),'YYYY-MM-DD') AS since,a.synced_at::text AS synced,a.index_epoch::text AS epoch,
        EXISTS (SELECT FROM mailbox_gaps g WHERE g.tenant_id=a.tenant_id AND g.account_id=a.id) AS gaps,
        v.vectors,v.total=v.vectors AS ready,v.partial,v.category_state,(v.total-v.vectors)::int AS missing
        FROM accounts a CROSS JOIN LATERAL (

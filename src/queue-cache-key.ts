@@ -8,7 +8,7 @@ export function queueRevision(db: SqlClient, privateReview: boolean) {
   const fields = privateReview
     ? db`m.envelope, m.label_envelope`
     : db`m.payload, m.attention_box, m.attention_policy, m.category_labels, m.label_principal, m.reviewed_labels`;
-  return db`encode(sha256(convert_to(jsonb_build_array(m.revision, m.thread_id, m.received_at AT TIME ZONE 'UTC', ${fields})::text,'UTF8')),'hex')`;
+  return db`encode(sha256(convert_to(jsonb_build_array(m.revision, m.thread_id, m.received_at AT TIME ZONE 'UTC', m.retention_until AT TIME ZONE 'UTC', ${fields})::text,'UTF8')),'hex')`;
 }
 
 export function queueCacheKey(key: Buffer, credential: string, account: string, message: string, revision: string) {

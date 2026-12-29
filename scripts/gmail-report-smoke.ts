@@ -6,6 +6,7 @@ import { SqlClient } from "effect/sql";
 import * as identity from "../src/identity/store.ts";
 import { sha256Digest } from "../src/identity/auth.ts";
 import { folderKeys } from "../src/mail-projection.ts";
+import { expireMail } from "../src/mailbox-sync.ts";
 import { BillSelector } from "../src/tasks/bills-report.ts";
 import { reportTemplate } from "../src/tasks/report-definition.ts";
 import {
@@ -65,6 +66,10 @@ export async function verifyGmailReport(
   workerDatabase?: string,
 ) {
   const initialProviderCalls = providerCalls();
+  await run(Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    yield* db`UPDATE accounts SET retention_days=36500 WHERE tenant_id=${o.tenant} AND id=${accountId}`;
+  }));
   await run(initialize(o));
   const user = randomUUID();
   const setup = await dashboard(Effect.gen(function* () {
@@ -205,6 +210,22 @@ export async function verifyGmailReport(
     return yield* db`SELECT calendar,snapshot_box,envelope FROM report_runs WHERE tenant_id=${o.tenant}`;
   }));
   assert.doesNotMatch(JSON.stringify(storage), /Cedar Water|CW-4827|furnace|Find bills|John Smith/i);
+  await run(Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    const [row] = yield* db`SELECT r.retention_until>now() AND r.retention_until<=m.retention_until AS bounded
+      FROM report_runs r JOIN messages m ON m.tenant_id=r.tenant_id AND m.account_id=${accountId} AND m.id=${syntheticId("water-failure")}
+      WHERE r.tenant_id=${o.tenant} AND r.id=${later!.id}`;
+    assert.equal(row.bounded, true);
+    yield* db`UPDATE report_runs SET retention_until=statement_timestamp() WHERE tenant_id=${o.tenant} AND id=${later!.id}`;
+  }));
+  await assert.rejects(open(later!.id), { code: "report_unavailable" });
+  assert.equal((await run(reportTasksState(o))).runs.find(r => r.id === later!.id)?.saved, false);
+  assert.equal((await run(expireMail)).removed, 1);
+  await run(Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    const [row] = yield* db`SELECT envelope,snapshot_box,key_id FROM report_runs WHERE tenant_id=${o.tenant} AND id=${later!.id}`;
+    assert.deepEqual(row, { envelope: null, snapshot_box: null, key_id: null });
+  }));
   const mapping = await run(identity.workspaceMapping(user));
   assert.ok(mapping);
   const original = () => restart(scoped(openReportCitation(o, firstClaim!.id, task.id, syntheticId("water-failure")), {

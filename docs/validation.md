@@ -40,6 +40,12 @@ On 30 November 2026, the browser and native PostgreSQL regressions passed with s
 
 The native regression exercises real database roles, JSONB public-key retrieval, client-side decryption and disconnect. The recovery drill also covers the historical indexed profile. Run `npm run test:mailbox-recovery` with local Presidio available. These checks use simulated provider connections. [Storage decision](decisions/0005-zero-access-review-storage.md)
 
+## Rolling retention candidate
+
+Run `node --test test/mailbox-history.test.ts`, `npm run test:review-ui`, `npm run test:dashboard-ui` and `npm run test:mailbox-native -- --gmail-tasks --gmail-report`. The candidate passed these checks on synthetic mail. The tests advance a browser clock and move selected fixture deadlines into the past. They do not wait for a calendar day to pass.
+
+The tests verified the inclusive UTC boundary, rejection of stale edits and pre-upgrade workers, independent peer access, search and read denial before cleanup, and idempotent removal of indexed records, membership, jobs and folder mappings. Chromium cleared an open message and draft when its deadline passed. The native test checked private ciphertext removal and a saved report bounded by a checked source. Its snapshot and encrypted contents disappeared while the occurrence remained. No provider account was modified. Timing under sustained load and physical backup retention still require deployment evidence.
+
 ## Owner dashboard
 
 The owner dashboard regressions cover session and grant revocation, gateway role separation, cross-workspace writes, concurrent scheduling, expired delivery leases, failure fencing, retries, and content-free signed events. The Chromium test exercises profile persistence, mailbox configuration, creating and pausing a task, webhook tests and signing-secret rotation, opening the original, locking private reviews, keeping drafts while navigating, and mobile navigation. The browser fixture simulates both mail providers and delivers signed events to a local receiver. Run `npm test` and `npm run test:dashboard-ui`.

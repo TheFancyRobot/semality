@@ -291,7 +291,7 @@ AND g.principal_id=w.owner_id AND g.read_messages) FOR SHARE OF c`;
       accounts: number;
       partial: boolean;
     }>`WITH scope AS (
-SELECT g.tenant_id,g.account_id,g.collection_id,a.history_since,a.synced_at,c.folder_reconciling,c.round_started_at
+SELECT g.tenant_id,g.account_id,g.collection_id,retained_history_start(a.history_since,a.retention_days) AS history_since,a.synced_at,c.folder_reconciling,c.round_started_at
 FROM workspaces w JOIN access_grants g ON (w.tenant_id,w.owner_id)=(g.tenant_id,g.principal_id)
 JOIN mailbox_connections c ON (c.tenant_id,c.account_id,c.collection_id)=(g.tenant_id,g.account_id,g.collection_id)
 JOIN accounts a ON (a.tenant_id,a.id)=(g.tenant_id,g.account_id)

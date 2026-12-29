@@ -181,6 +181,7 @@ export function personalActions(deps: {
             f.selection as string[] | null,
             f.since,
             f.version,
+            f.retentionDays,
           ),
         );
       }

@@ -8,6 +8,7 @@ import {
   convertToPrivateReview,
   disconnectMailbox,
   ensureOwner,
+  expireMail,
   editMailboxFolders,
   getMailboxFolders,
   getMailboxHistory,
@@ -180,7 +181,16 @@ const program = ({
   indexed,
 }: ParsedOptions) =>
   Effect.gen(function* () {
-    if (command === "status" && !provider) {
+    if (command === "watch" && !provider) {
+      yield* Effect.forkScoped(Effect.forever(Effect.gen(function* () {
+        const outcome = yield* Effect.result(expireMail);
+        if (outcome._tag === "Failure") console.error("retention_cleanup_failed");
+        yield* Effect.sleep("1 minute");
+      })));
+    }
+    if (command === "expire" && !provider) {
+      console.log(yield* expireMail);
+    } else if (command === "status" && !provider) {
       console.log(yield* redactionNotice);
       const accounts = yield* mailboxStatus;
       if (accounts.length) console.table(accounts);
@@ -372,7 +382,7 @@ const program = ({
       );
     } else {
       console.error(
-        "Usage: npm run mailbox -- connect <gmail|hotmail> [--local-index] [--all | --none | --folder ID ...] [--since YYYY-MM-DD | --days N | --all-history] | history <gmail|hotmail> [--show | --edit | --since YYYY-MM-DD | --days N | --all-history] | folders <gmail|hotmail> [--list | --all | --none | --folder ID ...] | sync <gmail|hotmail> | status | watch | rescan <gmail|hotmail> --rebuild-local | disconnect <gmail|hotmail> --purge-local",
+        "Usage: npm run mailbox -- connect <gmail|hotmail> [--local-index] [--all | --none | --folder ID ...] [--since YYYY-MM-DD | --days N | --all-history] | history <gmail|hotmail> [--show | --edit | --since YYYY-MM-DD | --days N | --all-history] | folders <gmail|hotmail> [--list | --all | --none | --folder ID ...] | sync <gmail|hotmail> | status | expire | watch | rescan <gmail|hotmail> --rebuild-local | disconnect <gmail|hotmail> --purge-local",
       );
       process.exitCode = 2;
     }
@@ -411,6 +421,7 @@ try {
     preflight.pipe(
       Effect.flatMap((parsed) =>
         program(parsed).pipe(
+          Effect.scoped,
           Effect.provide(Layer.merge(Services, MailSource.live)),
         ),
       ),

@@ -13,6 +13,8 @@ BEGIN
   END IF;
 END;
 $$;
+SELECT coalesce(sum(expire_mail(tenant_id,id)),0) AS expired_items
+FROM accounts WHERE retention_days IS NOT NULL;
 DELETE FROM access_grants g USING application_clients c
   WHERE (g.tenant_id,g.principal_id)=(c.tenant_id,c.id);
 WITH revoked AS (

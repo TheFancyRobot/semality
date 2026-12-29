@@ -46,7 +46,8 @@ export async function cachedCard(ref, vault, openReview) {
   finally { new Uint8Array(bytes).fill(0); }
 }
 export async function saveCard(ref, vault, source, envelope) {
-  if (!ref.cacheKey) return;
+  // An inactive browser cannot guarantee a midnight cleanup.
+  if (!ref.cacheKey || source.retentionDeadline) return;
   const key = await contentKey(ref, vault);
   let record;
   if (key) {

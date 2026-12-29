@@ -96,9 +96,10 @@ const executeReportRun = (o: Owner, run: ReportRun) =>
         const current = yield* liveReportTask(o, run, true);
         if (current.task.config_version !== run.config_version || current.key.key_id !== live.key.key_id)
           return yield* failure(409, "report_grant_changed");
-        yield* checkReportSources(searchScope(o, current), run.calendar, sources, true);
+        const deadline = yield* checkReportSources(searchScope(o, current), run.calendar, sources, true);
         const saved = yield* db`UPDATE report_runs SET state=${state},lease=NULL,finished_at=now(),error_code=NULL,
-          key_id=${recipient.keyId},snapshot_box=${box},envelope=${envelope} WHERE ${claimed} RETURNING id`;
+          retention_until=${deadline}::timestamptz,key_id=${recipient.keyId},snapshot_box=${box},envelope=${envelope}
+          WHERE ${claimed} AND (${deadline}::timestamptz IS NULL OR ${deadline}::timestamptz>statement_timestamp()) RETURNING id`;
         if (!saved.length) return yield* failure(409, "report_lease_lost");
       }));
       return state;
@@ -176,7 +177,8 @@ const authorizedReport = (o: Owner, id: string, task: string) =>
         key_id: string;
       }>`SELECT id,task_id,grant_id,calendar,envelope,snapshot_box,key_id
         FROM report_runs WHERE tenant_id=${o.tenant} AND task_id=${task} AND id=${id}
-          AND state IN ('complete','partial') AND envelope IS NOT NULL`;
+          AND state IN ('complete','partial') AND envelope IS NOT NULL
+          AND (retention_until IS NULL OR retention_until>statement_timestamp())`;
       if (!row) return yield* failure(404, "report_unavailable");
       const current = yield* liveReportTask(o, row, true);
       if (current.key.key_id !== row.key_id) return yield* failure(409, "report_grant_changed");

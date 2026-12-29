@@ -118,6 +118,7 @@ const openApi = {
               properties: {
                 envelope: { type: "string", description: "Compact JWE" },
                 labelEnvelope: { type: "string", description: "Owner-encrypted email type and attention label" },
+                retentionDeadline: { type: "string", format: "date-time", description: "UTC expiry of this source when rolling retention is enabled." },
               },
             }),
           },

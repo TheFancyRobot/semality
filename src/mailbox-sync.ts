@@ -276,8 +276,9 @@ const settingsFor = (provider: Provider) =>
       folder_selection_box: string | null;
       version: string;
       since: string | null;
+      retention_days: number | null;
     }>`
-    SELECT c.account_id,c.folder_selection_box,c.folder_version::text AS version,to_char(a.history_since,'YYYY-MM-DD') AS since
+    SELECT c.account_id,c.folder_selection_box,c.folder_version::text AS version,a.retention_days,to_char(a.history_since,'YYYY-MM-DD') AS since
     FROM mailbox_connections c JOIN accounts a ON (a.tenant_id,a.id)=(c.tenant_id,c.account_id)
     WHERE c.tenant_id=${op.tenant} AND c.provider=${provider}`;
     if (!row) return yield* failure(404, "not_connected");
@@ -285,6 +286,7 @@ const settingsFor = (provider: Provider) =>
       account: row.account_id,
       version: row.version,
       since: row.since,
+      retentionDays: row.retention_days,
       selection: unpackSelection(
         op.key,
         op.tenant,
@@ -338,19 +340,23 @@ export const getMailboxHistory = (provider: Provider) =>
 
 export const workspaceMailboxScope = (provider: Provider) => Effect.gen(function* () {
   const settings = yield* settingsFor(provider);
-  return { selection: settings.selection, since: settings.since, version: settings.version,
+  return { selection: settings.selection, since: settings.since, retentionDays: settings.retentionDays,
+    version: settings.account + "/" + settings.version,
     folders: yield* catalogFor(provider, settings.account) };
 });
 
-export const updateMailboxScope = (provider: Provider, selection: FolderSelection, since: string | null, version: string) =>
+export const updateMailboxScope = (provider: Provider, selection: FolderSelection, since: string | null, version: string, retentionDays?: unknown) =>
   Effect.gen(function* () {
     if (since !== null && !validHistoryDate(since)) return yield* failure(400, "invalid_history_start");
+    if (retentionDays !== undefined && retentionDays !== null &&
+        (typeof retentionDays !== "number" || !Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 36500))
+      return yield* failure(400, "invalid_retention_days");
     const settings = yield* settingsFor(provider);
-    if (settings.version !== version) return yield* failure(409, "folder_selection_changed");
+    if (settings.account + "/" + settings.version !== version) return yield* failure(409, "folder_selection_changed");
     const next = selection === null || selection.every(id => settings.selection?.includes(id))
       ? yield* normalizeSelection(selection)
       : yield* checkCatalog(selection, yield* catalogFor(provider, settings.account), settings.selection);
-    return yield* saveScope(settings, next, since);
+    return yield* saveScope(settings, next, since, retentionDays);
   });
 
 export const editMailboxHistory = (provider: Provider, since: string | null) =>
@@ -366,6 +372,7 @@ const saveScope = (
   settings: MailboxSettings,
   next: FolderSelection,
   since: string | null,
+  retentionDays = settings.retentionDays,
 ) =>
   Effect.gen(function* () {
     const op = yield* owner,
@@ -379,7 +386,8 @@ const saveScope = (
         if (!held.length)
           return yield* failure(409, "folder_selection_changed");
         const foldersChanged = JSON.stringify(next) !== JSON.stringify(current);
-        if (!foldersChanged && since === settings.since) return false;
+        if (!foldersChanged && since === settings.since && retentionDays === settings.retentionDays) return false;
+        if (settings.retentionDays) yield* db`SELECT expire_mail(${op.tenant},${account})`;
         if (foldersChanged && next !== null) {
           const keys = folderKeys(op.key, account, next);
           const retained = db`SELECT message_id FROM mailbox_message_folders WHERE ${where}
@@ -403,12 +411,24 @@ const saveScope = (
       folder_version=folder_version+1,share_scope_version=share_scope_version+1,
       folder_reconciling=${!empty},lease_id=NULL,lease_until=NULL,
       scoped_lease_id=NULL,cursor_box=NULL,round_started_at=NULL WHERE ${where}`;
-        yield* db`UPDATE accounts SET history_since=${since}::date,index_epoch=index_epoch+1,synced_at=CASE WHEN ${empty}::boolean THEN now() ELSE NULL END
+        yield* db`UPDATE accounts SET history_since=${since}::date,retention_days=${retentionDays},index_epoch=index_epoch+1,synced_at=CASE WHEN ${empty}::boolean THEN now() ELSE NULL END
       WHERE tenant_id=${op.tenant} AND id=${account}`;
         return true;
       }),
     );
   });
+
+// One transaction per mailbox. The watcher also sweeps paused and disabled accounts.
+export const expireMail = Effect.gen(function* () {
+  const db = yield* SqlClient.SqlClient;
+  const rows = yield* db<{tenant_id:string; id:string}>`SELECT tenant_id,id FROM accounts WHERE retention_days IS NOT NULL`;
+  let removed = 0;
+  for (const row of rows) {
+    const [result] = yield* db<{removed:number}>`SELECT expire_mail(${row.tenant_id},${row.id}) AS removed`;
+    removed += result.removed;
+  }
+  return { mailboxes: rows.length, removed };
+});
 
 export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () => void) =>
   Effect.gen(function* () {
@@ -427,7 +447,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
     const scoped = db`tenant_id=${op.tenant} AND provider=${provider}`;
     const claim = Effect.gen(function* () {
       const [row] =
-        yield* db<Claim>`UPDATE mailbox_connections SET lease_id=${lease},review_lease_id=${lease},scoped_lease_id=${lease},history_lease_id=${lease},lease_until=now()+interval '15 minutes',round_started_at=coalesce(round_started_at,now())
+        yield* db<Claim>`UPDATE mailbox_connections SET lease_id=${lease},review_lease_id=${lease},scoped_lease_id=${lease},history_lease_id=${lease},retention_lease_id=${lease},lease_until=now()+interval '15 minutes',round_started_at=coalesce(round_started_at,now())
       WHERE ${scoped} AND (lease_until IS NULL OR lease_until <= now())
       RETURNING account_id,collection_id,folder_selection_box,folder_version::text,folder_reconciling,cursor_box,attention_classifier`;
       if (!row) return yield* failure(409, "not_connected_or_sync_busy");
@@ -435,10 +455,12 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
       // edit may have committed while the claim waited for that lock.
       const [account] = yield* db<{
         since: string | null;
+        retention_days: number | null;
         review_principal: string | null;
-      }>`SELECT review_principal,to_char(history_since,'YYYY-MM-DD') AS since
+      }>`SELECT review_principal,retention_days,to_char(retained_history_start(history_since,retention_days),'YYYY-MM-DD') AS since
         FROM accounts WHERE tenant_id=${op.tenant} AND id=${row.account_id}`;
       if (!account) return yield* failure(409, "connection_changed");
+      if (account.retention_days) yield* db`SELECT expire_mail(${op.tenant},${row.account_id})`;
       const classifier = `attention/v${modelReviewVersion}/${attentionPolicy}`;
       // Start one resumable enumeration after an upgrade. Existing ciphertext
       // stays available until replaced or reconciled at the end of the scan.
@@ -456,6 +478,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
       return {
         ...row,
         since: account.since,
+        rolling: account.retention_days !== null,
         principal: account.review_principal,
       };
     });
@@ -466,9 +489,12 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
           const account = row.account_id;
           const where = db`tenant_id=${op.tenant} AND account_id=${account}`;
           const mine = db`${where} AND lease_id=${lease} AND lease_until>now()`;
+          // A page spanning UTC midnight must restart at the saved cursor under the new window.
+          const currentWindow = row.rolling ? db`AND EXISTS (SELECT FROM accounts a WHERE a.tenant_id=${op.tenant}
+            AND a.id=${account} AND retained_history_start(a.history_since,a.retention_days)=${row.since}::date)` : db``;
           const lock = Effect.gen(function* () {
             const held =
-              yield* db`SELECT account_id FROM mailbox_connections WHERE ${mine} FOR UPDATE`;
+              yield* db`SELECT account_id FROM mailbox_connections WHERE ${mine} ${currentWindow} FOR UPDATE`;
             if (!held.length) return yield* failure(409, "sync_lease_expired");
           });
           const renewLease = db`UPDATE mailbox_connections SET lease_until=now()+interval '15 minutes'
@@ -571,6 +597,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
             const page = pageResult.success;
             if (!page.complete && page.cursor === cursor)
               return yield* failure(502, "stalled_provider_cursor");
+            if (row.rolling) yield* lock;
             const prepare = Effect.forEach(
               page.changes,
               (change) =>
@@ -710,13 +737,14 @@ export const mailboxStatus = Effect.gen(function* () {
     share_scope_version: string;
     synced_at: string | null;
     history_since: string | null;
+    retention_days: number | null;
     storage: "private" | "indexed";
     messages: number;
     embedded: number;
     classified: number;
     unavailable: number;
   }>`
-    SELECT c.provider,c.account_id,c.share_scope_version::text,c.folder_selection_box,c.last_sync_error,to_char(a.history_since,'YYYY-MM-DD') AS history_since,a.synced_at::text,
+    SELECT c.provider,c.account_id,c.share_scope_version::text,c.folder_selection_box,c.last_sync_error,a.retention_days,to_char(retained_history_start(a.history_since,a.retention_days),'YYYY-MM-DD') AS history_since,a.synced_at::text,
       CASE WHEN c.lease_until > now() THEN c.lease_until::text END AS lease_expires_at,
       CASE WHEN a.review_principal IS NOT NULL AND NOT EXISTS (SELECT FROM review_keys k WHERE k.tenant_id=c.tenant_id
              AND k.principal_id=a.review_principal) THEN 'awaiting_key'
@@ -728,7 +756,7 @@ export const mailboxStatus = Effect.gen(function* () {
       (SELECT count(*)::int FROM mailbox_gaps g WHERE g.tenant_id=c.tenant_id AND g.account_id=c.account_id) AS unavailable
     FROM mailbox_connections c JOIN accounts a ON (a.tenant_id,a.id)=(c.tenant_id,c.account_id)
     LEFT JOIN messages m ON (m.tenant_id,m.account_id)=(c.tenant_id,c.account_id)
-    WHERE c.tenant_id=${op.tenant} GROUP BY c.tenant_id,c.provider,c.account_id,a.history_since,a.synced_at,a.review_principal ORDER BY c.provider`;
+    WHERE c.tenant_id=${op.tenant} GROUP BY c.tenant_id,c.provider,c.account_id,a.history_since,a.retention_days,a.synced_at,a.review_principal ORDER BY c.provider`;
   return rows.map(({ folder_selection_box, sync_state, ...account }) => ({
     ...account,
     sync_state:
@@ -761,6 +789,7 @@ export const convertToPrivateReview = (provider: Provider) =>
         if (mailbox.review_principal) return false;
         const recipient = reviewPrincipal(op.tenant, yield* ensureOwner);
         const scope = db`tenant_id=${op.tenant} AND account_id=${mailbox.account_id}`;
+        yield* db`SELECT expire_mail(${op.tenant},${mailbox.account_id})`;
         yield* db`DELETE FROM mailbox_gaps WHERE ${scope}`;
         yield* db`DELETE FROM members WHERE ${scope}`;
         yield* db`DELETE FROM messages WHERE ${scope}`;
@@ -781,6 +810,7 @@ const purgeAccount = (tenant: string, account: string) =>
   Effect.gen(function* () {
     const db = yield* SqlClient.SqlClient;
     const scope = db`tenant_id=${tenant} AND account_id=${account}`;
+    yield* db`SELECT expire_mail(${tenant},${account})`;
     yield* db`DELETE FROM mailbox_gaps WHERE ${scope}`;
     yield* db`DELETE FROM mailbox_connections WHERE ${scope}`;
     yield* db`DELETE FROM access_grants WHERE ${scope}`;
@@ -825,7 +855,7 @@ export const mailboxPreview = (tenant:string, account:string, message:string, re
   const principal = reportFolders !== undefined ? w.owner_id : reviewPrincipal(tenant,w.owner_id);
   const access = db<{ provider:Provider; received:string; folder_keys:string[]; folder_selection_box:string|null; since:string|null; version:string }>`
     SELECT c.provider, item.received_at::text AS received,item.folder_keys,c.folder_selection_box,
-      a.history_since::text AS since,c.folder_version::text AS version FROM mailbox_connections c
+      to_char(retained_history_start(a.history_since,a.retention_days),'YYYY-MM-DD') AS since,c.folder_version::text AS version FROM mailbox_connections c
     JOIN accounts a ON (a.tenant_id,a.id)=(c.tenant_id,c.account_id)
     JOIN access_grants g ON (g.tenant_id,g.account_id,g.collection_id)=(c.tenant_id,c.account_id,c.collection_id)
     JOIN LATERAL (

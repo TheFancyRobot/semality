@@ -191,13 +191,17 @@ export const readPrivateReview = (token: string, input: unknown, cache = false) 
           onExcessProperty: "error",
         }).pipe(Effect.mapError(() => failure(400, "invalid_request")));
         const [row] = yield* db<{
-          envelope: string; label_envelope: string | null; cache_revision: string | null;
-        }>`SELECT envelope,label_envelope,${cache ? queueRevision(db,true) : db`NULL`} AS cache_revision FROM private_review_items m
+          envelope: string; label_envelope: string | null; cache_revision: string | null; retention_until: string | null;
+        }>`SELECT envelope,label_envelope,retention_until::text,${cache ? queueRevision(db,true) : db`NULL`} AS cache_revision FROM private_review_items m
       WHERE tenant_id=${actor.tenant_id} AND principal_id=${actor.principal_id} AND account_id=${ref.accountId} AND id=${ref.messageId}`;
         if (!row) return yield* failure(404, "review_unavailable");
         yield* db`INSERT INTO disclosures (tenant_id,principal_id,message_ids,operation)
       VALUES (${actor.tenant_id},${actor.principal_id},ARRAY[${ref.messageId}::uuid],'messages.read')`;
-        return { ...(row.cache_revision && {cacheKey:queueCacheKey((yield* Content).key,token,ref.accountId,ref.messageId,row.cache_revision)}), envelope: row.envelope, ...(row.label_envelope && {labelEnvelope:row.label_envelope}) };
+        return {
+          ...(row.retention_until && { retentionDeadline: new Date(row.retention_until).toISOString() }),
+          ...(row.cache_revision && {cacheKey:queueCacheKey((yield* Content).key,token,ref.accountId,ref.messageId,row.cache_revision)}),
+          envelope: row.envelope, ...(row.label_envelope && {labelEnvelope:row.label_envelope}),
+        };
       }),
     );
   });
