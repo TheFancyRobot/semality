@@ -10,6 +10,9 @@ test("Action Items cites a literal request, preserves uncertainty, and does not 
   assert.equal(direct.kind, "decision");
   assert.equal(direct.passage, "Could you approve the cover by Friday?");
   assert.equal(direct.deadline, "by Friday");
+  const current = read("On Friday we close the books.\nPlease send me the signed form.\nAs Dana wrote: it is urgent.");
+  assert.equal(current.kind, "action");
+  assert.equal(current.passage, "Please send me the signed form.");
   assert.equal(read("> Pay by Friday.\nCould you approve the cover by Monday?").deadline, "by Monday");
   const conflicting = read(
     "Could you approve the cover by Friday? Could you approve it by Tuesday instead?",

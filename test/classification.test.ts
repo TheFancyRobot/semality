@@ -69,6 +69,18 @@ test("model event quotes cannot hide a denial or a zero amount", () => {
   }
 });
 
+test("a previous line's wording cannot turn a receipt into a conditional payment", () => {
+  for (const text of [
+    "Your order will ship soon\nWe received your payment.",
+    "Your May statement\nPayment received.",
+    "Your May statement\r\n  Payment received.",
+    "Your May statement\rPayment received.",
+    "If needed, check and call us\u2028Payment received.",
+  ]) assert.ok(ruleLabels(text).has("payment"), text);
+  for (const text of ["Payment received only if funds clear.", "Your May statement\nPayment received for $0.00."])
+    assert.equal(ruleLabels(text).has("payment"), false, text);
+});
+
 test("a receipt with a zero amount cannot be rescued by quoting only the confirmation", () => {
   const paid = (text: string, quote = text) =>
     validateFindings({ findings: [{ label: "payment", quote }] }, text, definitions);

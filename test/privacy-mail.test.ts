@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { visibleMailText } from "../src/providers/visible-mail-text.ts";
+import { MailHtmlLimit, visibleMailText } from "../src/providers/visible-mail-text.ts";
+import { previewTree } from "../src/providers/preview-format.ts";
+import { assess } from "../src/review/triage.js";
 import { passagesFor } from "../src/attention.ts";
 import { summaryPassages } from "../src/tasks/summarize.ts";
 import { test } from "node:test";
@@ -155,6 +157,9 @@ test("new inline answers are redacted and separated before inference while histo
   const clean = await project(url, "Receipt", body);
   assert.deepEqual(passagesFor(clean).parts.slice(1).map(p => p.text),
     ["Paid.", "Please review the invoice for [EMAIL].", "[SECRET]"]);
+  const authored = "On Friday we close the books.\nPlease send the signed form.\nAs the note said, they wrote: it is urgent.";
+  const mixed = await project(url, "", authored + "\nOn Friday, Someone wrote: OldMarker");
+  assert.equal(mixed.body, authored);
   for (const tag of ['blockquote', 'div class="gmail_quote other"', 'div class="yahoo_quoted"']) {
     const html = '<p>Paid.</p><' + tag + '>OldMarker</' + tag.split(" ")[0] + '><p>' + inline + '</p>';
     const projected = await project(url, "Receipt", visibleMailText(html));
@@ -162,6 +167,35 @@ test("new inline answers are redacted and separated before inference while histo
       ["Paid.", "Please review the invoice for [EMAIL]."]);
   }
   assert.doesNotMatch(JSON.stringify(requested), /Marker|Someone|@example/);
+});
+
+test("HTML-only replies retain new answers inside Gmail and Yahoo quote wrappers", async t => {
+  const { url, requested } = await detector(t, () => []);
+  const answer = "Please send the invoice by Friday.";
+  for (const wrapper of ["gmail_quote", "yahoo_quoted"]) {
+    const html = `<div class="other ${wrapper}"><div class="gmail_attr">Am Mo., 5. Jan. 2026 schrieb Kim:</div>
+      <blockquote class="${wrapper}">Can you pay?</blockquote><div>${answer}</div>
+      <div><blockquote>Regards</blockquote></div></div>`;
+    const body = visibleMailText(html);
+    assert.equal(body, answer);
+    const clean = await project(url, "Re: Follow-up", body);
+    assert.equal(assess(clean).kind, "action");
+    assert.deepEqual(passagesFor(clean).parts.slice(1).map(p => p.text), [answer]);
+    assert.deepEqual(summaryPassages([{ ...clean, messageId: "1", receivedAt: "2026-12-15" }])
+      .passages.map(p => p.quote), [answer]);
+    const [preview] = previewTree(html);
+    assert.ok(typeof preview !== "string" && !preview.quoted);
+    assert.ok(preview.children.some(n => typeof n !== "string" && !n.quoted && n.children.includes(answer)));
+    assert.ok(preview.children.some(n => typeof n !== "string" && n.quoted && n.children.includes("Can you pay?")));
+    for (const attr of ["hidden", 'style="display:none"', 'aria-hidden="true"'])
+      assert.equal(visibleMailText(`<div class="${wrapper}">OldMarker<blockquote ${attr}>Hidden</blockquote></div>`), "");
+    const multiple = `<div class="${wrapper}"><section>First.<blockquote>OldMarker</blockquote>Second.</section>
+      <div class="${wrapper}">EarlierMarker</div>Third.</div>`;
+    assert.deepEqual(passagesFor({subject:"", body:visibleMailText(multiple)}).parts.map(p => p.text),
+      ["First.", "Second.", "Third."]);
+  }
+  assert.doesNotMatch(JSON.stringify(requested), /Kim|Can you pay|Regards/);
+  assert.throws(() => visibleMailText('<div class="gmail_quote">' + "<br>".repeat(20001) + "<blockquote>x</blockquote></div>"), MailHtmlLimit);
 });
 
 test("excessive quote fragments stop the projection and cannot produce a complete assessment", async t => {

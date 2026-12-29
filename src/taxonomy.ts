@@ -24,7 +24,7 @@ export const Label = Schema.String.check(
 );
 export const Labels = Schema.Array(Label).check(Schema.isMaxLength(32));
 /** Bump when changes to the prompt, evidence checks, or built-in financial rules require reclassification. */
-export const taxonomyRevision = "taxonomy-2.prompt-2.rules-15";
+export const taxonomyRevision = "taxonomy-2.prompt-2.rules-16";
 
 export const ClassificationMethod = Schema.Literals(["auto", "regex", "llm"]);
 export type ClassificationMethod = typeof ClassificationMethod.Type;
@@ -47,13 +47,13 @@ const paid =
   /\b(?:amount paid|total paid|paid(?: in full| today)?\s*[:$£€\d]|(?:you|we) paid|(?:was|we|you were|we have) charged|payment (?:received|(?:was )?successful|processed)|received your payment|charged (?:to|your)|purchased for)\b/i;
 const conditional =
   /\b(?:if|unless|could|would|will|may|might|never|no(?=\s+(?:order|charge|payment|refund|credit|purchase|shipment|balance|amount)\b)|not|wasn.t|weren.t|failed|declined|pending|example|hypothetical|pre.authori[sz])\b/i;
-const clauseBreak = /[!?;\n]|\.(?!\d)|\b(?:and|but)\b/i;
+const clauseBreak = /[!?;\r\n\u2028\u2029]|\.(?!\d)|\b(?:and|but)\b/i;
 // Read around the matched event, even if the model omitted a qualifier from its quote.
 export function confirmedEvent(text: string, start: number, end: number) {
-  if (/[.!?]/.test(text[start])) start++;
+  while (start < end && /[.!?\s]/.test(text[start])) start++;
   const before = text.slice(Math.max(0, start - 160), start);
   // A condition can govern both sides of “and”, even in a shortened model quote.
-  const lead = before.split(/[,;!?\n]|\.(?!\d)/).at(-1) ?? "";
+  const lead = before.split(/[,;!?\r\n\u2028\u2029]|\.(?!\d)/).at(-1) ?? "";
   if (/\b(?:if|unless|provided that)\b.*\band\b/i.test(lead)) return false;
   const prefix = before.split(clauseBreak).at(-1) ?? "";
   const after = text.slice(end, end + 160);
@@ -116,7 +116,7 @@ const amountPayment = new RegExp(
   String.raw`(?:^[ \t]*|[.!?][ \t]+)(?:you (?:just |successfully )?made (?:a |an )?|we(?:['’]ve| have)? received your )${amount}\s+payment\b(?=\s*(?:$|[.!\n]|(?:with|to|towards?|on|for)\b))`,
   "gim",
 );
-const paymentReceived = /(?:^|[.!?]\s+|\n)(?:we (?:have )?received your payment|payment (?:was successful|received))(?=[.!\n]|$| (?:of|for)\b)/im;
+const paymentReceived = /(?:^[ \t]*|[.!?]\s+)(?:we (?:have )?received your payment|payment (?:was successful|received))(?=[.!\n]|$| (?:of|for)\b)/im;
 const paymentConfirmed = new RegExp(
   String.raw`(?:^[ \t]*|[.!?][ \t]+)(?:(?:your (?:card|account) was charged|we charged your (?:card|account)) ${amount}|your payment of ${amount} (?:has been|was) (?:received|processed)\b|thank you for paying [^.?!\n]{0,90}${amount})`,
   "im",

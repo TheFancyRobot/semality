@@ -1,6 +1,6 @@
 // A display-only tree. No URLs, interactive elements, IDs or raw markup cross this boundary.
 import type { DefaultTreeAdapterTypes as Tree } from "parse5";
-import { mailHtmlMaxNodes, parseMailHtml, quoteClass } from "./visible-mail-text.ts";
+import { mailHtmlMaxNodes, parseMailHtml } from "./visible-mail-text.ts";
 
 export type PreviewNode = string | {
   tag: string; children: PreviewNode[]; style?: Record<string, string>; colSpan?: number; quoted?: true;
@@ -18,6 +18,7 @@ const properties: Record<string,RegExp> = {
   "border-radius": sizes, "font-family": /^(?:[a-zA-Z ,'"]{1,90})$/,
 };
 export function previewTree(html: string): PreviewNode[] {
+  const { root, quoted } = parseMailHtml(html);
   let count = 0;
   function visit(node: Tree.Node, depth: number): PreviewNode[] {
     if (++count > mailHtmlMaxNodes || depth > 80) throw new Error("Preview too complex");
@@ -41,10 +42,8 @@ export function previewTree(html: string): PreviewNode[] {
         style[name] = value;
     }
     const colSpan = Number(attr("colspan"));
-    const quoted = quoteClass.test(attr("class") ?? "") ||
-      (tag === "blockquote" && attr("type")?.toLowerCase() === "cite");
-    return [{tag, children, ...(quoted && {quoted:true as const}), ...(Object.keys(style).length && {style}),
+    return [{tag, children, ...(quoted.has(node) && {quoted:true as const}), ...(Object.keys(style).length && {style}),
       ...(tag === "td" && colSpan >= 2 && colSpan <= 20 && {colSpan})}];
   }
-  return visit(parseMailHtml(html),0);
+  return visit(root,0);
 }

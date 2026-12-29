@@ -2,6 +2,12 @@
 
 The account dashboard resolves personal workspace access, deployment administration and organization membership separately. The RBAC reference covers how a request acquires its scope, where PostgreSQL enforces ownership and when an existing session loses access. [Dashboard roles and permissions](rbac.md)
 
+## Planned reply attribution and receipt boundaries
+
+Use the shared conversation parser for the Action Items queue, summaries and private mail processing. A flattened “On … wrote:” attribution must begin with a recognizable date and stay within one sentence. Preserve wrapped reply headers, quoted history and inline answers. Test a current request between the opening “On” and a later reference to what someone wrote.
+
+Check financial conditions in the matched statement. Skip leading punctuation and whitespace in an event match before looking back for a qualifier. Treat each line ending recognized by the multiline rules as a boundary, including carriage returns. A previous line mentioning May or a future shipment must leave a confirmed payment on the next line intact, including an indented receipt. Keep same-clause conditions and zero amounts ineligible for payment evidence. Advance the built-in rule revision.
+
 ## Planned Microsoft 365 work and school connection
 
 Use a separate `microsoft365` mailbox in the signed-in owner's private workspace. Allow one organizational Exchange Online mailbox alongside Gmail and personal Outlook.com. Migration 053 will permit the new provider only for a web client and private storage. Leave existing connections, keys and personal Microsoft consent on the consumers authority. No desktop or application-only sign-in for work mail.
@@ -120,7 +126,7 @@ Measure the selector on separate multi-passage cases before changing it. Score e
 
 Reuse the conversation reader's distinction between quoted text and new inline replies. Keep authored sections separate so an evidence span cannot bridge a quote. Preserve input limits, chronological order and the single model call for on-demand summaries. Check the source and model destination at dispatch and after inference, including the last reader of a message or conversation. Treat a change during the final call as stale even when no other reader would run. Show uncertainty for disputed facts and keep independent requests visible when the evidence supports them. A change to attention input preparation must use a new policy version and preserve access to the previous assessment during reassessment.
 
-At ingress remove quoted history and recognized signatures before local detection. Separate surviving authored runs with an empty quote marker, without keeping attribution or prior words. In HTML, drop provider quote containers just as for blockquotes. Apply all masks and detector checks to the remaining inline answers. Preserve the source line endings within individual attention citations and keep preview-only history independent. The upgrade cannot recover text that was never stored in a prior redacted projection.
+At ingress remove quoted history and recognized signatures before local detection. Separate surviving authored runs with an empty quote marker, without keeping attribution or prior words. In HTML, omit blockquotes, provider attribution text and Gmail or Yahoo history wrappers that have no visible blockquote. A wrapper containing separate blockquotes can also hold a new answer. Walk its visible children and preserve that answer between history boundaries. The formatted preview should collapse the quoted passages independently. Maintain the byte and node limits and avoid rescanning nested wrappers. Apply all masks and detector checks to the remaining inline answers. Preserve the source line endings within individual attention citations and keep preview-only history independent. The upgrade cannot recover text that was never stored in a prior redacted projection.
 
 Bound a plain-text parse at 20,000 alternating authored and quoted sections, consistent with the HTML node budget. Reject over-complex projections through the existing size-limit path before sending the body to a detector. Mark oversized attention inputs and summaries incomplete. A browser preview can fall back to the saved passage. Use source offsets so the parser need not retain a second copy of every line.
 

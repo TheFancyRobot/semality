@@ -83,6 +83,9 @@ test("Gmail takes an anchor before listing, fetches historical mail, then reconc
   const anchor = "700",
     next = "historic+page",
     nextDelta = "delta+page";
+  const html = '<p>Item &amp; total</p><img src="https://tracker.invalid/pixel"><script>tracking script</script>' +
+    '<div class="gmail_quote"><blockquote>old quoted reply</blockquote><div>Please confirm the total.</div>' +
+    '<blockquote>Earlier</blockquote></div>';
   const calls = mockProvider(t, (url) => {
     assert.equal(url.origin, "https://gmail.googleapis.com");
     const path = url.pathname.replace("/gmail/v1/users/me", "");
@@ -105,15 +108,11 @@ test("Gmail takes an anchor before listing, fetches historical mail, then reconc
           headers: [
             { name: "Content-Type", value: "text/html; charset=utf-8" },
           ],
-          body: { attachmentId: "body-part", size: 200 },
+          body: { attachmentId: "body-part", size: Buffer.byteLength(html) },
         },
       });
     if (path === "/messages/html/attachments/body-part")
-      return json({
-        data: data(
-          '<p>Item &amp; total</p><img src="https://tracker.invalid/pixel"><script>tracking script</script><blockquote>old quoted reply</blockquote>',
-        ),
-      });
+      return json({ data: data(html) });
     if (path === "/history") {
       if (url.searchParams.get("startHistoryId") === "704")
         return json({ historyId: "705" });
@@ -170,7 +169,7 @@ test("Gmail takes an anchor before listing, fetches historical mail, then reconc
   assert.ok(p2.changes[0].kind === "upsert" && p2.changes[0].providerPromotion);
   assert.equal(
     p2.changes[0].kind === "upsert" && p2.changes[0].body,
-    "Item & total",
+    "Item & total\n>\nPlease confirm the total.",
   );
   const p3 = await read("gmail", p2.cursor);
   assert.equal(p3.complete, false);
@@ -1101,6 +1100,9 @@ test("formatted preview keeps layout and drops active markup and external resour
   const {previewTree} = await import("../src/providers/preview-format.ts");
   const {MailHtmlLimit} = await import("../src/providers/visible-mail-text.ts");
   assert.throws(() => previewTree("<p>" + "x".repeat(256 * 1024) + "</p>"), MailHtmlLimit);
+  assert.deepEqual(previewTree('<blockquote>Excerpt</blockquote><blockquote type="cite">Reply</blockquote>'), [
+    { tag: "blockquote", children: ["Excerpt"] }, { tag: "blockquote", children: ["Reply"], quoted: true },
+  ]);
   const tree = previewTree('<table><tr><td bgcolor="#ffeecc" style="font-weight:bold">A <a href="https://example.invalid">link</a><img src="https://example.invalid/pixel" alt="Company"><script>discard me</script></td></tr></table>');
   const serialized = JSON.stringify(tree);
   for (const value of ["table","#ffeecc","bold","Company","link"]) assert.ok(serialized.includes(value));

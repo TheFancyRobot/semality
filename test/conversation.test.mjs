@@ -24,10 +24,21 @@ test("quoted replies keep their attribution and inline answers remain visible", 
   assert.equal(messageSections("A\n> B\n".repeat(10_000)).length, 20_000);
 });
 
+test("a reference to what someone wrote in prose keeps the current request", () => {
+  for (const text of [
+    "On Friday we close the books.\nPlease send me the signed form.\nAs Dana wrote: it is urgent.",
+    "On Friday we close the books. As Dana wrote: please send the signed form.",
+    "On the form Dana wrote: please send a signed copy.",
+  ]) assert.deepEqual(messageSections(text), [{quoted:false, text}]);
+});
+
 test("unprefixed history stays quoted even when it contains a nested quote", () => {
   for (const history of [
     "On Tuesday, A wrote:\n\nPlease confirm.\n> Earlier",
     "On Tuesday, A wrote: Please confirm.\n> Earlier",
+    "On Tue, Nov 3, 2026 at 9:00 a.m. Dr. A. Lee\n<lee@example.org> wrote: Please confirm.",
+    "On 3 November 2026, Lee wrote: Please confirm.",
+    "On Fri. Dec. 4, 2026, Lee wrote: Please confirm.",
     "Original Message\t\nPlease confirm.", "-----Original Message-----\nPlease confirm.",
     "Forwarded message:\nPlease confirm.", "Begin forwarded message:\nPlease confirm.",
   ]) {

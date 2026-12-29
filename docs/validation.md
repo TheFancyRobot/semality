@@ -335,6 +335,10 @@ Version 2 adds an original and a copy with the same subject and amount. Rules 13
 
 Rules 15 reproduced these counts in all three modes. Separate assertions check that an offer to provide a duplicate on request leaves the original eligible, while a copy notice elsewhere still excludes it. The separate 24-message regression passed in both rules-only and combined modes. These small synthetic sets informed development. Use fresh independent judgments to assess release quality.
 
+Rules 16 also matched all 24 required regression labels and all 52 expected assignments in the 47-message coverage set with `--regex`. Receipt tests isolate the statement from earlier lines about shipping or a May statement. Conditions on the event itself and zero amounts still disqualify it.
+
+The conversation tests preserve a signed-form request when the writer refers to what someone “wrote:” later in the paragraph. Dated reply headers, including a wrapped address or an earlier message on the same line, still exclude the earlier text. The privacy regression checks that the request survives while the earlier message stays out of the local detector. A Gmail import with only an HTML body also retained an answer between two blockquotes. Gmail and Yahoo examples kept that answer available for Action Items, summary citations and the original preview. The tests also covered hidden quotes, wrappers containing only history and the HTML node limit.
+
 ### Checking release criteria
 
 Before seeing predictions, have the reviewers select a fresh, independently judged test set and agree on precision, recall and minimum counts of positives, negatives and predictions for each of the 15 topics and for attention. The candidate has an offline check for those decisions. It provides no default thresholds.
