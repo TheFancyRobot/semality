@@ -58,6 +58,25 @@ New connections wait for the browser to create a review key. Open **Action Items
 
 In account mode, `POST /v1/search` on the dashboard origin uses your sign-in session. [Search API request format](interfaces.md#shared-search-contract) Standalone REST at `http://127.0.0.1:3472/v1/search` and MCP at `http://127.0.0.1:3472/mcp` use a scoped bearer credential. Keep these endpoints and admin files local. The watcher polls each connected account about once a minute when caught up. The watcher rereads OAuth client settings before each poll. Restart the host processes after changing database or key configuration.
 
+## Check deployment health
+
+The candidate includes a local operator command. Run it from the installation with PostgreSQL online and the normal worker and operator settings available.
+
+```sh
+npm run --silent mailbox:health
+MAILBOX_MAX_SYNC_AGE_SECONDS=900 npm run --silent mailbox:health
+```
+
+The second example flags a checkpoint more than 15 minutes old. Pick a limit for the installation. An unset or empty value imposes no age limit. Use a positive whole number of seconds. On the first import the check measures from the start of that round. Before the first round it reports incomplete coverage with no known age.
+
+| Output | Meaning |
+|---|---|
+| `sync` | Active, paused and disabled connections, incomplete rounds, gaps, latest errors, detector failures and oldest completed checkpoint in seconds. Paused and disabled mailboxes are excluded from active sync statistics. |
+| `index` | Outstanding embedding and classification work for eligible current revisions, including exhausted jobs. Inference errors count embedding jobs whose last attempt reported unavailability. Attention retries are pending rechecks. |
+| `reports24h` | Finished report runs in the last 24 hours by outcome. A partial report may need review even after later work succeeds. |
+
+Exit **0** covers `ok` and `partial`. Check for `partial` before treating silence as a quiet inbox. Exit **1** means `attention` because a sync failed, a configured age limit was exceeded or indexing exhausted its retries. Exit **2** with `mailbox_health_unavailable` means the snapshot failed. Check configuration, migrations and database connectivity. The command runs read-only queries and makes no provider or inference calls. It reports installation-wide aggregates without mail or identifiers. Keep this operational data local. Apply your own alerting policy for queue growth and report outcomes.
+
 ## Sign in with an account
 
 The dashboard runs in account mode (`DASHBOARD_MODE=accounts`, the default) and serves only its configured origin (`DASHBOARD_ORIGIN`, default `http://127.0.0.1:3473`). Over HTTPS behind a trusted loopback proxy, set `DASHBOARD_TRUST_PROXY=true`. The dashboard accepts `http` origins only on its loopback socket. Sessions expire after eight hours or thirty idle minutes. Signing out revokes the current session. Changing or resetting a password, or disabling an account, revokes all of that account's sessions.

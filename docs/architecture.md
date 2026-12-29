@@ -146,6 +146,12 @@ Use a writer-only cleanup routine scoped to a locked mailbox. Remove expired mem
 
 ## Operations and deployment
 
+### Planned local health snapshot
+
+Expose an operator-only, read-only command for a content-free installation snapshot. Use the existing worker database connection without starting an inference profile, web service or provider session. Use the local storage key only to distinguish an empty folder selection from active work. Aggregate sync freshness, incomplete imports, unavailable items, errors, index retries and recent report outcomes. Exclude paused and disabled connections from active sync alerts. Keep incomplete and quiet systems distinguishable. Never emit account or provider identifiers, addresses, names, URLs, mail, model inputs or raw error strings. Keep snapshots local with no automatic scheduling or telemetry.
+
+Let the operator supply a positive whole-second sync age limit. Give failed syncs, exhausted jobs and budget violations a nonzero exit for use by an operator's existing monitoring. A missing initial checkpoint must stay visible even before a duration is known. Invalid configuration or a failed snapshot should return a separate failure with a fixed message. Exercise the output under real writer permissions and with fake errors containing sensitive text.
+
 ### Planned local storage check
 
 Inspect a disposable deployment of the shipped PostgreSQL profile. Check the actual location of the primary database, WAL, tablespaces, archive configuration and temporary files against the encrypted host volume, including Docker Desktop's VM disk. Check an authenticated, encrypted dump and a separate isolated restore. Record only configuration facts, counts and timings. Keep physical volume protection, logical encryption and off-machine recovery evidence separate.

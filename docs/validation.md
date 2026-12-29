@@ -72,6 +72,8 @@ On Docker Desktop with the mailbox analyzer image already available, run `HTTPS_
 
 ## Owner dashboard
 
+The [local health command](personal-mail.md#check-deployment-health) returned `partial` for a synthetic connection without a checkpoint. A two-hour-old checkpoint exceeded a 600-second budget. The CLI returned exit 1, withheld a planted error string and recovered to exit 0 with a valid budget and the error cleared. An invalid setting returned exit 2. `node --test test/mailbox-health.test.ts` covers paused and disabled connections, retry exhaustion, logical expiry and API-role denial.
+
 The owner dashboard regressions cover session and grant revocation, gateway role separation, cross-workspace writes, concurrent scheduling, expired delivery leases, failure fencing, retries, and content-free signed events. The Chromium test exercises profile persistence, mailbox configuration, creating and pausing a task, webhook tests and signing-secret rotation, opening the original, locking private reviews, keeping drafts while navigating, and mobile navigation. The browser fixture simulates both mail providers and delivers signed events to a local receiver. Run `npm test` and `npm run test:dashboard-ui`.
 
 ## Local backup and crash recovery

@@ -31,6 +31,7 @@
     "eval:search": "node scripts/evaluate-search.ts",
     "eval:privacy": "node scripts/evaluate-privacy.ts",
     "mailbox:setup": "node scripts/mailbox-setup.mjs",
+    "mailbox:health": "node --env-file=.secrets/mailbox/worker.env --env-file=.secrets/mailbox/operator.env scripts/mailbox-health.ts",
     "mailbox:up": "docker compose --env-file .secrets/mailbox/compose.env -f compose.mailbox.yaml up -d --wait && npm run mailbox:migrate",
     "mailbox": "node --env-file=.secrets/mailbox/worker.env --env-file=.secrets/mailbox/operator.env --env-file=.secrets/mailbox/owner.env --env-file=.secrets/mailbox/providers.env --env-file-if-exists=.secrets/mailbox/inference.env scripts/mailbox.ts",
     "mailbox:serve": "node --env-file=.secrets/mailbox/api.env --env-file-if-exists=.secrets/mailbox/inference.env src/main.ts serve",
