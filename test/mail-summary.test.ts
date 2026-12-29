@@ -53,6 +53,8 @@ test("a selected passage can lower certainty without implying a new assignment",
     "The owner is still unknown.",
     "Those dates are disputed.",
     "Please send your notes by Friday.",
+    "Please confirm why the deadline is unconfirmed.",
+    "Could you clarify whether the owner is still unknown?",
   ].map((body, i) => ({
     messageId: String(i), subject: "Plan", body,
     receivedAt: new Date(Date.UTC(2026, 11, i + 1)).toISOString(),
@@ -65,7 +67,7 @@ test("a selected passage can lower certainty without implying a new assignment",
     ),
   );
   assert.deepEqual(Object.fromEntries(result.points.map(p => [p.messageId, p.role])), {
-    0: "unclear", 1: "unclear", 2: "request",
+    0: "unclear", 1: "unclear", 2: "request", 3: "request", 4: "request",
   });
 });
 

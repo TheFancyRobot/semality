@@ -187,8 +187,10 @@ const checkpoint =
   "https://graph.microsoft.com/v1.0/me/mailFolders/" +
   folder +
   "/messages/delta?$deltatoken=checkpoint";
-const body =
-  "The sprocket was purchased by John Smith. Email buyer@example.invalid about code 951753.";
+const resetMarker = "smr1_" + "C".repeat(43);
+const sensitive = /951753|buyer@example|John Smith|cccccccccccc|DatabaseMarker/i;
+const body = "The sprocket was purchased by John Smith. Email buyer@example.invalid about code 951753." +
+  "\n" + resetMarker + "\npostgres://writer:DatabaseMarker@127.0.0.1/test";
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 const billThread = (id: string) => id.replace(/-(?:notice|reminder|failure|paid|installment)$/, "");
 
@@ -380,10 +382,11 @@ globalThis.fetch = async (input, init) => {
     assert.equal(init?.method, "POST");
     const { input: text } = JSON.parse(String(init.body));
     assert.equal(typeof text, "string");
+    assert.equal(sensitive.test(text), false, "An embedding included a private fixture value");
     embeddingInputs.push(text);
+    if (denyEmbedding) return json({}, 503);
     if (usingWeeklyBillsMail) {
       assert.doesNotMatch(text, weeklyBillsSensitive);
-      if (denyEmbedding) return json({}, 503);
       return realFetch(embeddingUrl, init);
     }
     return json({ data: [{ embedding: [1, ...Array(383).fill(0)] }] });
@@ -781,7 +784,7 @@ gateway_writer = pool_size=2
       assert.deepEqual(msg.provenance, provenance);
       assert.equal(hit.excerpt, msg.body);
       assert.match(msg.body, /sprocket/);
-      assert.doesNotMatch(msg.body, /951753|buyer@example|John Smith/i);
+      assert.doesNotMatch(msg.body, sensitive);
       assert.ok(msg.receivedAt.startsWith("2011-01-01"));
       const classify = { ...args, method: "regex" };
       const response = await realFetch(base + "/v1/classify", {
@@ -794,21 +797,34 @@ gateway_writer = pool_size=2
       assert.deepEqual(classified.provenance, provenance);
       await assertMcpMatches("classify_email", classify, classified);
       const before: number = embeddingInputs.length;
-      const indexed = await writer.runPromise(
-        processEmbedding({
-          tenant: process.env.OWNER_TENANT_ID!,
-          account: hit.accountId,
-          message: hit.messageId,
-        }),
-      );
-      assert.equal(indexed, "indexed");
-      assert.deepEqual(embeddingInputs.slice(before), [
-        msg.subject + "\n" + msg.body,
-      ]);
+      const index = processEmbedding({
+        tenant: process.env.OWNER_TENANT_ID!, account: hit.accountId, message: hit.messageId,
+      });
+      denyEmbedding = true;
+      assert.equal(await writer.runPromise(index), "deferred");
+      denyEmbedding = false;
+      await writer.runPromise(Effect.gen(function* () {
+        const db = yield* SqlClient.SqlClient;
+        const [job] = yield* db<{ last_error: string; attempts: number; retry: boolean }>`
+          SELECT j.*,j.available_at>now() AS retry,m.payload,m.terms::text
+          FROM embedding_jobs j JOIN messages m
+          ON (j.tenant_id,j.account_id,j.message_id)=(m.tenant_id,m.account_id,m.id)
+          WHERE j.tenant_id=${process.env.OWNER_TENANT_ID!} AND j.account_id=${hit.accountId}
+            AND j.message_id=${hit.messageId}`;
+        assert.deepEqual([job.last_error,job.attempts,job.retry], ["inference_unavailable",1,true]);
+        assert.equal(sensitive.test(JSON.stringify(job)), false);
+        yield* db`UPDATE embedding_jobs SET available_at=now()
+          WHERE tenant_id=${process.env.OWNER_TENANT_ID!} AND account_id=${hit.accountId}
+            AND message_id=${hit.messageId}`;
+      }));
+      assert.equal(await writer.runPromise(index), "indexed");
+      assert.deepEqual(embeddingInputs.slice(before), Array(2).fill(msg.subject + "\n" + msg.body));
     }
     assert.deepEqual(await search("buyer@example.invalid"), []);
     assert.deepEqual(await search("nobody@example.invalid"), []);
-    assert.equal(embeddingInputs.length, 1);
+    assert.equal(embeddingInputs.length, 2);
+    await search(label + " " + resetMarker, "semantic");
+    assert.match(embeddingInputs.at(-1)!, /\[SECRET\]/);
     for (const mode of ["semantic", "hybrid"] as const) {
       const matches = await search(label, mode);
       assert.deepEqual(
@@ -842,7 +858,7 @@ gateway_writer = pool_size=2
     );
     for (const hit of reimported) {
       assert.equal(hit.provenance.projection, "redacted");
-      assert.doesNotMatch(hit.excerpt, /951753|buyer@example|John Smith/i);
+      assert.doesNotMatch(hit.excerpt, sensitive);
     }
     const outlook = await realFetch(base + `/v1/accounts/${raw.accountId}/messages/${raw.messageId}`, { headers });
     const outlookMessage = await outlook.json();
@@ -905,14 +921,21 @@ gateway_writer = pool_size=2
     let pendingDelivery: string | undefined;
     if (recovery) {
       const next = secret();
+      const setProfile = (name: "fixture" | "default") => docker(["exec", "-i", container, "psql", "-Xq",
+        "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "semality"], `UPDATE system_settings SET inference_profile='${name}'`);
+      setProfile("fixture");
       const rotate = () => execFileSync(process.execPath, ["scripts/rotate-refresh-key.ts"], {
         encoding: "utf8",
-        env: { ...process.env, DATABASE_URL: databaseUrl("gateway_writer"), MAILBOX_NEXT_REFRESH_KEY: next },
+        env: {
+          DATABASE_URL: databaseUrl("gateway_writer"), OAUTH_STORAGE_KEY: process.env.OAUTH_STORAGE_KEY,
+          MAILBOX_NEXT_REFRESH_KEY: next,
+        },
       });
       const log = rotate();
       assert.match(log, /"rotated":2/);
       assert.ok(!log.includes(next) && !log.includes(process.env.OAUTH_STORAGE_KEY!));
       assert.match(rotate(), /"alreadyActive":true/);
+      setProfile("default");
       const before = providerCalls;
       await assert.rejects(writer.runPromise(syncMailbox("gmail")), { code: "invalid_refresh_key" });
       assert.equal(providerCalls, before);

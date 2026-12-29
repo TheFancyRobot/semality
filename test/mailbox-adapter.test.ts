@@ -858,6 +858,12 @@ test("Gmail uses an overlap in epoch seconds and enforces the inclusive UTC boun
     ],
   );
   assert.deepEqual(fullReads, ["start", "changed", "new"]);
+  const rolled = await Effect.runPromise(readPage("gmail", token, landed.cursor, null, "2024-03-11", 8, since));
+  assert.ok(rolled.complete);
+  assert.deepEqual(rolled.changes.map(c => c.kind), ["delete", "delete"]);
+  assert.deepEqual(fullReads, ["start", "changed", "new"]);
+  await assert.rejects(Effect.runPromise(readPage("gmail", token, landed.cursor, null, since, 8, "2024-03-11")),
+    { code: "invalid_since" });
 });
 
 test("Graph date window pages beyond 5,000 in one folder; old baseline and incremental mail never request bodies", async (t) => {
@@ -937,11 +943,11 @@ test("Graph date window pages beyond 5,000 in one folder; old baseline and incre
     }
     throw Error("unexpected request");
   });
-  const window = async (cursor: string | null) => {
+  const window = async (cursor: string | null, cutoff = since) => {
     const changes = [];
     for (let i = 0; i < 260; i++) {
       const page: MailboxPage = await Effect.runPromise(
-        readPage("hotmail", token, cursor, null, since),
+        readPage("hotmail", token, cursor, null, cutoff, 8, since),
       );
       changes.push(...page.changes);
       cursor = page.cursor;
@@ -970,6 +976,9 @@ test("Graph date window pages beyond 5,000 in one folder; old baseline and incre
       ["racing-date", "delete"],
     ],
   );
+  assert.deepEqual(fullReads, ["on-boundary", "racing-date"]);
+  const rolled = await window(delta.cursor, "2024-01-02");
+  assert.ok(rolled.changes.length > 0 && rolled.changes.every(c => c.kind === "delete"));
   assert.deepEqual(fullReads, ["on-boundary", "racing-date"]);
 });
 

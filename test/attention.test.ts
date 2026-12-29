@@ -112,6 +112,19 @@ test("optional replies require agreement and do not inherit a payment deadline o
   assert.equal(required.deadline, "");
 });
 
+test("a choice in the subject cannot erase a factual prerequisite in the cited passage", async t => {
+  t.mock.method(globalThis, "fetch", async () => modelReply({
+    kind: "action", evidence: 1, headline: "Update your address", reason: "", timing: "by Friday",
+    condition: "Only if you want to merge your accounts and the addresses differ.", optionalGoal: "merge your accounts",
+  }));
+  const result = await Effect.runPromise(classifyAttention({
+    subject: "If you want to merge your accounts",
+    body: "If the account addresses differ, update your address by Friday.",
+  }, "review"));
+  assert.equal(result.condition, "If the account addresses differ");
+  assert.equal(result.optionalGoal, undefined);
+});
+
 test("local inference outages can be retried before a private mailbox advances its cursor", async t => {
   t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
   await assert.rejects(Effect.runPromise(classifyAttention({ subject: "Meeting", body: "Please confirm." })),

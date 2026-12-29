@@ -398,11 +398,10 @@ export function mountReview(root) {
     if (prerequisite) return "Only if " + prerequisite[1] + " and you want to " + goal + ".";
     return ["Only if you want to " + goal + ".", condition].filter(Boolean).join(" ");
   }
-  function accept(ref, source, destination = ui.items) {
+  function trackSource(ref, source) {
     const expires = source.retentionDeadline ? Date.parse(source.retentionDeadline) : Infinity;
     if (!(expires > Date.now())) throw new RequestError(404);
     const key = keyOf(ref);
-    const analysis = queueAssessment(source);
     let note = ui.notes.get(key);
     if (note?.version !== source.sourceVersion) {
       ui.notes.delete(key);
@@ -415,6 +414,12 @@ export function mountReview(root) {
     note.ref = ref;
     note.expires = expires;
     if (expires < nextExpiry) checkExpiry();
+    return note;
+  }
+  function accept(ref, source, destination = ui.items) {
+    const note = trackSource(ref, source);
+    const key = keyOf(ref);
+    const analysis = queueAssessment(source);
     note.status = storedFollowUps.get(key)?.status || "";
     const labels = source.humanLabels;
     const categories = (source.categories ?? []).filter(value => Object.hasOwn(emailTypes,value));
@@ -976,6 +981,7 @@ export function mountReview(root) {
         toast("The source changed. Review the updated passage.");
         return false;
       }
+      trackSource(item.ref, source);
       await work(source);
       return true;
     } catch (err) {
@@ -2059,7 +2065,12 @@ export function mountReview(root) {
           const known = ui.items.get(id);
           let subject = ref.cacheKey && known?.ref.cacheKey === ref.cacheKey ? known.subject : null;
           if (!subject) {
-            try { subject = (await sourceFor(ref,token,controller.signal)).subject || "(No subject)"; }
+            try {
+              const source = await sourceFor(ref, token, controller.signal);
+              if (!current()) return;
+              trackSource(ref, source);
+              subject = source.subject || "(No subject)";
+            }
             catch (error) {
               if (![403,404].includes(error.status)) throw error;
               partial = true;

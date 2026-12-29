@@ -531,9 +531,10 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
           onStarted?.();
           const getAccess = connectedAccess(provider, account, lease);
           let access = yield* getAccess;
-          let cursor = row.cursor_box
-            ? decrypt(op.key, aad("cursor"), row.cursor_box).body
-            : null;
+          const saved = row.cursor_box ? decrypt(op.key, aad("cursor"), row.cursor_box) : null;
+          let cursor = saved?.body ?? null;
+          // Keep the list query stable across midnight. Explicit scope changes clear the entire cursor.
+          let cursorSince = row.rolling && saved?.subject ? saved.subject : row.since;
           const resetIndex = db.withTransaction(
             Effect.gen(function* () {
               yield* lock;
@@ -548,12 +549,13 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
           if (rebuild) {
             yield* resetIndex;
             cursor = null;
+            cursorSince = row.since;
           }
           let pages = 0,
             reset = false,
             quotaFailures = 0;
           while (true) {
-            const readPage = () => source.readPage(provider, access, cursor, ids, row.since, recipient ? 1 : 8);
+            const readPage = () => source.readPage(provider, access, cursor, ids, row.since, recipient ? 1 : 8, cursorSince);
             const read = readPage().pipe(
               Effect.catchIf(
                 error => error.code === "reauthorize",
@@ -576,6 +578,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
               // The provider can no longer certify old membership. Rebuild under stable local IDs.
               yield* resetIndex;
               cursor = null;
+              cursorSince = row.since;
               reset = true;
               continue;
             }
@@ -659,7 +662,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
                   yield* db`DELETE FROM private_review_items WHERE ${where} AND seen_version<>${row.folder_version}`;
                 }
                 const next = encrypt(op.key, aad("cursor"), {
-                  subject: "",
+                  subject: row.rolling ? cursorSince ?? "" : "",
                   body: page.cursor,
                 });
                 // A page may resume days later. Report coverage conservatively from the

@@ -430,8 +430,12 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   await page.clock.setFixedTime(reviewTime);
   const sourceReads: string[] = [],
     listingArgs: Record<string, unknown>[] = [];
+  const draftMarker = randomBytes(16).toString("hex");
+  let draftDisclosed = false;
+  page.on("console", (message) => { draftDisclosed ||= message.text().includes(draftMarker); });
   page.on("pageerror", (e) => jsErrors.push(e.message));
   page.on("request", (r) => {
+    draftDisclosed ||= [r.url(), r.postData(), ...Object.values(r.headers())].some(value => value?.includes(draftMarker));
     const u = new URL(r.url());
     if (u.origin !== base) external.push(u.origin);
     if (u.pathname.startsWith("/v1/accounts/")) sourceReads.push(u.search);
@@ -471,7 +475,8 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
     const deadline = +reviewTime + 90_000;
     await db.transaction(async tx => {
       await tx.exec("SET LOCAL ROLE gateway_writer");
-      await tx.query("UPDATE messages SET retention_until=$1 WHERE id=$2", [new Date(deadline).toISOString(),fixture.receipt]);
+      await tx.query("UPDATE messages SET retention_until=$1 WHERE id=$2", [new Date(deadline + 180_000).toISOString(),fixture.receipt]);
+      await tx.query("UPDATE messages SET retention_until=$1 WHERE id=$2", [new Date(+reviewTime + 40_000).toISOString(),olderSibling]);
     });
     await expiring.clock.install({time: reviewTime});
     await expiring.goto(base + "/review/");
@@ -479,12 +484,33 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
     await expiring.getByRole("button",{name:"Open Action Items",exact:true}).click();
     const visible = expiring.getByRole("heading",{name:"Choose the cover"});
     await visible.waitFor();
+    const outside = expiring.getByRole("button", {name:/Archived print reference/});
+    await outside.waitFor();
+    await expiring.getByLabel("Reply draft").fill("Retain this while a sibling expires.");
+    const setDeadline = async (id: string, when: Date) => db.transaction(async tx => {
+      await tx.exec("SET LOCAL ROLE NONE");
+      await tx.query("UPDATE messages SET retention_until=$1 WHERE id=$2", [when.toISOString(), id]);
+    });
+    await setDeadline(olderSibling, new Date(0));
+    const refreshed = () => expiring.waitForResponse(r =>
+      r.url().endsWith("/v1/messages/list") && r.request().postDataJSON().receivedRange, { timeout: 5000 });
+    const afterSibling = refreshed();
+    await expiring.clock.fastForward(41000);
+    await afterSibling;
+    await visible.waitFor();
+    await outside.waitFor({ state: "hidden" });
+    assert.equal(await expiring.getByLabel("Reply draft").inputValue(), "Retain this while a sibling expires.");
+    // The message version stays unchanged when a policy edit shortens its lifetime.
+    await setDeadline(fixture.receipt, new Date(deadline));
+    await expiring.getByRole("button", { name: "Full message" }).click();
+    await expiring.getByRole("button", { name: "Hide message" }).waitFor();
+    await expiring.getByLabel("Reply draft").focus();
     await db.transaction(async tx => {
       await tx.exec("SET LOCAL ROLE NONE");
       await tx.query("UPDATE messages SET retention_until=statement_timestamp() WHERE id=$1", [fixture.receipt]);
     });
-    const reloaded = expiring.waitForResponse(r => r.url().endsWith("/v1/messages/list") && r.request().postDataJSON().receivedRange);
-    await expiring.clock.fastForward(91000);
+    const reloaded = refreshed();
+    await expiring.clock.fastForward(50000);
     await reloaded;
     await visible.waitFor({state:"hidden"});
     assert.equal(await expiring.getByLabel("Reply draft").count(),0);
@@ -492,7 +518,7 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
     await expiring.close();
     await db.transaction(async tx => {
       await tx.exec("SET LOCAL ROLE NONE");
-      await tx.query("UPDATE messages SET retention_until=NULL WHERE id=$1", [fixture.receipt]);
+      await tx.query("UPDATE messages SET retention_until=NULL WHERE id IN ($1,$2)", [fixture.receipt,olderSibling]);
     });
   }
   // Keep the real gateway cards unchanged and replace only the saved thread
@@ -765,11 +791,14 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   await selected();
   await page.getByRole("button", { name: "Full message" }).click();
   await page.getByRole("button", { name: "Hide message" }).click();
-  const edit = "I will check the print proof.";
+  const edit = "I will check the print proof. Private note " + draftMarker;
   await page.getByLabel("Reply draft").fill(edit);
   await page.getByRole("button", { name: "Copy reply" }).click();
   await page.getByText("Reply copied. Your follow-up stays open.").waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), edit);
+  const persisted = await context.storageState({ indexedDB: true });
+  assert.equal(JSON.stringify(persisted).includes(draftMarker), false);
+  assert.equal(await page.evaluate(marker => JSON.stringify(sessionStorage).includes(marker), draftMarker), false);
   await page.getByRole("button", { name: "Mark done" }).click();
   await page.getByRole("button", { name: "Reviewed 1" }).click();
   await page.getByRole("button", { name: "Reopen" }).waitFor();
@@ -884,6 +913,7 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
     0,
   );
   assert.deepEqual(external, []);
+  assert.equal(draftDisclosed, false, "Draft edit appeared in a browser request or console message");
   assert.deepEqual(jsErrors, []);
   assert.ok(
     sourceReads.length > 0 &&

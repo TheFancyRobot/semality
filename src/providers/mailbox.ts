@@ -1068,6 +1068,7 @@ export const readPage = (
   selection: readonly string[] | null = null,
   since: string | null = null,
   batchSize: 1 | 2 | 8 = 8,
+  cursorSince: string | null = since,
 ): Effect.Effect<MailboxPage, MailboxError> =>
   Effect.gen(function* () {
     if (
@@ -1077,19 +1078,21 @@ export const readPage = (
     )
       return yield* issue("folder_limit");
     const allowed = selection === null ? null : [...new Set(selection)].sort();
-    if (since !== null && !validHistoryDate(since))
+    if ((since !== null && !validHistoryDate(since)) ||
+        (cursorSince !== since && (!saved || !cursorSince || !since || !validHistoryDate(cursorSince) || cursorSince > since)))
       return yield* issue("invalid_since");
+    // Provider pagination binds the original list date. Hydration must still use today's stricter cutoff.
     const cutoff = since === null ? null : Date.parse(since + "T00:00:00.000Z");
     const scope =
-      allowed === null && since === null
+      allowed === null && cursorSince === null
         ? ""
         : "scope/" +
           createHash("sha256")
             .update(
               JSON.stringify(
-                since === null
+                cursorSince === null
                   ? [provider, allowed]
-                  : [provider, allowed, since],
+                  : [provider, allowed, cursorSince],
               ),
             )
             .digest("hex") +
@@ -1106,7 +1109,8 @@ export const readPage = (
     const work = cursor?.startsWith(prefix)
       ? yield* restore(pendingWork, cursor.slice(prefix.length), maxJson)
       : provider === "gmail"
-        ? yield* gmail(accessToken, cursor, allowed, cutoff)
+        ? yield* gmail(accessToken, cursor, allowed, cursorSince && cursorSince !== since
+          ? Date.parse(cursorSince + "T00:00:00.000Z") : cutoff)
         : yield* graph(accessToken, cursor, allowed, cutoff);
     const selected = "folders" in work ? work.folders : undefined;
     if ((provider === "hotmail") !== (selected !== undefined))

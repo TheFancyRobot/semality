@@ -57,7 +57,9 @@ test("independent REST and MCP clients enforce consent, expiry, rotation and sha
   await action({ ...fields, tenant: randomUUID() }, 400);
   await action({ ...fields, accounts: [gmail, gmail] }, 409);
   await action({ ...fields, accounts: [{ ...gmail, id: randomUUID() }] }, 409);
-  const first = await action(fields);
+  const uppercase = { ...gmail, id: gmail.id.toUpperCase() };
+  await action({ ...fields, accounts: [gmail, uppercase] }, 409);
+  const first = await action({ ...fields, accounts: [uppercase] });
   assert.match(first.credential, /^app_[a-f0-9]{64}$/);
   await action({ ...fields, name: " reader " }, 409);
   const initial = await state();

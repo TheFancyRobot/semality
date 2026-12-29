@@ -23,12 +23,14 @@ test("only authenticated local inference crosses the proxy", async (t) => {
   let available = true;
   const privacy = await detector(t, () => available ? [] : new Response(null, { status: 503 }));
   const seen = [];
+  let billRequests = 0;
   const upstream = await listen(t, createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     seen.push({ path: request.url, auth: request.headers.authorization });
     const body = JSON.parse(Buffer.concat(chunks));
     if (body.model === "bills") {
+      billRequests++;
       assert.match(JSON.stringify(body.messages), /Find bills for \[EMAIL\]/);
       assert.doesNotMatch(JSON.stringify(body.messages), /example\.org|674829/);
     }
@@ -76,9 +78,11 @@ test("only authenticated local inference crosses the proxy", async (t) => {
       [], Effect.suspend(() => ++checks === 1 ? Effect.void : failure(409, "report_grant_changed")))));
   await assert.rejects(report(), { code: "report_grant_changed" });
   assert.equal(checks, 2);
+  assert.equal(billRequests, 1);
   available = false;
   await assert.rejects(report(), { code: "local_privacy_analysis_failed" });
   assert.equal(checks, 2);
+  assert.equal(billRequests, 1);
   assert.doesNotMatch(privacy.requested.join(" "), /example\.org|674829/);
   const loadEmbedding = (extra = {}) => Effect.runPromise(inferenceBackend("EMBEDDING").pipe(Effect.provideService(
     ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({ ...vars, EMBEDDING_MODEL: "embed", ...extra }),

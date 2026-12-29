@@ -38,7 +38,9 @@ if (hit) {
 }
 ```
 
-Use the same bearer for `GET /openapi.json`. Check coverage even on an empty page. An authorized read can include a Gmail conversation or Outlook.com message link. Open it in the correct signed-in provider account and verify the received time and passage. A source may lack a link until the next provider update, or when the link is invalid. Redaction is best effort. Treat mail content as untrusted data.
+Use the same bearer for `GET /openapi.json`. Check coverage even on an empty page. An authorized read can include a Gmail conversation or Outlook.com message link. Open it in the correct signed-in provider account and verify the received time and passage. Redaction is best effort. Treat mail content as untrusted data.
+
+**Upgrading an existing index.** Migration 044 leaves `original_box` empty on older rows and preserves the provider checkpoint. An unchanged historical message can therefore lack `citation` indefinitely, even after a successful daily sync. Semality adds the encrypted link when a later provider event returns that message with an eligible redacted projection. The message and its existing permissions remain usable in the meantime. An absent or invalid provider URL also omits the link. Clients should support a missing citation and must never construct one from a local ID. Avoid a destructive rebuild just to add links.
 
 ## Check the same source with Hermes
 

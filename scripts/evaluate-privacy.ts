@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import { sanitizeMailbox } from "../src/mail-privacy.ts";
 
 // Fictional mail and owner input only. Report counts even when a canary survives.
-const cases = [
+const cases: { subject: string; body: string; names?: string[]; secrets: Record<string, string>; facts: string[] }[] = [
   {
     subject: "Cedar Water invoice for Dana Example",
     body: "Contact dana@example.test. $48.27 due December 3, 2026. Invoice CW-4827.\n> EarlierQuoteMarker",
@@ -28,6 +28,45 @@ const cases = [
     secrets: { account: "F1938432", birthdate: "06/02/1980", identifier: "123-45-6789", card: "4111" },
     facts: ["€42.10"],
   },
+  {
+    subject: "Credential rotation",
+    body: "app_" + "a".repeat(64) + "\nreview_" + "b".repeat(64)
+      + "\nsmr1_" + "C".repeat(43) + "\nwhsec_" + "d".repeat(43) + "\nDue 2026-12-24",
+    secrets: { app: "a".repeat(16), review: "b".repeat(16), reset: "C".repeat(16), webhook: "d".repeat(16) },
+    facts: ["2026-12-24"],
+  },
+  {
+    subject: "Self-hosted settings",
+    body: "OWNER_TOKEN=" + "e".repeat(64) + "\nMAILBOX_REFRESH_KEY=" + "f".repeat(64)
+      + "\nDATABASE_URL=postgresql://gateway_writer:DatabaseMarker@127.0.0.1/semality\nBalance $28.58",
+    secrets: { owner: "e".repeat(16), refresh: "f".repeat(16), database: "DatabaseMarker" },
+    facts: ["$28.58"],
+  },
+  {
+    subject: "Private note",
+    body: "Recovery phrase: FictionalMarker example notes\n-----BEGIN PRIVATE KEY-----\nKeyMarker\n-----END PRIVATE KEY-----\nInvoice GR-2734",
+    secrets: { phrase: "FictionalMarker", key: "KeyMarker" },
+    facts: ["GR-2734"],
+  },
+  {
+    subject: "Réservation for Jose\u0301 Rivera",
+    body: "📬 José Rivera <owner+work@example.test>\nTotal $91.20\nOn Monday, sender wrote:\nQuotedMarker",
+    names: ["José Rivera"],
+    secrets: { participant: "José Rivera", address: "owner+work@", quote: "QuotedMarker" },
+    facts: ["$91.20"],
+  },
+  {
+    subject: "Sign in",
+    body: "Authentication code is 147 852\nAuthorization: Basic RmljdGl0aW91cw==\nBalance $19.47\n-- \nSignatureMarker",
+    secrets: { code: "147 852", basic: "RmljdGl0aW91cw", signature: "SignatureMarker" },
+    facts: ["$19.47"],
+  },
+  {
+    subject: "Reference GH-4129",
+    body: "ghp_FictionalTokenMarker\nClient secret: SecretWordsMarker\nDue December 17, 2026.\n-----Original Message-----\nOldBodyMarker",
+    secrets: { token: "FictionalTokenMarker", client: "SecretWordsMarker", quote: "OldBodyMarker" },
+    facts: ["GH-4129", "December 17, 2026"],
+  },
 ];
 const classes: Record<string, { total: number; missed: number }> = {};
 let facts = 0, retained = 0;
@@ -42,5 +81,5 @@ for (const item of cases) {
   facts += item.facts.length;
   retained += item.facts.filter(fact => result.includes(fact)).length;
 }
-console.log(JSON.stringify({ corpus: "privacy-v1", cases: cases.length, classes, facts, retained }, null, 2));
+console.log(JSON.stringify({ corpus: "privacy-v2", cases: cases.length, classes, facts, retained }, null, 2));
 if (Object.values(classes).some(c => c.missed) || retained !== facts) process.exitCode = 1;

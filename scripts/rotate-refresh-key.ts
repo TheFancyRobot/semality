@@ -1,9 +1,9 @@
 import { Cause, Effect, Exit } from "effect";
 import { GatewayError } from "../src/errors.ts";
 import { rotateRefreshKey } from "../src/refresh-key.ts";
-import { Services } from "../src/services.ts";
+import { database } from "../src/services.ts";
 
-const result = await Effect.runPromiseExit(rotateRefreshKey.pipe(Effect.provide(Services)));
+const result = await Effect.runPromiseExit(rotateRefreshKey.pipe(Effect.provide(database)));
 if (Exit.isFailure(result)) {
   const error = Cause.squash(result.cause);
   console.error(error instanceof GatewayError ? error.code : "refresh_key_rotation_failed");

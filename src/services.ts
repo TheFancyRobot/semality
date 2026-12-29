@@ -128,7 +128,7 @@ export const embedInParts = (
     return sum.map((v) => v / magnitude);
   });
 
-const database = PgClient.layerConfig(Config.all({
+export const database = PgClient.layerConfig(Config.all({
   url: Config.Redacted("DATABASE_URL"),
   transactionPooling: Config.Boolean("DATABASE_TRANSACTION_POOLING").pipe(Config.withDefault(false)),
 }).pipe(Config.map(({ url, transactionPooling }) => ({

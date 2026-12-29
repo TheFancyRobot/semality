@@ -47,9 +47,14 @@ function maskKnown(text: string, names: readonly string[]) {
       /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|$)/g,
       "[SECRET]",
     )
-    .replace(/(?:\b(?:https?|ftp):\/\/|\bwww\.)[^\s<>"']+/gi, "[URL]")
+    .replace(/(?:\b(?:https?|ftp|postgres(?:ql)?):\/\/|\bwww\.)[^\s<>"']+/gi, "[URL]")
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/g, "[SECRET]")
-    .replace(/\b(?:app|review)_[a-f0-9]{64}\b/gi, "[SECRET]")
+    .replace(/(?:app|review)_[a-f0-9]{64}/gi, "[SECRET]")
+    .replace(/(?:smr1|whsec)_[A-Za-z0-9_-]{43}/g, "[SECRET]")
+    .replace(
+      /\b(?:OWNER_TOKEN|CONTENT_KEY|OAUTH_STORAGE_KEY|MAILBOX_(?:NEXT_)?REFRESH_KEY|(?:POSTGRES|API|WRITER)_PASSWORD)\s*[:=]\s*["']?[a-f0-9]{64}["']?/gi,
+      "[SECRET]",
+    )
     .replace(
       /\b(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-)[\w-]{12,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
       "[SECRET]",
@@ -59,7 +64,7 @@ function maskKnown(text: string, names: readonly string[]) {
       "[SECRET]",
     )
     .replace(
-      /\b(?:password|passphrase|api[ _-]?key|client[ _-]?secret|access[ _-]?token|refresh[ _-]?token)\b[ \t]*(?:is\b|[:=])[ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\n;]+)/gi,
+      /\b(?:password|passphrase|(?:recovery|seed)[ _-]phrase|api[ _-]?key|client[ _-]?secret|access[ _-]?token|refresh[ _-]?token)\b[ \t]*(?:is\b|[:=])[ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\n;]+)/gi,
       "[SECRET]",
     )
     .replace(

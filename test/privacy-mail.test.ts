@@ -54,6 +54,10 @@ test("real-mail projection masks secrets before local analysis and applies code-
       },
     ];
   });
+  const credentials = [
+    "smr1_" + "c".repeat(43), "whsec_" + "d".repeat(43),
+    "e".repeat(64), "f".repeat(64), "DatabaseMarker", "PrivatePhraseMarker",
+  ];
   const dirty = [
     "🚲 Payment to 梧abcd was $42 on March 1.",
     "Contact Dana Example using dana@example.test",
@@ -61,8 +65,13 @@ test("real-mail projection masks secrets before local analysis and applies code-
     "code: 847231",
     "authentication code is 173 902",
     "Bearer CanaryAccessToken",
-    "app_" + "a".repeat(64),
-    "review_" + "b".repeat(64),
+    "_app_" + "a".repeat(64) + "_",
+    "__review_" + "b".repeat(64) + "__",
+    "_" + credentials[0] + "_", credentials[1],
+    "MAILBOX_NEXT_REFRESH_KEY=" + credentials[2],
+    "OWNER_TOKEN=" + credentials[3],
+    "postgresql://user:DatabaseMarker@127.0.0.1/semality",
+    "Recovery phrase: secret words PrivatePhraseMarker",
     'password="a private phrase"',
     "DOB: 01/02/2003",
     "account number: A1234789",
@@ -79,6 +88,7 @@ test("real-mail projection masks secrets before local analysis and applies code-
   assert.deepEqual(result.subject, "[PERSON] receipt");
   assert.match(result.body, /🚲 Payment to \[PII\]d was \$42 on March 1/);
   for (const secret of [
+    ...credentials,
     "847231",
     "173 902",
     "CanaryAccessToken",

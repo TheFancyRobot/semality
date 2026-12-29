@@ -66,6 +66,7 @@ test(
       since: string | null;
     }[] = [];
     const sanitized: string[] = [];
+    const anchors: (string | null | undefined)[] = [];
     let hold = false;
     const entered = Promise.withResolvers<void>(),
       release = Promise.withResolvers<void>();
@@ -80,7 +81,7 @@ test(
         ]),
       // Deliberately returns records outside the requested policy, like an unfiltered
       // change feed. The application must enforce both filters before redaction.
-      readPage: (provider, _token, cursor, folders, requestedSince) =>
+      readPage: (provider, _token, cursor, folders, requestedSince, _batch, cursorSince) =>
         Effect.gen(function* () {
           if (provider === "hotmail")
             return {
@@ -88,6 +89,7 @@ test(
               complete: true,
               cursor: "other-final",
             };
+          anchors.push(cursorSince);
           gmailCalls.push({
             cursor,
             folders: folders ?? null,
@@ -398,5 +400,23 @@ test(
     assert.equal((await scope()).retentionDays,null);
     await role("gateway_api");
     assert.deepEqual((await find(gmail,"retainedtoken")).hits,[]);
+
+    // Advance only the rolling window in this disposable database, leaving the provider cursor intact.
+    await role("gateway_writer");
+    await retain((await scope()).version, 2);
+    await sync("gmail");
+    const checkpoint = "final-" + gmailCalls.length;
+    await db.exec("RESET ROLE");
+    await db.query("UPDATE messages SET reviewed_labels='owner-note' WHERE id=$1", [surviving]);
+    await db.exec(`CREATE OR REPLACE FUNCTION retained_history_start(fixed date, days integer)
+      RETURNS date LANGUAGE sql STABLE AS $$
+      SELECT greatest(fixed,(statement_timestamp() AT TIME ZONE 'UTC')::date - days + 2) $$`);
+    await role("gateway_writer");
+    await sync("gmail");
+    assert.equal(gmailCalls.at(-1)?.cursor, checkpoint);
+    assert.equal(gmailCalls.at(-1)?.since, today.toISOString().slice(0,10));
+    assert.equal(anchors.at(-1), yesterday.slice(0,10));
+    assert.deepEqual((await db.query("SELECT reviewed_labels FROM messages WHERE id=$1", [surviving])).rows,
+      [{ reviewed_labels: "owner-note" }]);
   },
 );

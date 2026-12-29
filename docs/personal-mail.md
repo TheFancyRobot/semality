@@ -272,7 +272,7 @@ Removing a folder immediately removes messages held only by that folder from loc
 
 ## Rotate the provider refresh key
 
-This self-hosted candidate uses `MAILBOX_REFRESH_KEY` in the private `operator.env` for new installs. Existing installs continue to open provider tokens with `OAUTH_STORAGE_KEY` until the first explicit rotation. Keep `OAUTH_STORAGE_KEY` unchanged. It also protects workspace data, folder selection and stable mailbox identities. The search API never needs the refresh key.
+This self-hosted candidate uses `MAILBOX_REFRESH_KEY` in the private `operator.env` for new installs. Existing installs continue to open provider tokens with `OAUTH_STORAGE_KEY` until the first explicit rotation. Keep `OAUTH_STORAGE_KEY` unchanged. It also protects workspace data, folder selection and stable mailbox identities. The search API never needs the refresh key. Offline rotation uses the database directly and works independently of named inference profiles.
 
 1. Stop all dashboard, watcher and worker processes. For the local supervisor use `npm run mailbox:stop`. Keep PostgreSQL running. Apply `npm run mailbox:migrate` and make an [encrypted backup](recovery.md) with the matching current secrets stored separately. Keep third-party supervisors from restarting a worker during the operation.
 2. Stage a new random key in a private file. Run the following commands from the checkout in a shell without key or database overrides. The first command refuses to replace an existing staged file.

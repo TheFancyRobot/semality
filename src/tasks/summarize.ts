@@ -124,6 +124,7 @@ export const SummarySelector = Context.Reference<typeof selectPoints>(
   { defaultValue: () => selectPoints },
 );
 const unresolved = /\b(?:no(?: one|body) (?:has been|is) assigned|(?:owner|assignee|responsibility) (?:is |remains )?(?:still )?(?:unknown|unclear|undecided|unassigned)|(?:dates?|deadlines?) (?:are |is |remain )?(?:still )?(?:disputed|unconfirmed|not confirmed|in conflict)|neither (?:date|deadline) (?:is|has been) confirmed)\b/i;
+const asksForClarification = /\b(?:please|(?:can|could|would|will) you(?: please)?) (?:confirm|clarify|explain|check|resolve|find out|tell (?:me|us)|let (?:me|us) know)\b/i;
 export const summarize = (
   kind: SummaryKind,
   messages: readonly SummaryInput[],
@@ -139,8 +140,9 @@ export const summarize = (
       if (!Number.isInteger(passage) || !passages[passage])
         return yield* failure(503, "summary_verdict_invalid");
       const source = passages[passage];
+      const clarification = role === "request" && asksForClarification.test(source.quote);
       if (!seen.has(passage)) points.push({
-        role: unresolved.test(source.quote) ? "unclear" as const : role, ...source,
+        role: !clarification && unresolved.test(source.quote) ? "unclear" as const : role, ...source,
       });
       seen.add(passage);
     }

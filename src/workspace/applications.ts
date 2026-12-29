@@ -53,7 +53,7 @@ export const changeApplication = (o: Owner, input: unknown,
           AND a.review_principal IS NULL AND g.principal_id=${workspace.owner_id} AND g.read_messages
         ORDER BY c.account_id FOR SHARE OF c,a,g`;
       if (rows.length !== fields.accounts.length || rows.some(row =>
-        !fields.accounts.some(a => a.id === row.account_id && a.version === row.version) ||
+        !fields.accounts.some(a => a.id.toLowerCase() === row.account_id && a.version === row.version) ||
         unpackSelection(o.key, o.tenant, row.account_id, row.folder_selection_box)?.length === 0))
         return yield* failure(409, "application_scope_changed");
       grants.push(...rows);

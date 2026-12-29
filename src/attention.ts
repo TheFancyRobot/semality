@@ -275,7 +275,10 @@ export function classifyAttention(source: Source, model = attentionModel, localE
         const elective = /\b(?:if you(?:['’]d| would)? (?:like|want|wish|choose|prefer)|would you (?:also )?like|(?:if |when )?you(?:['’]re| are) interested|at your (?:option|discretion)|if interested)\b/i;
         const offersChoice = elective.test(clean(evidence.text));
         const optionalGoal = offersChoice ? displayText(raw.optionalGoal ?? "") : "";
-        const condition = !offersChoice && elective.test(clean(raw.condition)) ? "" : displayText(raw.condition);
+        // If the model mixed an unsupported preference into a real prerequisite, use the quoted clause.
+        const condition = !offersChoice && elective.test(clean(raw.condition))
+          ? /^(?:only )?(?:if|unless|when|provided that)\b[^,;.!?]{1,240}(?=[,;])/i.exec(displayText(evidence.text))?.[0]
+          : displayText(raw.condition);
         return { version: modelReviewVersion, kind, model, ...marketing,
           ...(hasAsk && headline && { headline }),
           ...(hasAsk && condition && { condition }),
