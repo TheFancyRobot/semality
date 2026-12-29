@@ -113,6 +113,31 @@ test("real-mail projection masks secrets before local analysis and applies code-
   assert.equal(textRequests.length, 2);
 });
 
+test("copied provider settings and JSON credentials stay out of detector input and projections", async t => {
+  const { requested, url } = await detector(t, () => []);
+  const body = [
+    "export GMAIL_WEB_CLIENT_SECRET=AlphaMarker-/=+",
+    "GMAIL_CLIENT_SECRET='BetaMarker and spaces'",
+    "HOTMAIL_WEB_CLIENT_SECRET=GammaMarker",
+    "AZURE_OPENAI_API_KEY=DeltaMarker",
+    "DASHBOARD_PASSWORD='EpsilonMarker; more'",
+    "TRAINING_STORAGE_KEY=ZetaMarker",
+    "INFERENCE_PROXY_TOKEN=EtaMarker",
+    "HF_TOKEN=ThetaMarker",
+    "MAILBOX_NEXT_REFRESH_KEY=\n" + "a".repeat(64),
+    '{"access_token":\n "MultilineMarker", "amount": "$61.42"}',
+    JSON.stringify({ client_secret: 'quote" in IotaMarker', refresh_token: "KappaMarker", total: "$44.30" }),
+    "GMAIL_WEB_CLIENT_SECRET=",
+    "GMAIL_WEB_CLIENT_ID=public-id",
+  ].join("\n");
+  const result = await project(url, "TRAINING_COLLECTOR_TOKEN=SubjectMarker", body);
+  assert.equal(requested.length, 2);
+  assert.doesNotMatch(JSON.stringify([result, requested]), /Marker|and spaces|; more|a{64}/);
+  assert.match(result.body, /\$44\.30/);
+  assert.match(result.body, /\$61\.42/);
+  assert.match(result.body, /GMAIL_WEB_CLIENT_ID=public-id/);
+});
+
 test("new inline answers are redacted and separated before inference while history stays out of detection", async t => {
   const { url, requested } = await detector(t, () => []);
   const inline = "Please review the invoice for a@example.org.";

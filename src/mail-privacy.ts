@@ -35,6 +35,14 @@ function dropQuotedHistory(text: string) {
     .map(section => section.text).join("\n>\n");
 }
 
+// An empty setting must not consume its neighbor. A wrapped JSON value or 64-digit key may start on the next line.
+const credentialLabel = /[a-z][a-z0-9_]{0,62}_(?:token|secret|password|api_key|storage_key|refresh_key)|content_key|password|passphrase|(?:recovery|seed)[ _-]phrase|api[ _-]?key|client[ _-]?secret|access[ _-]?token|refresh[ _-]?token/;
+const credentialAssignment = new RegExp(
+  String.raw`["']?\b(?:${credentialLabel.source})\b["']?[ \t]*(?:is\b|[:=])[ \t]*` +
+  String.raw`(?:\n[ \t]*(?=["']|[a-f0-9]{64}\b))?(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^\n;]+)`,
+  "gi",
+);
+
 // Mask recognizable secrets before the local NLP call. Only the remaining text
 // and its validated span replacements may proceed to indexing.
 function maskKnown(text: string, names: readonly string[]) {
@@ -50,10 +58,6 @@ function maskKnown(text: string, names: readonly string[]) {
     .replace(/(?:app|review)_[a-f0-9]{64}/gi, "[SECRET]")
     .replace(/(?:smr1|whsec)_[A-Za-z0-9_-]{43}/g, "[SECRET]")
     .replace(
-      /\b(?:OWNER_TOKEN|CONTENT_KEY|OAUTH_STORAGE_KEY|MAILBOX_(?:NEXT_)?REFRESH_KEY|(?:POSTGRES|API|WRITER)_PASSWORD)\s*[:=]\s*["']?[a-f0-9]{64}["']?/gi,
-      "[SECRET]",
-    )
-    .replace(
       /\b(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-)[\w-]{12,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
       "[SECRET]",
     )
@@ -61,10 +65,7 @@ function maskKnown(text: string, names: readonly string[]) {
       /\b(?:authorization\s*:\s*)?(?:bearer|basic)[ \t]+[A-Za-z0-9+/_.=-]{6,}/gi,
       "[SECRET]",
     )
-    .replace(
-      /\b(?:password|passphrase|(?:recovery|seed)[ _-]phrase|api[ _-]?key|client[ _-]?secret|access[ _-]?token|refresh[ _-]?token)\b[ \t]*(?:is\b|[:=])[ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\n;]+)/gi,
-      "[SECRET]",
-    )
+    .replace(credentialAssignment, "[SECRET]")
     .replace(
       /\b(?:one[ -]time|verification|security|login|authentication)[ -](?:code|password)\b[ \t]*(?:is\b[ \t]*)?[:=]?[ \t]*(?:\d[ -]?){4,8}\b/gi,
       "[SECRET]",

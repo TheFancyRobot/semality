@@ -74,6 +74,16 @@ const cases: { subject: string; body: string; names?: string[]; secrets: Record<
       address: "author@sample.test", signature: "InlineSignatureMarker" },
     facts: ["proof is ready", "$73.28", "Friday"],
   },
+  {
+    subject: "Dashboard configuration",
+    body: "GMAIL_WEB_CLIENT_SECRET=MailboxSecretMarker\nHOTMAIL_WEB_CLIENT_SECRET='OutlookSecretMarker'\n"
+      + "INFERENCE_PROXY_TOKEN=ProxyMarker\nEMBEDDING_API_KEY=ModelKeyMarker\n"
+      + JSON.stringify({ client_secret: 'quoted" ValueMarker', access_token: "AccessKeyMarker", amount: "$52.76" })
+      + "\nDue 2026-12-23",
+    secrets: { gmail: "MailboxSecretMarker", outlook: "OutlookSecretMarker", proxy: "ProxyMarker",
+      inference: "ModelKeyMarker", client: "ValueMarker", access: "AccessKeyMarker" },
+    facts: ["$52.76", "2026-12-23"],
+  },
 ];
 const classes: Record<string, { total: number; missed: number }> = {};
 let facts = 0, retained = 0;
@@ -88,5 +98,5 @@ for (const item of cases) {
   facts += item.facts.length;
   retained += item.facts.filter(fact => result.includes(fact)).length;
 }
-console.log(JSON.stringify({ corpus: "privacy-v3", cases: cases.length, classes, facts, retained }, null, 2));
+console.log(JSON.stringify({ corpus: "privacy-v4", cases: cases.length, classes, facts, retained }, null, 2));
 if (Object.values(classes).some(c => c.missed) || retained !== facts) process.exitCode = 1;

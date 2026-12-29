@@ -2,6 +2,10 @@
 
 The account dashboard resolves personal workspace access, deployment administration and organization membership separately. The RBAC reference covers how a request acquires its scope, where PostgreSQL enforces ownership and when an existing session loses access. [Dashboard roles and permissions](rbac.md)
 
+## Planned masking of copied settings
+
+Treat copied deployment and provider credentials as sensitive wherever the existing mailbox sanitizer is required, including semantic queries and report instructions. Mask labeled environment assignments and quoted JSON credential values before the local detector. Include dashboard OAuth client secrets, provider API keys, service tokens and the installation's generated secrets. Preserve neighboring dates, amounts and non-secret settings. Check the detector input and output with synthetic examples including escaped quotes. Keep the detector mandatory and respect explicit opt-out for historical local indexing. This change cannot scrub old projections, browser copies or backups. Document the need to retire exposed credentials and rebuild affected material.
+
 ## Planned first mailbox connection
 
 Both managed dashboard entry points will parse the request once and use only the selected provider's registered web client. Keep one short-lived attempt per personal workspace and provider in the dashboard process. Bind the single-use state and PKCE verifier to the initiating session and a separate callback cookie. Expose only whether consent is pending. A denied, replayed or expired callback must not link a mailbox. Recheck the active session, owner and workspace before token exchange, before Inbox lookup and inside the connection transaction after provider access. Expiry while the provider is responding must stop the next request. Callback redirects must omit provider data.
