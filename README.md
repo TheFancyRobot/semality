@@ -71,6 +71,7 @@ This slice supports a top-ranked paged search, keyword/semantic/hybrid modes, da
 | [Zero-access review storage](docs/decisions/0005-zero-access-review-storage.md) | Who can read a saved review and how does the owner open the original? |
 | [Accepted encryption decision](docs/decisions/0003-encryption-at-rest.md) | Which data is encrypted by the gateway, and what can the running database read? |
 | [Provider feasibility](docs/providers.md) | Which operations, storage purposes and retention periods can each connector support? |
+| [Self-hosted operating limits](docs/operations.md) | What was tested, what can expire and which copies still need operator action? |
 | [System and data design](docs/architecture.md) | How do data, permissions, search indexes and checkpoints stay consistent? |
 | [Dashboard roles and permissions](docs/rbac.md) | Who can manage accounts, system settings and shared billing, and how does the dashboard enforce those permissions? |
 | [REST and MCP contracts](docs/interfaces.md) | What will an inbox integration or agent see, including incomplete results? |

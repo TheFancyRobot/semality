@@ -119,6 +119,13 @@ A separate browser run opened three live Gmail messages in the Action Items queu
 
 ## Required scenarios
 
+The [self-hosted limits](operations.md) and [data inventory](providers.md#data-inventory-for-review) describe this candidate. Use the following checks to reproduce the local evidence. A fixture pass leaves the live portions of each scenario open.
+
+- **H1–H3.** Run `npm test` for `mailbox-adapter`, `mailbox-sync`, `oauth` and `mailbox-history`. Run `npm run test:mailbox-native -- --gmail-tasks` for cross-provider history and the indexed Gmail cases. Repeat the [two real mailbox protocol](#two-real-mailboxes) before qualifying either provider.
+- **H4–H6.** Run `npm test` for `foundation`, `embedding-worker`, `message-list`, `application-grants` and [withdrawal cases](#withdrawal-during-processing). Repeat the [Hermes check](applications.md#check-the-same-source-with-hermes) and test the actual client deployment.
+- **H7.** Use the [interrupted import benchmark](#interrupted-imports). Set budgets on the intended hardware before release evaluation.
+- **H8–H10.** Run `npm test`, [offline retrieval](#offline-retrieval-and-clean-installation), `npm run eval:privacy`, `npm run test:https` and [native recovery](#local-backup-and-crash-recovery). Repeat the [storage checks](recovery.md) on the deployment, including all external copies.
+
 | ID | Exercise | Passing evidence |
 |---|---|---|
 | H1 | Query the seeded range and an empty range. Repeat during initial import and embedding backfill. | Historical IDs from both providers on the completed run; account-specific mode, scope, intervals and as-of time. An empty full scan and an incomplete scan are distinguishable. |
@@ -233,9 +240,9 @@ Issue two application grants with overlapping collections. Exercise the chronolo
 
 ## Delivery order
 
-1. **Close the privacy gaps.** Query embedding requires local redaction. Application search, reads, counts and document inference use redacted projections. Migration 030 and the existing worker backfill retire incompatible derivatives and rebuild eligible ones. The remaining H10 work covers additional model-bound workflow input, redaction measurements and storage verification. [Model-input policy](security.md#model-inputs-for-the-first-public-release)
+1. **Close the privacy gaps.** Query embedding requires local redaction. Application search, reads, counts and document inference use redacted projections. Migration 030 and the existing worker backfill retire incompatible derivatives and rebuild eligible ones. The candidate also covers report instructions, synthetic redaction measurements and local storage verification. Production destinations and backup lifetimes still require review. [Model-input policy](security.md#model-inputs-for-the-first-public-release)
 2. **Prove scoped application access.** Issue and revoke named client grants, return original-message citations on ordinary application reads, and verify independent REST and Hermes MCP lookups. Exercise narrowing, mixed-access threads, expired credentials and revocation during generation. [Product specification](product-spec.md#delivery-and-pilot-decisions)
 3. **Validate both live providers.** Review the provider-use and retention decisions and complete historical, incremental, move, removal and recovery acceptance for Gmail and personal Outlook.com/Hotmail. Microsoft app registration and test-account setup can proceed during local implementation. [Provider feasibility](providers.md)
 4. **Validate the personal MVP and operational safeguards.** Measure triage and summary quality, first-use time, latency, sync freshness and failures. Finish H1–H10, tenant isolation, remote TLS, key rotation and encrypted recovery with deletion replay. Verify rolling expiry for payloads, indexes and saved work. Record verified providers, retention, runtime and protocol versions. [Product roadmap](roadmap.md)
-5. **Package the open-source release.** Include the [Apache License 2.0](../LICENSE), document supported configurations and operating limits, and verify a clean installation from the release candidate.
+5. **Package the open-source release.** This candidate includes the [Apache License 2.0](../LICENSE), [operating limits](operations.md) and a [clean installation rehearsal](#offline-retrieval-and-clean-installation). Repeat the installation from the approved release revision.
 6. **Validate distribution and paid demand.** Pilot a thin inbox integration with the same scoped gateway. Review observed use and priced commitments before investing in the managed pilot. Hosted readiness includes production key custody, operational evidence, recovery exercises and agreement on the independent assurance scope and period. [Hosted assurance plan](hosted-assurance.md)

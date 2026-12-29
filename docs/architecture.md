@@ -160,6 +160,12 @@ Use a writer-only cleanup routine scoped to a locked mailbox. Remove expired mem
 
 ## Operations and deployment
 
+### Planned release evidence
+
+Publish a self-hosted operating envelope alongside the validation results. Separate configured limits, measured results and unqualified deployments. Link each H1–H10 scenario to a repeatable check and call out any missing real-provider, workload or policy evidence.
+
+Trace each provider data class from collection through storage, disclosure, expiry, deletion and restore. Account for copies outside PostgreSQL, including a browser, a model endpoint, a training collector and an application that has already read a result. Record where the current implementation has no time bound or cannot withdraw a copy. Keep the engineering inventory separate from provider permission and release approval.
+
 ### Planned local health snapshot
 
 Expose an operator-only, read-only command for a content-free installation snapshot. Use the existing worker database connection without starting an inference profile, web service or provider session. Use the local storage key only to distinguish an empty folder selection from active work. Aggregate sync freshness, incomplete imports, unavailable items, errors, index retries and recent report outcomes. Exclude paused and disabled connections from active sync alerts. Keep incomplete and quiet systems distinguishable. Never emit account or provider identifiers, addresses, names, URLs, mail, model inputs or raw error strings. Keep snapshots local with no automatic scheduling or telemetry.
