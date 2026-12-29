@@ -8,6 +8,7 @@ import { fixture, seed, seedSyntheticMailbox } from "../src/demo.ts";
 import { processIndexedAttention } from "../src/attention-worker.ts";
 import { Classifier } from "../src/classifier.ts";
 import { processClassification } from "../src/classification-worker.ts";
+import { queueClassification } from "../scripts/classify.ts";
 import {
   embeddingStatus,
   processEmbedding,
@@ -170,16 +171,23 @@ test("disabled workspaces pause indexing and a lost lease stops further embeddin
   await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer");
   assert.equal(await runtime.runPromise(processEmbedding()), "superseded");
   assert.equal(fetch.mock.callCount(), 1);
-  const disable = () => db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=now(); SET ROLE gateway_writer");
+  const disable = () => db.exec("SET ROLE gateway_dashboard; UPDATE user_accounts SET disabled_at=now(); SET ROLE gateway_writer");
+  await db.exec("UPDATE embedding_jobs SET attempts=4");
   fetch.mock.mockImplementation(async () => {
     await disable();
     return new Response(null, { status: 413 });
   });
-  assert.equal(await runtime.runPromise(processEmbedding()), "deferred");
+  assert.equal(await runtime.runPromise(processEmbedding()), "superseded");
   assert.equal(fetch.mock.callCount(), 2);
-  assert.equal((await runtime.runPromise(embeddingStatus))[0].last_error, "embedding_source_changed");
+  const [paused] = await runtime.runPromise(embeddingStatus);
+  assert.equal(paused.last_error, "embedding_source_changed");
+  assert.equal(paused.attempts, 4);
+  assert.equal(await runtime.runPromise(processEmbedding()), "idle");
 
   await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer; UPDATE messages SET category_attempts=4");
+  fetch.mock.mockImplementation(async () => Response.json({ data: [{ embedding: Array(384).fill(1) }] }));
+  assert.equal(await runtime.runPromise(processEmbedding()), "indexed");
+  assert.equal(fetch.mock.callCount(), 3);
   const classify = processClassification({ tenant: fixture.tenant, method: "regex" });
   const service = await runtime.runPromise(Classifier);
   const interrupted = classify.pipe(Effect.provideService(Classifier, {
@@ -187,12 +195,32 @@ test("disabled workspaces pause indexing and a lost lease stops further embeddin
     classify: (...args) => Effect.andThen(Effect.promise(disable), service.classify(...args)),
   }));
   assert.equal(await runtime.runPromise(interrupted), "superseded");
+  assert.deepEqual((await db.query("SELECT category_attempts,category_lease FROM messages")).rows,
+    [{ category_attempts: 4, category_lease: null }]);
   await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer");
   assert.equal(await runtime.runPromise(classify), "idle");
   await db.exec("UPDATE messages SET category_due=now()-interval '1 second'");
   assert.equal(await runtime.runPromise(classify), "classified");
   await db.exec("UPDATE messages SET category_labels=NULL,category_due=now()-interval '1 second'");
   assert.equal(await runtime.runPromise(classify), "idle");
+
+  const retry = queueClassification("retry", fixture.tenant, service.version, undefined);
+  await db.exec("UPDATE messages SET category_attempts=4");
+  const expired = classify.pipe(Effect.provideService(Classifier, {
+    ...service, current: undefined,
+    classify: (...args) => Effect.gen(function* () {
+      assert.equal((yield* Effect.promise(() => runtime.runPromise(retry))).queued, 0);
+      yield* Effect.promise(() => db.exec("UPDATE messages SET category_due=now()-interval '1 second'"));
+      return yield* service.classify(...args);
+    }),
+  }));
+  assert.equal(await runtime.runPromise(expired), "superseded");
+  assert.equal(await runtime.runPromise(classify), "idle");
+  await disable();
+  await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer");
+  assert.equal(await runtime.runPromise(classify), "idle");
+  assert.equal((await runtime.runPromise(retry)).queued, 1);
+  assert.equal(await runtime.runPromise(classify), "classified");
 });
 
 test("an interrupted final attempt can be retried after its lease expires", async (t) => {

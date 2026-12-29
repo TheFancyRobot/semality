@@ -7,7 +7,7 @@ import { Effect, Layer, ManagedRuntime } from "effect";
 import { Classifier } from "../src/classifier.ts";
 import { processClassification } from "../src/classification-worker.ts";
 import { search } from "../src/search.ts";
-import { definitions, validateFindings } from "../src/taxonomy.ts";
+import { definitions, ruleLabels, validateFindings } from "../src/taxonomy.ts";
 import { openEmbeddedDemo } from "../scripts/embedded-db.ts";
 import { fixture, seed } from "../src/demo.ts";
 import { detector } from "./fixtures/privacy-detector.ts";
@@ -69,6 +69,28 @@ test("model event quotes cannot hide a denial or a zero amount", () => {
   }
 });
 
+test("a receipt with a zero amount cannot be rescued by quoting only the confirmation", () => {
+  const paid = (text: string, quote = text) =>
+    validateFindings({ findings: [{ label: "payment", quote }] }, text, definitions);
+  for (const [event, amount] of [
+    ["We received your payment", " of $0.00."],
+    ["Payment received", " for £ 0.0."],
+    ["Payment was successful", " for €0."],
+  ]) {
+    assert.equal(ruleLabels(event + amount).has("payment"), false);
+    assert.deepEqual(paid(event + amount, event), []);
+    assert.deepEqual(paid(event + amount), []);
+    for (const suffix of [".", " of $0.01.", " for £2.00."]) {
+      assert.ok(ruleLabels(event + suffix).has("payment"));
+      assert.deepEqual(paid(event + suffix, event), ["payment"]);
+    }
+  }
+  const mixed = "Payment received for $0.00. We received your payment of $36.";
+  assert.ok(ruleLabels(mixed).has("payment"));
+  assert.deepEqual(paid(mixed, "Payment received"), []);
+  assert.deepEqual(paid(mixed), ["payment"]);
+});
+
 test("evidence qualifiers apply to the quoted event, including omitted conditions", () => {
   const labels = (label: string, text: string, quote = text) =>
     validateFindings({ findings: [{ label, quote }] }, text, definitions);
@@ -103,6 +125,13 @@ test("model invoices need evidence of original billing", () => {
   const findings = { findings: [{ label: "invoice", quote }] };
   assert.deepEqual(validateFindings(findings, "Your invoice\n" + quote, definitions), ["bill", "invoice"]);
   assert.deepEqual(validateFindings(findings, "Your invoice is overdue\n" + quote, definitions), []);
+  assert.deepEqual([...ruleLabels("Your invoice\nInvoice #129 is unpaid. Here is your invoice.")], ["bill", "invoice"]);
+  for (const notice of ["Invoice #129 is overdue.", "Invoice A-10 remains past due.", "Reminder: invoice 123 remains unpaid."]) {
+    const text = "Your invoice\n" + notice;
+    assert.deepEqual([...ruleLabels(text)], ["bill"], notice);
+    for (const evidence of ["Your invoice", notice])
+      assert.deepEqual(validateFindings({ findings: [{ label: "invoice", quote: evidence }] }, text, definitions), []);
+  }
   assert.deepEqual(validateFindings(findings, "Payment reminder\n" + quote + ". Here is your invoice.", definitions), []);
 });
 

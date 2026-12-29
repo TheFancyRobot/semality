@@ -12,8 +12,4 @@ ALTER TABLE embedding_jobs DROP CONSTRAINT embedding_jobs_last_error_check,
     'inference_unavailable','invalid_payload','embedding_source_changed','embedding_check_unavailable'
   ));
 
--- An expired lease is unfinished work even on its final reserved attempt.
-DROP INDEX messages_category_due;
-CREATE INDEX messages_category_due ON messages(category_due,received_at DESC,id)
-  WHERE category_labels IS NULL AND (category_attempts<5 OR category_lease IS NOT NULL);
 COMMIT;

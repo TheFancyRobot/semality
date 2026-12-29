@@ -80,7 +80,7 @@ The owner dashboard regressions cover session and grant revocation, gateway role
 
 On 29 December 2026 UTC, the [operator rehearsal](recovery.md) used PostgreSQL 16.14 with the personal Compose profile on Docker Desktop. The active VM disk was on APFS with FileVault enabled. The data directory and resolved `pg_wal` shared its named volume. No external tablespaces, temporary tablespace overrides or active WAL archiving were found. Statement logging was off. SQL text on errors was limited to panic and parameter logging on errors was disabled. This is evidence for this test host only.
 
-The original operator drill upgraded through migration 049 twice. A later native PostgreSQL run exercised repeat upgrades through 050, recovery with deletion replay, the report worker and Hermes retrieval. The OpenSSL CMS backup of a synthetic installation restored into a separate Docker container with networking disabled. Quarantine preserved the connection, retired the one app grant and left zero runtime logins enabled. A modified archive and an incorrect private key failed decryption. This operator procedure is separate from the two-mailbox crash test below.
+The original operator drill upgraded through migration 049 twice. The native tests now distinguish a database initialized with all migrations from one upgraded by the operator script. The script previously stopped at 049. `npm run test:accounts-native` upgraded a pre-account database through 051, checked the report cleanup trigger, embedding error constraint and owner pause trigger, then repeated the upgrade without changing schema objects or existing workspace data. A separate Compose rehearsal started at 049. Running `npm run mailbox:migrate` applied 050 and 051, and the second run preserved the constraint and trigger identities. The OpenSSL CMS backup of a synthetic installation restored into a separate Docker container with networking disabled. Quarantine preserved the connection, retired the one app grant and left zero runtime logins enabled. A modified archive and an incorrect private key failed decryption. This operator procedure is separate from the two-mailbox crash test below.
 
 The 13 December 2026 drill restored the current schema with the API, writer and dashboard roles present. All three were unable to log in. The dashboard inherited the writer role. The fixture deletion replay and crash-restart checks passed.
 
@@ -163,7 +163,8 @@ Run `npm test` for these synthetic H5 and H8 regressions in the candidate.
 | Change the configured provider after a first pass or remove a conversation's read grant | The second reader receives no request. A separate withdrawal during a summary withholds the completed output. |
 | Rotate a search credential or expire a document job lease when the embedding model asks for a smaller input | One request reaches the model in each test. The query returns 401 and the document job cannot publish. |
 | Clear a report envelope, then delete a run with an older staged copy | Both operations remove staged material. The archive writer locks and checks the current report before staging. |
-| Interrupt the fifth classification lease during account disablement | Re-enabling waits for the lease to expire. The next worker can classify the message. A completed fifth failure stays exhausted. |
+| Disable an owner during a fifth category or embedding attempt | The stale result cannot commit. The interrupted attempt remains available after re-enabling. A separate native connection skips the locked owner while an unrelated owner stays eligible. |
+| Let the fifth classification lease expire during inference | The operator sees a failure. Further polls and disabling and re-enabling the owner leave it exhausted. An explicit retry permits another attempt. |
 | Disable and re-enable a managed owner | A sync claim fails while disabled. Indexing jobs remain unclaimed. The owner can sync again after re-enablement. Previously issued app credentials stay invalid. |
 
 These tests count requests and inspect stored or returned results. They do not establish what an external processor retains after receiving an authorized request.
@@ -232,6 +233,8 @@ Run each command with the same local selector. The candidate shows only the word
 
 These are development reruns with `gemma4:e2b`. The expanded set initially surfaced six of twelve requests and three of six deadlines. Chronological input with explicit passage numbers improved selection. A later unqualified closure can move an earlier request to context. The first confirmation run produced five unsupported requests, including labels prompted by instructions in the email. After adding a separate check of the cited words, all three runs had zero unsupported requests or stale deadlines. One thread still lost an earlier request for availability when a later email asked for another invitation. Indirect and non-English requests need further evaluation. Use fresh examples for release decisions.
 
+A separate regression checks “Submit the signed form by Friday” and similar direct instructions alongside personal statements and group requests. The cited signature request retains Friday when the same passage mentions a Monday invoice date.
+
 The same three runs with `SUMMARY_MODEL=qwen3.5:4b` found all 27 requests but surfaced six obsolete deadlines, two per set. Changing the model or its settings requires reevaluation. A separate earlier trial with newest messages first led to four stale or disputed deadlines on the baseline.
 
 ### Temporary review corrections
@@ -263,6 +266,8 @@ The self-hosted candidate adds [a second category evaluation](classification.md#
 | `--regex` | 11 → 47 | 0 → 0 | 14 → 42 | 35 → 7 | 0.300 → 0.960 |
 | Default combined mode | 23 → 48 | 2 → 1 | 22 → 42 | 22 → 6 | 0.557 → 0.964 |
 | `--llm` | 18 → 22 | 2 → 1 | 18 → 23 | 25 → 22 | 0.442 → 0.513 |
+
+The rules 11 rerun retained the same results in regex and combined modes after adding zero-value receipt checks. Both modes also passed all 24 original regression messages.
 
 Combined mode missed an invoice labeled as a copy and a conversational question without a reply prefix. It added correspondence to a patient portal notice. Rules alone also missed a credit embedded in a longer sentence. This synthetic set was used to improve the rules. It has no release pass threshold. The separate 24-message regression keeps its existing checks.
 

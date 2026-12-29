@@ -24,7 +24,7 @@ export const Label = Schema.String.check(
 );
 export const Labels = Schema.Array(Label).check(Schema.isMaxLength(32));
 /** Bump when changes to the prompt, evidence checks, or built-in financial rules require reclassification. */
-export const taxonomyRevision = "taxonomy-2.prompt-2.rules-10";
+export const taxonomyRevision = "taxonomy-2.prompt-2.rules-11";
 
 export const ClassificationMethod = Schema.Literals(["auto", "regex", "llm"]);
 export type ClassificationMethod = typeof ClassificationMethod.Type;
@@ -44,7 +44,7 @@ export const findingSchema = Schema.Struct({
 
 // Financial evidence has a second, deterministic check independent of the model.
 const paid =
-  /\b(?:amount paid|total paid|paid(?: in full| today)?\s*[:$£€\d]|(?:you|we) paid|(?:was|we|you were|we have) charged|payment (?:received|successful|processed)|received your payment|charged (?:to|your)|purchased for)\b/i;
+  /\b(?:amount paid|total paid|paid(?: in full| today)?\s*[:$£€\d]|(?:you|we) paid|(?:was|we|you were|we have) charged|payment (?:received|(?:was )?successful|processed)|received your payment|charged (?:to|your)|purchased for)\b/i;
 const conditional =
   /\b(?:if|unless|could|would|will|may|might|never|no(?=\s+(?:order|charge|payment|refund|credit|purchase|shipment|balance|amount)\b)|not|wasn.t|weren.t|failed|declined|pending|example|hypothetical|pre.authori[sz])\b/i;
 const clauseBreak = /[!?;\n]|\.(?!\d)|\b(?:and|but)\b/i;
@@ -52,7 +52,10 @@ const clauseBreak = /[!?;\n]|\.(?!\d)|\b(?:and|but)\b/i;
 export function confirmedEvent(text: string, start: number, end: number) {
   if (/[.!?]/.test(text[start])) start++;
   const prefix = text.slice(Math.max(0, start - 160), start).split(clauseBreak).at(-1) ?? "";
-  const suffix = text.slice(end, end + 160).split(clauseBreak, 1)[0];
+  const after = text.slice(end, end + 160);
+  if (/\b(?:received your payment|payment (?:received|(?:was )?successful|processed))$/i.test(text.slice(start, end)) &&
+      /^\s*(?:(?:of|for)\s+|:\s*)?[$£€]\s*0+(?:\.0+)?(?!\d|[.,]\d)/i.test(after)) return false;
+  const suffix = after.split(clauseBreak, 1)[0];
   return !conditional.test(prefix + text.slice(start, end)) &&
     !/\b(?:if|unless|provided that|subject to|contingent on|only when|pending)\b/i.test(suffix);
 }
@@ -80,7 +83,7 @@ const invoiceDelivery =
 const invoiceFollowUp =
   /\b(?:reminders?|overdue|past[- ]due|missed payment|payment confirmation|payment received|second notice|final notice|resending|previously sent|copy of (?:your|the) invoice|pro forma|draft|template|sample|estimate|quote|receipt)\b/i;
 const overdueInvoiceRequest =
-  /(?:^|[.!?\n])[ \t]*(?:you missed a payment|your (?:invoice|payment|balance|account) (?:is|was|remains) (?:now )?(?:past[- ]due|overdue))\b/im;
+  /(?:^|[.!?\n])[ \t]*(?:you missed a payment|reminder:[ \t]*invoice #?[\w-]+ (?:is|remains) unpaid|(?:reminder:[ \t]*)?(?:(?:(?:your|the) )?invoice(?: #?[\w-]+)?|your (?:payment|balance|account)) (?:is|was|remains) (?:now )?(?:past[- ]due|overdue))\b/im;
 const settledInvoice = /\b(?:paid in full|no payment (?:is )?due)\b/i;
 const hasServiceInvoiceSubject = (text: string) =>
   invoiceSubject.test(text) && !settledInvoice.test(text);

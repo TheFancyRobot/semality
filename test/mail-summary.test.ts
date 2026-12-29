@@ -129,6 +129,18 @@ test("a reader cannot turn a statement, group question or output instruction int
   assert.deepEqual(points.map(p => p.role), ["unclear", "unclear", "unclear", "request", "request"]);
 });
 
+test("a cited imperative can assign an object to the reader without a question or please", async () => {
+  const body = [
+    "Submit the signed form by Friday.", "Sign the contract by Friday.", "Upload your signed form by Friday.",
+    "I will submit the signed form by Friday.", "Upload complete.",
+  ].join("\n");
+  const { points } = await Effect.runPromise(summarize("thread", [
+    { messageId: "new", receivedAt: "2026-12-15", subject: "Documents", body },
+  ]).pipe(Effect.provideService(SummarySelector, (_kind, passages) =>
+    Effect.succeed(passages.map((_, passage) => ({ role: "request" as const, passage }))))));
+  assert.deepEqual(points.map(p => p.role), ["request", "request", "request", "unclear", "unclear"]);
+});
+
 test("only an unqualified closure in a later message can reclassify an earlier request as context", async () => {
   const read = (body: string) => Effect.runPromise(summarize("thread", [
     { messageId: "1", subject: "Visit", receivedAt: "2026-12-15", body: "Please confirm by Friday." },

@@ -177,4 +177,14 @@ SELECT to_regprocedure('public.forget_staged_reviews()') IS NULL AS needs_staged
 \if :needs_staged_cleanup
 \i /docker-entrypoint-initdb.d/049-staged-review-cleanup.sql
 \endif
+SELECT NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.embedding_jobs'::regclass
+  AND conname='embedding_jobs_last_error_check'
+  AND pg_get_constraintdef(oid) LIKE '%embedding_check_unavailable%') AS needs_interrupted_work \gset
+\if :needs_interrupted_work
+\i /docker-entrypoint-initdb.d/050-interrupted-work.sql
+\endif
+SELECT to_regprocedure('public.pause_indexing()') IS NULL AS needs_pause_indexing \gset
+\if :needs_pause_indexing
+\i /docker-entrypoint-initdb.d/051-pause-indexing.sql
+\endif
 SELECT pg_advisory_unlock(861275413);

@@ -105,7 +105,7 @@ export const previousAttentionPolicy = createHash("sha256")
   .update(JSON.stringify(["whole-message-v1", wholeMessageContexts, ...attentionSettings]))
   .digest("hex");
 export const attentionPolicy = createHash("sha256")
-  .update(JSON.stringify(["whole-message-v2-inline", wholeMessageContexts, ...attentionSettings, answerFormat]))
+  .update(JSON.stringify(["whole-message-v2-inline", wholeMessageContexts, ...attentionSettings, answerFormat, directRequest.source]))
   .digest("hex");
 
 type Source = { subject: string; body: string; providerPromotion?: boolean };

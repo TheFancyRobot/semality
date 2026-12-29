@@ -47,6 +47,7 @@ function claimJobs(size: number, lease: string) {
       ORDER BY m.received_at DESC,m.id LIMIT ${size} FOR UPDATE OF m SKIP LOCKED
     ) UPDATE messages m SET attention_lease=${lease},attention_due=now()+interval '10 minutes'
       FROM due WHERE (m.tenant_id,m.account_id,m.id)=(due.tenant_id,due.account_id,due.id)
+        AND public.lock_index_owner(due.tenant_id)
       RETURNING m.tenant_id,m.account_id,m.id,m.revision,m.payload,m.projection_revision,
                 m.attention_box,m.attention_policy,m.attention_retry,m.attention_lease`;
   });

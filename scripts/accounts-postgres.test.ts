@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
+  chmodSync,
   copyFileSync,
   mkdtempSync,
   readdirSync,
@@ -303,22 +304,20 @@ test(
   "accounts, tenancy and recovery on native PostgreSQL",
   { timeout: 300_000 },
   async (t) => {
-    // Only a previously interrupted run of this file can have left these.
-    const stale = docker([
-      "ps",
-      "-aq",
-      "--filter",
-      "name=^/semality-accounts-",
-    ]);
-    if (stale) docker(["rm", "-f", ...stale.split("\n")]);
     const name = "semality-accounts-" + randomUUID();
     // The container initializes from 001-020 only, exactly as a fresh volume of
     // the release before first-party accounts did; the later migrations join
     // the same directory before the real upgrade runner asks for them.
     const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
     const staging = mkdtempSync(join(tmpdir(), "semality-accounts-"));
-    for (const file of readdirSync(migrations).filter((f) => f < "021").sort())
+    // On Linux the container's postgres user must be able to read the public SQL fixtures.
+    chmodSync(staging, 0o755);
+    const stage = (file: string) => {
       copyFileSync(join(migrations, file), join(staging, file));
+      chmodSync(join(staging, file), 0o644);
+    };
+    const files = readdirSync(migrations).filter(f => f.endsWith(".sql")).sort();
+    for (const file of files) if (file < "021") stage(file);
     docker([
       "create",
       "--name",
@@ -539,14 +538,19 @@ test(
         assert.equal(await readBearer(), before.key.wrap);
 
         // The remaining migrations join the directory the runner includes from.
-        for (const file of readdirSync(migrations).filter((f) => f >= "021").sort())
-          copyFileSync(join(migrations, file), join(staging, file));
+        for (const file of files) if (file >= "021") stage(file);
         migrate();
         psql(`ALTER ROLE gateway_dashboard LOGIN PASSWORD '${credentials.DASHBOARD_PASSWORD}'`);
         assert.equal(
           psql("SELECT to_regclass('public.user_accounts')"),
           "user_accounts",
         );
+        assert.equal(psql(`SELECT pg_get_constraintdef(oid) LIKE '%embedding_check_unavailable%'
+          FROM pg_constraint WHERE conrelid='embedding_jobs'::regclass AND conname='embedding_jobs_last_error_check'`), "t");
+        assert.equal(psql(`SELECT count(*) FROM pg_trigger WHERE tgrelid='report_runs'::regclass
+          AND tgname='discard_staged_report' AND tgqual IS NULL`), "1");
+        assert.equal(psql(`SELECT count(*) FROM pg_trigger WHERE tgrelid='user_accounts'::regclass
+          AND tgname='pause_owner_indexing'`), "1");
         assert.deepEqual(
           split(state(legacy.tenant)),
           split(before),
@@ -649,6 +653,34 @@ test(
         assert.equal(profile.recoverable, false);
       },
     );
+
+    await t.test("worker claims skip a concurrent disable and cannot lock another user's workspace through the API", async () => {
+      const check = (tenant: string) => query(db => db<{ eligible: boolean }>`
+        SELECT public.lock_index_owner(${tenant}::uuid) AS eligible`);
+      const eligible = async (tenant: string) => (await runWriter(query(db => db.withTransaction(Effect.gen(function* () {
+        yield* db`SET LOCAL statement_timeout='3s'`;
+        return yield* check(tenant);
+      })))))[0].eligible;
+      await assert.rejects(runApi(check(legacy.tenant)), pgRefusal(/permission denied/));
+      // The dashboard inherits gateway_writer for first-party workspace operations.
+      assert.equal((await runA(check(legacy.tenant)))[0].eligible, true);
+      const user = await addUser(runA, "pausing.user");
+      const own = await seedWorkspace(runA, runApi);
+      assert.equal(await eligible(own.tenant), true);
+      await runA(identity.mapWorkspace(user.id, own.tenant, own.owner));
+      const pause = hold(runB, () => identity.setStatus(user.id, actor.id, true));
+      await pause.entered;
+      try {
+        assert.equal(await eligible(own.tenant), false);
+        assert.equal(await eligible(legacy.tenant), true);
+      } finally {
+        pause.release();
+        await pause.done;
+      }
+      assert.equal(await eligible(own.tenant), false);
+      await runA(identity.setStatus(user.id, actor.id, false));
+      assert.equal(await eligible(own.tenant), true);
+    });
 
     await t.test("account sign-out racing an OAuth callback prevents the credential write", async () => {
       const session = await addSession(runA, claimant.id);

@@ -43,14 +43,16 @@ export const processClassification = (scope?: {
     }>`
     WITH due AS (
       SELECT tenant_id,account_id,id FROM messages
-      WHERE category_labels IS NULL AND (category_attempts<5 OR category_lease IS NOT NULL) AND category_due<=now()
+      WHERE category_labels IS NULL AND category_attempts<5 AND category_due<=now()
       AND tenant_id NOT IN (${disabledWorkspaces(db)})
       AND projection_redacted AND projection_revision=revision
       ${tenant} ${account} ${message}
       ORDER BY category_due,received_at DESC,id LIMIT 1 FOR UPDATE SKIP LOCKED
     ) UPDATE messages m SET category_lease=gen_random_uuid(),category_due=now()+interval '90 seconds',
-      category_attempts=least(category_attempts+1,5) FROM due
-      WHERE (m.tenant_id,m.account_id,m.id)=(due.tenant_id,due.account_id,due.id) RETURNING m.tenant_id,m.account_id,m.id,m.revision,m.payload,m.category_lease`;
+      category_attempts=category_attempts+1 FROM due
+      WHERE (m.tenant_id,m.account_id,m.id)=(due.tenant_id,due.account_id,due.id)
+        AND public.lock_index_owner(due.tenant_id)
+      RETURNING m.tenant_id,m.account_id,m.id,m.revision,m.payload,m.category_lease`;
     if (!job) return "idle";
     // A slow model response must still own the live lease for this revision.
     // An owner correction can clear the lease while inference is running.

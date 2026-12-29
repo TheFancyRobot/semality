@@ -54,7 +54,7 @@ export const mailboxHealth = Effect.gen(function* () {
       count(*) FILTER (WHERE j.last_error='embedding_check_unavailable')::int AS "sourceCheckErrors",
       count(*) FILTER (WHERE m.category_labels IS NULL)::int AS classifications,
       count(*) FILTER (WHERE m.category_labels IS NULL AND m.category_attempts>=5
-        AND m.category_lease IS NULL)::int AS "failedClassifications",
+        AND (m.category_lease IS NULL OR m.category_due<=now()))::int AS "failedClassifications",
       count(*) FILTER (WHERE m.attention_retry)::int AS "attentionRetries"
       FROM messages m LEFT JOIN embedding_jobs j
         ON (j.tenant_id,j.account_id,j.message_id,j.revision)=(m.tenant_id,m.account_id,m.id,m.revision)

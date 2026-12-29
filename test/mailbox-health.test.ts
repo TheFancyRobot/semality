@@ -68,11 +68,13 @@ test("operator health counts active connections without exposing mail, IDs or er
   assert.equal(blocked.index.failedClassifications, 1);
   assert.equal(blocked.index.inferenceErrors, 1);
   await db.exec(`UPDATE embedding_jobs SET last_error='embedding_source_changed';
-    UPDATE messages SET category_lease=gen_random_uuid(),category_due=now()-interval '1 second'`);
+    UPDATE messages SET category_lease=gen_random_uuid(),category_due=now()+interval '1 minute'`);
   const interrupted = await read();
   assert.equal(interrupted.index.sourceChanges, 1);
   assert.equal(interrupted.index.inferenceErrors, 0);
   assert.equal(interrupted.index.failedClassifications, 0);
+  await db.exec("UPDATE messages SET category_due=now()-interval '1 second'");
+  assert.equal((await read()).index.failedClassifications, 1);
   await db.exec("UPDATE embedding_jobs SET last_error='embedding_check_unavailable'");
   assert.equal((await read()).index.sourceCheckErrors, 1);
   await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=now(); SET ROLE gateway_writer");

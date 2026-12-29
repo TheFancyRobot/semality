@@ -317,6 +317,16 @@ test("a current payment request cannot inherit an earlier invoice date from the 
   assert.equal(result.headline, "Make a payment");
 });
 
+test("the cited imperative supplies its own deadline instead of a nearby invoice date", async t => {
+  const body = "The invoice was due by Monday. Sign the contract by Friday.";
+  t.mock.method(globalThis, "fetch", async () => modelReply({
+    kind: "action", reason: "Signature requested", headline: "Sign the contract",
+    evidence: 1, condition: "", timing: "by Monday",
+  }));
+  const result = await Effect.runPromise(classifyAttention({ subject: "Contract", body }));
+  assert.equal(result.deadline, "by Friday");
+});
+
 test("the full message is retried at a larger context and can surface a request past 7000 characters", async t => {
   const contexts: number[] = [];
   const inputs: string[] = [];

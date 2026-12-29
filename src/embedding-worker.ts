@@ -27,9 +27,9 @@ export const processEmbedding = (target?: {
     const scope = target
       ? db`AND j.tenant_id=${target.tenant} AND j.account_id=${target.account} AND j.message_id=${target.message}`
       : db``;
-    // Commit the claim before inference. A stopped worker leaves a reclaimable lease.
+    // Commit the claim before inference. A lost final lease requires an operator retry.
     const [job] = yield* db<ClaimedJob>`WITH due AS (
-    SELECT j.id FROM embedding_jobs j JOIN messages m
+    SELECT j.id,j.tenant_id FROM embedding_jobs j JOIN messages m
       ON (m.tenant_id,m.account_id,m.id,m.revision)=(j.tenant_id,j.account_id,j.message_id,j.revision)
     WHERE j.attempts < 5 AND j.available_at <= now() AND (j.lease_until IS NULL OR j.lease_until <= now())
       AND m.projection_redacted AND m.projection_revision=m.revision
@@ -38,7 +38,7 @@ export const processEmbedding = (target?: {
   ), claimed AS (
     UPDATE embedding_jobs j SET attempts = attempts + 1,
       lease_id = gen_random_uuid(), lease_until = now() + interval '5 minutes'
-    FROM due WHERE j.id = due.id RETURNING j.*
+    FROM due WHERE j.id = due.id AND public.lock_index_owner(due.tenant_id) RETURNING j.*
   )
   SELECT c.id, c.tenant_id, c.account_id, c.message_id, c.revision, c.lease_id, m.payload, m.model
   FROM claimed c JOIN messages m

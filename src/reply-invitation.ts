@@ -1,4 +1,4 @@
-export const directRequest = /\b(?:please|you (?:must|need to)|can you|could you|(?:pay|submit|return|send|confirm|sign|respond) (?:by|before|today|tomorrow))\b/i;
+export const directRequest = /\b(?:please|you (?:must|need to)|can you|could you|(?:pay|submit|return|send|confirm|sign|respond|upload) (?:by|before|today|tomorrow))\b|^\s*(?:pay|submit|return|send|confirm|sign|upload|review|approve|choose|complete|provide)\s+(?:a|an|the|your|this|these|our)\s+\S/i;
 
 // Validate the reader's cited words, independently of its generated headline.
 // A portal button or a link to manage alerts cannot substantiate a reply.
