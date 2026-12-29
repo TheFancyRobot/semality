@@ -30,9 +30,15 @@ As review pages arrive, the browser should keep one mounted row per visible acco
 
 ### Planned self-hosted release checks
 
+Package Semality under the owner's selected Apache License 2.0. Include the unmodified license in the repository root and use the SPDX identifier `Apache-2.0` in the npm manifest and lockfile. Keep npm publication disabled and retain existing third-party notices.
+
 Every report step should mask secrets and run the rendered instruction through the same local detector before dispatch to any model, including loopback. Recheck the run lease, task version, mailbox grant and contributing revisions before sending each batch or derived query. Keep provider calls outside database transactions. A failed detector should block the affected request and leave only an operational error code for retry. Measure missed synthetic secrets and retained task facts with the configured local detector.
 
 An owner should be able to name an application, choose indexed mailbox collections, set an expiry and grant search alone or search plus message reads. Each application gets a distinct principal. Show a new bearer once and retain only its verifier. Rotate it on scope replacement, revoke it independently, and preserve its disclosure history. The gateway should reject expired credentials and disabled owners. A change to a mailbox's sharing scope must withdraw that collection until the owner explicitly approves it again. The personal dashboard should use the authenticated workspace for changes, with no management operations on the bearer API.
+
+Proposed limits for the new app credentials are 60 data calls and 4 MiB of serialized results per minute per principal, shared between REST and MCP. Reserve a call before work, then check the credential and scope version again and charge the result before returning it. A rotation must preserve usage. Keep account login, review credentials and existing operator access independent. Claiming a legacy workspace should retire its app credentials. Record grant changes with opaque identifiers, timestamps and permission metadata only.
+
+Account-mode changes should repeat the existing sign-in proof and check the verified session inside the grant transaction. The legacy dashboard should verify its configured workspace owner. Bind each approval to the displayed account ID and sharing version. Reject stale edits, paused or private collections, and delegation beyond the owner's readable scope.
 
 For an indexed mailbox, keep a validated provider link encrypted separately from the searchable projection. Bind it to the message revision and disclose it only on an audited, authorized redacted message read through REST or MCP. Reconcile older messages on their next provider update without changing the content revision or invalidating reports. A missing or invalid link leaves the message readable without a link. Search, listings and reads stay local. Exercise two independent clients, including rotation, expiry, scope changes, revocation during inference and mixed-access conversations.
 
