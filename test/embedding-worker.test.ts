@@ -168,10 +168,39 @@ test("disabled workspaces pause indexing and a lost lease stops further embeddin
   assert.equal(await runtime.runPromise(processIndexedAttention), "idle");
   assert.equal(await runtime.runPromise(processClassification()), "idle");
   assert.equal(fetch.mock.callCount(), 0);
+  const disable = () => db.exec("SET ROLE gateway_dashboard; UPDATE user_accounts SET disabled_at=now(); SET ROLE gateway_writer");
+  const content = await runtime.runPromise(Content);
+  const pauseEmbedding = (pause: () => Promise<unknown>) => runtime.runPromise(processEmbedding().pipe(
+    Effect.provideService(Content, {
+      ...content, current: undefined,
+      embed: (...args) => Effect.andThen(Effect.promise(pause), content.embed(...args)),
+    }),
+  ));
   await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer");
+  assert.equal(await pauseEmbedding(disable), "superseded");
+  assert.equal(fetch.mock.callCount(), 0, "owner disabled after claim and before initial embedding");
+  await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer");
+  assert.equal(await pauseEmbedding(() => db.exec("UPDATE embedding_jobs SET lease_until=now()-interval '1 second'")), "superseded");
+  assert.equal(fetch.mock.callCount(), 0, "expired document lease before initial embedding");
+  await db.exec("UPDATE embedding_jobs SET attempts=4,lease_id=NULL,lease_until=NULL");
+  assert.equal(await pauseEmbedding(() => db.exec(
+    "RESET ROLE; REVOKE EXECUTE ON FUNCTION public.lock_index_owner(uuid) FROM gateway_writer; SET ROLE gateway_writer",
+  )), "deferred");
+  assert.equal(fetch.mock.callCount(), 0);
+  const [interruptedJob] = await runtime.runPromise(embeddingStatus);
+  assert.equal(interruptedJob.attempts, 4);
+  assert.equal(interruptedJob.last_error, "embedding_check_unavailable");
+  await db.exec("RESET ROLE; GRANT EXECUTE ON FUNCTION public.lock_index_owner(uuid) TO gateway_writer; SET ROLE gateway_writer; UPDATE embedding_jobs SET available_at=now()");
+  let destinations = 0;
+  assert.equal(await runtime.runPromise(processEmbedding().pipe(Effect.provideService(Content, {
+    ...content,
+    current: Effect.sync(() => ++destinations === 1 ? content : { ...content, model: "replacement" }),
+  }))), "deferred");
+  assert.equal(fetch.mock.callCount(), 0, "destination changed before embedding");
+  assert.equal((await runtime.runPromise(embeddingStatus))[0].attempts, 4);
+  await db.exec("UPDATE embedding_jobs SET attempts=0,available_at=now()");
   assert.equal(await runtime.runPromise(processEmbedding()), "superseded");
   assert.equal(fetch.mock.callCount(), 1);
-  const disable = () => db.exec("SET ROLE gateway_dashboard; UPDATE user_accounts SET disabled_at=now(); SET ROLE gateway_writer");
   await db.exec("UPDATE embedding_jobs SET attempts=4");
   fetch.mock.mockImplementation(async () => {
     await disable();
@@ -190,6 +219,17 @@ test("disabled workspaces pause indexing and a lost lease stops further embeddin
   assert.equal(fetch.mock.callCount(), 3);
   const classify = processClassification({ tenant: fixture.tenant, method: "regex" });
   const service = await runtime.runPromise(Classifier);
+  destinations = 0;
+  assert.equal(await runtime.runPromise(processClassification({ tenant: fixture.tenant, method: "auto" }).pipe(
+    Effect.provideService(Classifier, {
+      ...service,
+      current: Effect.sync(() => ++destinations === 1 ? service : { ...service, version: "replacement" }),
+    }),
+  )), "deferred");
+  assert.equal(fetch.mock.callCount(), 3, "destination changed before classification");
+  assert.deepEqual((await db.query("SELECT category_attempts,category_labels FROM messages")).rows,
+    [{ category_attempts: 4, category_labels: null }]);
+  await db.exec("UPDATE messages SET category_due=now()");
   // An owner can withdraw access or a lease can expire after the claim, before dispatch.
   const attempt = (method: "auto" | "llm", pause: () => Promise<unknown>) =>
     runtime.runPromise(processClassification({ tenant: fixture.tenant, method }).pipe(

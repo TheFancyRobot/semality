@@ -56,11 +56,12 @@ export function systemBackend(connection: Connection, model: string, task: "chat
       ), signal, "chat");
       return JSON.parse(result.text);
     },
-    async embed(input, _purpose, signal) {
+    async embed(input, _purpose, signal, send = globalThis.fetch) {
       if (!model || connection.protocol === "anthropic") throw failure(503, "embedding_model_unconfigured");
       const result = await runProvider(EmbeddingModel.EmbeddingModel.use(service => service.embed(input)).pipe(
         Effect.provide(OpenAiEmbeddingModel.layer({ model })),
         Effect.provide(client),
+        Effect.provideService(FetchHttpClient.Fetch, send),
       ), signal, "embedding");
       return result.vector;
     },

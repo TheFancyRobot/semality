@@ -830,7 +830,23 @@ gateway_writer = pool_size=2
           WHERE tenant_id=${process.env.OWNER_TENANT_ID!} AND account_id=${hit.accountId}
             AND message_id=${hit.messageId}`;
       }));
-      assert.equal(await writer.runPromise(index), "indexed");
+      const provider = globalThis.fetch;
+      try {
+        globalThis.fetch = async (input, init) => {
+          const rows = await writer.runPromise(Effect.gen(function* () {
+            const db = yield* SqlClient.SqlClient;
+            return yield* db`SELECT 1 FROM embedding_jobs j JOIN messages m
+              ON (m.tenant_id,m.account_id,m.id)=(j.tenant_id,j.account_id,j.message_id)
+              WHERE j.tenant_id=${owner.tenant} AND j.account_id=${hit.accountId}
+                AND j.message_id=${hit.messageId} AND j.lease_id IS NOT NULL FOR UPDATE OF m,j`;
+          }).pipe(Effect.timeout("5 seconds")));
+          assert.equal(rows.length, 1);
+          return provider(input, init);
+        };
+        assert.equal(await writer.runPromise(index), "indexed");
+      } finally {
+        globalThis.fetch = provider;
+      }
       assert.deepEqual(embeddingInputs.slice(before), Array(2).fill(msg.subject + "\n" + msg.body));
     }
     assert.deepEqual(await search("buyer@example.invalid"), []);

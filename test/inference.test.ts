@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { ConfigProvider, Effect, Layer, ManagedRuntime } from "effect";
 import { PgliteClient } from "@effect/sql-pglite";
 import { Classifier } from "../src/classifier.ts";
-import { Content, currentContent } from "../src/services.ts";
+import { Content, currentContent, failure, withInferenceCheck } from "../src/services.ts";
 import { seal } from "../src/privacy.ts";
 import { providerModels } from "../src/inference/model-catalog.ts";
 import { writeConnection } from "../src/inference/system-provider.ts";
@@ -415,6 +415,9 @@ test("saving one system provider changes live review, classification, and embedd
   const content = await runtime.runPromise(currentContent);
   assert.notEqual(content.model, initial.model);
   assert.equal(content.dimensions, 2);
+  await assert.rejects(runtime.runPromise(withInferenceCheck(failure(401, "unauthorized"),
+    send => content.embed("sanitized query", "query", tenants, send))), { code: "unauthorized" });
+  assert.deepEqual(calls, []);
   assert.equal(await runtime.runPromise(content.embed("sanitized query", "query", tenants)), "[1,0]");
 
   const active = await runtime.runPromise(classifier.current!);

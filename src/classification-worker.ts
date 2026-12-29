@@ -1,4 +1,4 @@
-import { Effect, Exit } from "effect";
+import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import {
   Classifier,
@@ -6,7 +6,7 @@ import {
   type ClassificationMethod,
 } from "./classifier.ts";
 import { decrypt } from "./privacy.ts";
-import { Content, failure } from "./services.ts";
+import { Content, failure, withInferenceCheck } from "./services.ts";
 import { disabledWorkspaces } from "./workspace/owner.ts";
 
 /**
@@ -26,7 +26,8 @@ export const processClassification = (scope?: {
 }) =>
   Effect.gen(function* () {
     const db = yield* SqlClient.SqlClient;
-    const classifier = yield* Classifier.use(service => service.current ?? Effect.succeed(service));
+    const service = yield* Classifier;
+    const classifier = service.current ? yield* service.current : service;
     // Reject a forbidden batch method before consuming a job attempt.
     const method = yield* resolveMethod(classifier.mode, scope?.method);
     const content = yield* Content;
@@ -60,24 +61,13 @@ export const processClassification = (scope?: {
     AND tenant_id NOT IN (${disabledWorkspaces(db)})
     AND projection_redacted AND projection_revision=revision
     AND category_labels IS NULL AND category_lease=${job.category_lease} AND category_due>clock_timestamp()`;
-    let refused = false;
-    const guardedFetch: typeof fetch = async (input, init) => {
-      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-      // Serialize only the HTTP handoff with withdrawal, never the provider's response.
-      const started = await Effect.runPromiseExit(db.withTransaction(Effect.gen(function* () {
-        const rows = yield* db`SELECT 1 FROM messages WHERE ${current}
-          AND public.lock_index_owner(tenant_id) FOR SHARE SKIP LOCKED`;
-        if (!rows.length || signal?.aborted) return;
-        const response = fetch(input, init);
-        void response.catch(() => {}); // Rejection can precede the transaction commit.
-        return { response };
-      })), { signal });
-      if (Exit.isFailure(started) || !started.value) {
-        refused = true;
-        throw failure(409, "classification_source_changed");
-      }
-      return started.value.response;
-    };
+    const check = Effect.gen(function* () {
+      if (service.current && classifier !== (yield* service.current))
+        return yield* failure(409, "inference_destination_changed");
+      const rows = yield* db`SELECT 1 FROM messages WHERE ${current}
+        AND public.lock_index_owner(tenant_id) FOR SHARE SKIP LOCKED`;
+      if (!rows.length) return yield* failure(409, "classification_source_changed");
+    });
     const result = yield* Effect.result(
       Effect.try({
         try: () => {
@@ -92,12 +82,12 @@ export const processClassification = (scope?: {
         catch: () => failure(500, "invalid_payload"),
       }).pipe(
         Effect.flatMap((mail) =>
-          classifier.classify(mail, method, job.tenant_id, guardedFetch),
+          withInferenceCheck(check, send => classifier.classify(mail, method, job.tenant_id, send), db),
         ),
       ),
     );
-    // Automatic mode may turn a refused provider call into a regex fallback.
-    if (refused) {
+    if (result._tag === "Failure" && ["classification_source_changed", "inference_check_unavailable",
+      "inference_destination_changed", "inference_settings_unavailable"].includes(result.failure.code)) {
       const rows = yield* db`UPDATE messages SET category_lease=NULL,category_due=now()+interval '30 seconds',
         category_attempts=greatest(0,category_attempts-1) WHERE ${current} RETURNING id`;
       return rows.length ? "deferred" : "superseded";

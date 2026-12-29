@@ -13,6 +13,43 @@ import {
 } from "./inference.ts";
 export { failure, GatewayError } from "./errors.ts";
 
+/** Check at the HTTP handoff, after any asynchronous provider authentication. */
+export function withInferenceCheck<A, R>(
+  check: Effect.Effect<unknown, unknown, R>,
+  request: (send: typeof fetch) => Effect.Effect<A, GatewayError>,
+  lock?: SqlClient,
+) {
+  return Effect.gen(function* () {
+    const run = Effect.runPromiseWith(yield* Effect.context<R>());
+    let refused: GatewayError | undefined;
+    const send: typeof fetch = async (input, init) => {
+      if (refused) throw refused;
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      const start = Effect.gen(function* () {
+        yield* check;
+        signal?.throwIfAborted();
+        const response = fetch(input, init);
+        // Release worker locks before waiting. Rejection can precede the commit.
+        void response.catch(() => {});
+        return { response };
+      });
+      let started;
+      try {
+        started = await run(lock ? lock.withTransaction(start) : start, { signal });
+      } catch (error) {
+        refused = error instanceof GatewayError ? error : failure(503, "inference_check_unavailable");
+        throw refused;
+      }
+      return started.response;
+    };
+    const result = yield* Effect.result(request(send));
+    // A provider SDK can wrap the error and automatic classification can return a fallback.
+    if (refused) return yield* refused;
+    if (result._tag === "Failure") return yield* Effect.fail(result.failure);
+    return result.success;
+  });
+}
+
 export const embeddingConfig = Effect.gen(function* () {
   const backend = yield* inferenceBackend("EMBEDDING");
   const dimensions = yield* Config.Int("EMBEDDING_DIMENSIONS").pipe(Config.withDefault(384));
@@ -33,7 +70,7 @@ type ContentService = {
     cleanText: string,
     purpose?: EmbeddingPurpose,
     tenant?: string,
-    beforeChunk?: Effect.Effect<unknown, GatewayError>,
+    send?: typeof fetch,
   ) => Effect.Effect<string, GatewayError>;
 };
 export class Content extends Context.Service<Content, ContentService & { current?: Effect.Effect<ContentService, GatewayError> }>()("semality/Content") {
@@ -55,13 +92,13 @@ export class Content extends Context.Service<Content, ContentService & { current
           input: string,
           purpose: EmbeddingPurpose = "document",
           tenant?: string,
-          beforeChunk: Effect.Effect<unknown, GatewayError> = Effect.void,
+          send?: typeof fetch,
         ) => {
           const requestVector = (part: string) =>
             Effect.tryPromise({
               try: async (signal) => {
                 const vector = Schema.decodeUnknownSync(vectorSchema)(
-                  await requestEmbedding(backend, part, purpose, tenant, signal),
+                  await requestEmbedding(backend, part, purpose, tenant, signal, send),
                 );
                 if (vector.length !== dimensions || !vector.some((x) => x !== 0))
                   throw Error("invalid vector");
@@ -75,7 +112,7 @@ export class Content extends Context.Service<Content, ContentService & { current
           return requestVector(input).pipe(
             Effect.catchIf(
               (e) => e.code === "embedding_input_too_long",
-              () => embedInParts(input, part => Effect.andThen(beforeChunk, requestVector(part)), dimensions),
+              () => embedInParts(input, requestVector, dimensions),
             ),
             Effect.map((vector) => JSON.stringify(vector)),
           );

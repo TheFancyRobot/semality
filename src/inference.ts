@@ -23,6 +23,7 @@ export interface CloudAdapter {
     input: string,
     purpose: EmbeddingPurpose,
     signal: AbortSignal,
+    send?: typeof fetch,
   ): Promise<unknown>;
 }
 
@@ -369,6 +370,7 @@ export async function requestEmbedding(
   purpose: EmbeddingPurpose,
   tenant: string | undefined,
   signal: AbortSignal,
+  send?: typeof fetch,
 ): Promise<unknown> {
   const { model, provider } = backend;
   if (backend.native)
@@ -376,6 +378,7 @@ export async function requestEmbedding(
       input,
       purpose,
       backend.startRequest(tenant, signal),
+      send,
     );
   const body =
     provider === "cohere"
@@ -389,7 +392,7 @@ export async function requestEmbedding(
       : provider === "voyage"
         ? { model, input: [input], input_type: purpose, truncation: false }
         : { model, input: provider === "jina" ? [input] : input };
-  const res = await backend.post(body, tenant, signal);
+  const res = await backend.post(body, tenant, signal, send);
   if (!res.ok) {
     if (res.status === 400 || res.status === 413) {
       const detail = await res.json().catch(() => null);

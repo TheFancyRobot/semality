@@ -1,7 +1,7 @@
 import { Config, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { decrypt } from "./privacy.ts";
-import { Content, currentContent, failure } from "./services.ts";
+import { currentContent, failure, withInferenceCheck } from "./services.ts";
 import { disabledWorkspaces } from "./workspace/owner.ts";
 
 type ClaimedJob = {
@@ -45,16 +45,16 @@ export const processEmbedding = (target?: {
   ON (m.tenant_id,m.account_id,m.id,m.revision) = (c.tenant_id,c.account_id,c.message_id,c.revision)`;
     if (!job) return "idle" as const;
 
-    const beforeChunk = Effect.gen(function* () {
+    const check = Effect.gen(function* () {
+      if (content !== (yield* currentContent)) return yield* failure(409, "embedding_source_changed");
       const active = yield* db`SELECT 1 FROM embedding_jobs j JOIN messages m
         ON (m.tenant_id,m.account_id,m.id,m.revision)=(j.tenant_id,j.account_id,j.message_id,j.revision)
-        WHERE j.id=${job.id} AND j.lease_id=${job.lease_id} AND j.lease_until>now() AND j.revision=${job.revision}
+        WHERE j.id=${job.id} AND j.lease_id=${job.lease_id} AND j.lease_until>clock_timestamp() AND j.revision=${job.revision}
         AND m.projection_redacted AND m.projection_revision=m.revision AND m.embedding IS NULL
-        AND m.model IS NOT DISTINCT FROM ${job.model} AND m.tenant_id NOT IN (${disabledWorkspaces(db)})`
-        .pipe(Effect.mapError(() => failure(503, "embedding_check_unavailable")));
-      if (!active.length || content !== (yield* currentContent))
-        return yield* failure(409, "embedding_source_changed");
-    }).pipe(Effect.provideService(Content, yield* Content));
+        AND m.model IS NOT DISTINCT FROM ${job.model} AND m.tenant_id NOT IN (${disabledWorkspaces(db)})
+        AND public.lock_index_owner(m.tenant_id) FOR SHARE OF m,j SKIP LOCKED`;
+      if (!active.length) return yield* failure(409, "embedding_source_changed");
+    });
     const identity = [
       job.tenant_id,
       job.account_id,
@@ -70,18 +70,19 @@ export const processEmbedding = (target?: {
         },
         catch: () => "invalid_payload" as const,
       }).pipe(
-        Effect.flatMap((mail) =>
-          content
-            .embed(mail.subject + "\n" + mail.body, "document", job.tenant_id, beforeChunk)
-            .pipe(Effect.mapError(e => e.code === "embedding_source_changed" || e.code === "embedding_check_unavailable"
-              ? e.code : "inference_unavailable")),
-        ),
+        Effect.flatMap(mail => withInferenceCheck(check,
+          send => content.embed(mail.subject + "\n" + mail.body, "document", job.tenant_id, send), db,
+        ).pipe(Effect.mapError(e => e.code === "embedding_source_changed" ? e.code :
+          e.code === "inference_check_unavailable" || e.code === "inference_settings_unavailable"
+            ? "embedding_check_unavailable" : "inference_unavailable"))),
       ),
     );
     if (embedding._tag === "Failure") {
       const reason = embedding.failure;
       const updated = yield* db<{ attempts: number }>`UPDATE embedding_jobs SET
-      attempts = CASE WHEN ${reason} = 'invalid_payload' THEN 5 ELSE attempts END,
+      attempts = CASE WHEN ${reason} = 'invalid_payload' THEN 5
+        WHEN ${reason} IN ('embedding_source_changed','embedding_check_unavailable') THEN greatest(0,attempts-1)
+        ELSE attempts END,
       last_error = ${reason}, lease_id = NULL, lease_until = NULL,
       available_at = now() + (interval '1 second' * power(2, attempts))
       WHERE id = ${job.id} AND lease_id = ${job.lease_id} AND lease_until > now()

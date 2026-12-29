@@ -92,7 +92,7 @@ export const vertexAdapter = (model: string) =>
             .join(""),
         );
       },
-      async embed(input, purpose, signal) {
+      async embed(input, purpose, signal, send) {
         const data = await invoke(
           "predict",
           {
@@ -108,6 +108,7 @@ export const vertexAdapter = (model: string) =>
             parameters: { autoTruncate: false },
           },
           signal,
+          send,
         );
         return data.predictions[0].embeddings.values;
       },

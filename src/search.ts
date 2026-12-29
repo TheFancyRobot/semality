@@ -1,7 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { Content, currentContent, failure, GatewayError } from "./services.ts";
+import { currentContent, failure, withInferenceCheck } from "./services.ts";
 import { Labels } from "./taxonomy.ts";
 import { decrypt } from "./privacy.ts";
 import { sanitizeMailbox } from "./mail-privacy.ts";
@@ -198,13 +198,10 @@ const scopedSearch = <E>(
         if (report) yield* report.beforeInference;
         if (content !== (yield* currentContent))
           return yield* failure(409, "inference_destination_changed");
-      }).pipe(
-        Effect.provideService(SqlClient.SqlClient, db),
-        Effect.provideService(Content, yield* Content),
-        Effect.mapError(error => error instanceof GatewayError ? error : failure(503, "inference_check_unavailable")),
-      );
-      yield* check;
-      vector = yield* content.embed(embeddingQuery, "query", actor.tenant_id, check).pipe(
+      });
+      vector = yield* withInferenceCheck(check,
+        send => content.embed(embeddingQuery, "query", actor.tenant_id, send),
+      ).pipe(
         Effect.catchIf(error => ["semantic_index_unavailable", "embedding_input_too_long", "embedding_model_unconfigured"].includes(error.code),
           () => Effect.succeed(null)),
       );

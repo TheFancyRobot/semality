@@ -11,7 +11,7 @@ import {
 import { authenticate } from "./search.ts";
 import { decrypt, open } from "./privacy.ts";
 import { openOriginal } from "./mail-projection.ts";
-import { Content, failure, GatewayError } from "./services.ts";
+import { Content, failure, withInferenceCheck } from "./services.ts";
 import {
   attentionIdentity,
   indexedAttentionPolicy,
@@ -330,27 +330,17 @@ export const classifyMessage = (token: string, input: unknown) =>
       if (!current) return yield* failure(404, "message_unavailable");
       return current.message.provenance;
     });
-    const run = Effect.runPromiseWith(yield* Effect.context<Content | SqlClient.SqlClient>());
-    let refused: GatewayError | undefined;
-    const send: typeof fetch = async (input, init) => {
-      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-      try {
-        await run(check, { signal });
-      } catch (error) {
-        // Native SDKs can wrap the error and automatic classification can fall back to rules.
-        refused = error instanceof GatewayError ? error : failure(503, "classification_unavailable");
-        throw refused;
-      }
-      signal?.throwIfAborted();
-      return fetch(input, init);
-    };
-    const result = yield* Effect.flatMap(Classifier, (c) =>
-      c.classify(payload, method, tenant, send),
-    ).pipe(Effect.provide(Classifier.layer), Effect.result);
-    if (refused) return yield* refused;
-    if (result._tag === "Failure") return yield* Effect.fail(result.failure);
+    const classification = yield* Classifier.use(service => Effect.gen(function* () {
+      const classifier = service.current ? yield* service.current : service;
+      const beforeSend = Effect.gen(function* () {
+        if (service.current && classifier !== (yield* service.current))
+          return yield* failure(409, "inference_destination_changed");
+        yield* check;
+      });
+      return yield* withInferenceCheck(beforeSend, send => classifier.classify(payload, method, tenant, send));
+    })).pipe(Effect.provide(Classifier.layer));
     return yield* Schema.decodeUnknownEffect(ClassifyMessageResult)({
-      ...result.success,
+      ...classification,
       provenance: yield* check,
     });
   });
