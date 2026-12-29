@@ -8,6 +8,7 @@ export interface ReviewAssessment {
   version?: number;
   model?: string;
   assessmentPending?: true;
+  missingVerdict?: true;
   promotion?: true;
   primaryPromotion?: true;
   marketingPending?: true;

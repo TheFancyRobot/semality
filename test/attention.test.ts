@@ -88,13 +88,14 @@ test("optional replies require agreement and do not inherit a payment deadline o
   let verdicts: string[] = [];
   t.mock.method(globalThis, "fetch", async () => modelReply({
     reason: "", kind: verdicts.shift(), evidence: 1, headline: "Check the details",
-    condition: "", optionalGoal: "see the plan", timing: "August 4",
+    condition: "Only if you want to see the plan.", optionalGoal: "see the plan", timing: "August 4",
   }));
   const read = (body: string) => Effect.runPromise(assessActionItem({subject:"Update", body, providerPromotion:true}));
   verdicts = ["optional_reply", "optional_reply"];
   const elective = await read("If you want to see the plan, reply for details.");
   assert.equal(elective.kind, "optional_reply");
   assert.equal(elective.optionalGoal, "see the plan");
+  assert.equal(elective.condition, "Only if you want to see the plan.");
   assert.equal(elective.deadline, "");
   verdicts = ["optional_reply", "reply"];
   assert.equal((await read("Reply for details.")).kind, "uncertain");
@@ -107,6 +108,7 @@ test("optional replies require agreement and do not inherit a payment deadline o
   verdicts = ["action", "action"];
   const required = await read("Your debit was returned. Please make a replacement payment.");
   assert.equal(required.optionalGoal, undefined);
+  assert.equal(required.condition, undefined);
   assert.equal(required.deadline, "");
 });
 
@@ -143,6 +145,7 @@ test("production readers agree on queue, preserve primary subtype, and defer dis
   assert.equal(split.kind, "uncertain");
   assert.equal(split.deadline, "");
   assert.equal(split.promotion,true);
+  assert.equal(split.missingVerdict, undefined);
   votes = ["uncertain","primary"];
   const uncertain = await read();
   assert.equal(uncertain.kind,"uncertain");
@@ -150,6 +153,22 @@ test("production readers agree on queue, preserve primary subtype, and defer dis
   votes = ["information","promotion"];
   assert.equal((await read()).promotion,true);
   assert.equal(models.length, 9);
+});
+
+test("an unfinished second answer withholds a first vote and reports missing evidence", async t => {
+  const { assessActionItem } = await import("../src/attention.ts");
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => ++calls === 1
+    ? modelReply({ kind: "reply", reason: "", evidence: 1, headline: "Confirm", condition: "", timing: "today" })
+    : Response.json({ message: { content: '{"kind":"reply",' } }));
+  const result = await Effect.runPromise(assessActionItem({
+    subject: "Plan", body: "Could you confirm today?", providerPromotion: true,
+  }));
+  assert.equal(result.kind, "uncertain");
+  assert.equal(result.missingVerdict, true);
+  assert.equal(result.headline, undefined);
+  assert.equal(result.deadline, "");
+  assert.match(result.hint, /unreadable/);
 });
 
 test("marketing requires a valid passage index and cannot manufacture an action", async t => {

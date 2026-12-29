@@ -77,7 +77,7 @@ function classifyJob(job: Job) {
         const saved: ReviewAssessment = JSON.parse(open(
           key, attentionIdentity(identity, previousIndexedAttentionPolicy), job.attention_box,
         ).toString());
-        if (!saved.clipped) previous = saved;
+        if (!saved.clipped && saved.kind !== "uncertain") previous = saved;
       } catch {
         // A result that cannot be opened is replaced through normal inference.
       }

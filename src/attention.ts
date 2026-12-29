@@ -99,11 +99,12 @@ export function messageCopyFingerprint(source: Source) {
 }
 
 const attentionSettings = [automaticPayment.source, autoPayGuidance, paymentSchedule.source, scheduledPaymentGuidance, schema, recallPrompt, marketingPrompt, marketingSchema, actionItemMaxTokens, attentionModel, attentionReviewer, endpoint ?? "default"];
+const answerFormat = '\nReturn one complete JSON object on one line. Include every key in this order: reason, kind, evidence, optionalGoal, headline, condition, timing. Give a short sentence for reason and an integer for evidence. Use "" for each inapplicable text field. Always finish with the timing field and closing brace.';
 export const previousAttentionPolicy = createHash("sha256")
-  .update(JSON.stringify(["action-headlines-v4", ...attentionSettings]))
+  .update(JSON.stringify(["whole-message-v1", wholeMessageContexts, ...attentionSettings]))
   .digest("hex");
 export const attentionPolicy = createHash("sha256")
-  .update(JSON.stringify(["whole-message-v1", wholeMessageContexts, ...attentionSettings]))
+  .update(JSON.stringify(["whole-message-v2", wholeMessageContexts, ...attentionSettings, answerFormat]))
   .digest("hex");
 
 type Source = { subject: string; body: string; providerPromotion?: boolean };
@@ -272,8 +273,9 @@ export function classifyAttention(source: Source, model = attentionModel, localE
         // An optional outcome needs evidence of the reader's choice in the cited passage.
         // A payment reminder can mention optional extras elsewhere in the email.
         const elective = /\b(?:if you(?:['’]d| would)? (?:like|want|wish|choose|prefer)|would you (?:also )?like|(?:if |when )?you(?:['’]re| are) interested|at your (?:option|discretion)|if interested)\b/i;
-        const optionalGoal = elective.test(clean(evidence.text)) ? displayText(raw.optionalGoal ?? "") : "";
-        const condition = displayText(raw.condition);
+        const offersChoice = elective.test(clean(evidence.text));
+        const optionalGoal = offersChoice ? displayText(raw.optionalGoal ?? "") : "";
+        const condition = !offersChoice && elective.test(clean(raw.condition)) ? "" : displayText(raw.condition);
         return { version: modelReviewVersion, kind, model, ...marketing,
           ...(hasAsk && headline && { headline }),
           ...(hasAsk && condition && { condition }),
@@ -289,7 +291,7 @@ export function classifyAttention(source: Source, model = attentionModel, localE
 export function assessActionItem(source: Source) {
   return Effect.gen(function* () {
     const { primary, reviewer, backend } = yield* reviewProvider;
-    const instructions = recallPrompt + paymentScheduleInstructions(source.subject + "\n" + source.body);
+    const instructions = recallPrompt + paymentScheduleInstructions(source.subject + "\n" + source.body) + answerFormat;
     const first = yield* classifyAttention(source, primary, endpoint, instructions, "none", backend(primary));
     let review = first;
     let lastModel = primary;
@@ -309,6 +311,7 @@ export function assessActionItem(source: Source) {
         const hint = second.kind === "uncertain" && second.hint ? second.hint :
           "The two models disagree about whether you owe a next step.";
         review = { ...deferredReview(hint), ...marketing, model, field: first.field,
+          ...(!second.passage && { missingVerdict: true as const }),
           passage: first.passage, clipped: first.clipped || second.clipped,
           inputLimit: first.inputLimit ?? second.inputLimit };
       }
