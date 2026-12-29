@@ -73,7 +73,8 @@ export const processEmbedding = (target?: {
         Effect.flatMap((mail) =>
           content
             .embed(mail.subject + "\n" + mail.body, "document", job.tenant_id, beforeChunk)
-            .pipe(Effect.mapError(() => "inference_unavailable" as const)),
+            .pipe(Effect.mapError(e => e.code === "embedding_source_changed" || e.code === "embedding_check_unavailable"
+              ? e.code : "inference_unavailable")),
         ),
       ),
     );

@@ -30,6 +30,12 @@ As review pages arrive, the browser should keep one mounted row per visible acco
 
 ### Planned self-hosted release checks
 
+Before staging a report for browser key migration, lock its run and verify the same unexpired envelope in the staging transaction. Clean up staged copies on every report deletion, including rows already cleared. Preserve the existing source and grant verification on opening and confirmation.
+
+Allow classification to resume after an interrupted final lease. A fifth attempt with a live lease belongs to its claimant. A fifth completed failure remains exhausted. An expired unfinished claim may be reclaimed when the workspace is enabled. Keep embedding source changes and failed source checks distinct from inference outages in operator diagnostics.
+
+Apply financial qualifiers to the event they describe in both deterministic classification and model evidence. Preserve confirmed orders followed by future shipping and payments with no additional fee. Reject a trailing condition on the payment or refund itself, a denied order and a quote that omits a qualifying condition in its source.
+
 Review follow-up for the candidate. Compare account UUIDs in canonical form, including duplicate detection. Use only the database layer for offline key rotation so a saved inference profile is irrelevant. Cover credential strings surrounded by Markdown punctuation and count bill inference calls across grant and detector failures. Preserve factual prerequisites alongside user preferences in Action Items. A quoted request for clarification may describe an unresolved deadline without transferring that uncertainty to the request. Existing indexed mail without a stored provider link can gain it on the next provider update. Explain this limit explicitly to app owners.
 
 Package Semality under the owner's selected Apache License 2.0. Include the unmodified license in the repository root and use the SPDX identifier `Apache-2.0` in the npm manifest and lockfile. Keep npm publication disabled and retain existing third-party notices.

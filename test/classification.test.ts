@@ -69,6 +69,27 @@ test("model event quotes cannot hide a denial or a zero amount", () => {
   }
 });
 
+test("evidence qualifiers apply to the quoted event, including omitted conditions", () => {
+  const labels = (label: string, text: string, quote = text) =>
+    validateFindings({ findings: [{ label, quote }] }, text, definitions);
+  for (const [label, event, condition] of [
+    ["payment", "Your payment of $12 was processed", " only if the balance was sufficient."],
+    ["refund", "We refunded you £55.60", " only if the return passed inspection."],
+    ["order", "Your order is confirmed", " unless your card was declined."],
+    ["payment", "We charged your card $12.50", " if you accepted the offer."],
+  ]) {
+    assert.deepEqual(labels(label, event + condition), [], event);
+    assert.deepEqual(labels(label, event + condition, event), [], event);
+    assert.deepEqual(labels(label, event + "."), [label], event);
+  }
+  for (const [label, text] of [
+    ["payment", "You made a $12 payment with no additional fee."],
+    ["payment", "We charged your card $12.50. If you need help, contact us."],
+    ["order", "Your order is confirmed and will ship tomorrow."],
+    ["refund", "We refunded you £55.60 and will email a receipt."],
+  ]) assert.deepEqual(labels(label, text), [label], text);
+});
+
 test("model billing evidence can quote a dated service invoice subject", () => {
   const subject = "Invoice for your 4/15/26 session";
   const findings = { findings: [{ label: "bill", quote: subject }] };

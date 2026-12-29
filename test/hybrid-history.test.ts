@@ -184,10 +184,17 @@ test("hybrid activation and verified archive batches preserve messages, labels, 
   assert.deepEqual(currentThread.result,{envelope:threads.prepared[0].envelope});
   const reports = await run(threads.next);
   assert.equal(reports.prepared.length,1);
-  await db.exec("BEGIN; SET LOCAL ROLE gateway_writer; UPDATE report_runs SET envelope=NULL; RESET ROLE");
+  await db.exec(`BEGIN;
+    CREATE TEMP TABLE stale_stage ON COMMIT DROP AS SELECT * FROM review_archive_staging WHERE kind='report';
+    SET LOCAL ROLE gateway_writer; UPDATE report_runs SET envelope=NULL; RESET ROLE`);
   const cleared = await db.query("SELECT id FROM review_archive_staging WHERE kind='report'");
+  await db.exec("INSERT INTO review_archive_staging SELECT * FROM stale_stage");
+  assert.equal((await db.query("SELECT id FROM review_archive_staging WHERE kind='report'")).rows.length,1);
+  await db.exec("SET LOCAL ROLE gateway_writer; DELETE FROM report_runs; RESET ROLE");
+  const deleted = await db.query("SELECT id FROM review_archive_staging WHERE kind='report'");
   await db.exec("ROLLBACK");
   assert.deepEqual(cleared.rows,[]);
+  assert.deepEqual(deleted.rows,[]);
   const authorizedReport = await confirm(reports.prepared[0],3);
   await db.query("UPDATE report_tasks SET grant_id=$1 WHERE id=$2",[randomUUID(),task]);
   assert.equal((await run(threads.next,[authorizedReport])).upgraded,0);

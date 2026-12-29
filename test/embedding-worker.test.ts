@@ -170,7 +170,29 @@ test("disabled workspaces pause indexing and a lost lease stops further embeddin
   await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer");
   assert.equal(await runtime.runPromise(processEmbedding()), "superseded");
   assert.equal(fetch.mock.callCount(), 1);
-  assert.equal(await runtime.runPromise(processClassification({tenant: fixture.tenant, method: "regex"})), "classified");
+  const disable = () => db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=now(); SET ROLE gateway_writer");
+  fetch.mock.mockImplementation(async () => {
+    await disable();
+    return new Response(null, { status: 413 });
+  });
+  assert.equal(await runtime.runPromise(processEmbedding()), "deferred");
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal((await runtime.runPromise(embeddingStatus))[0].last_error, "embedding_source_changed");
+
+  await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer; UPDATE messages SET category_attempts=4");
+  const classify = processClassification({ tenant: fixture.tenant, method: "regex" });
+  const service = await runtime.runPromise(Classifier);
+  const interrupted = classify.pipe(Effect.provideService(Classifier, {
+    ...service, current: undefined,
+    classify: (...args) => Effect.andThen(Effect.promise(disable), service.classify(...args)),
+  }));
+  assert.equal(await runtime.runPromise(interrupted), "superseded");
+  await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer");
+  assert.equal(await runtime.runPromise(classify), "idle");
+  await db.exec("UPDATE messages SET category_due=now()-interval '1 second'");
+  assert.equal(await runtime.runPromise(classify), "classified");
+  await db.exec("UPDATE messages SET category_labels=NULL,category_due=now()-interval '1 second'");
+  assert.equal(await runtime.runPromise(classify), "idle");
 });
 
 test("an interrupted final attempt can be retried after its lease expires", async (t) => {

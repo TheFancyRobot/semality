@@ -230,12 +230,20 @@ test("starter rules require confirmed events, including for small amounts", () =
     "Your order for a sofa has not been confirmed.",
     "If your card was charged £100, call our support line.",
     "Your card was charged $0.00 for verification.",
+    "Your payment of $12 was processed only if the balance was sufficient.",
+    "We refunded you £55.60 only if the return passed inspection.",
+    "Your order is confirmed only if the payment clears.",
+    "No order was placed.",
     "Please pay €0.00.",
     "We have not issued a credit. Your refund is pending.",
     "Tracking number unavailable. Your parcel has not shipped.",
     "Would you like to book a meeting?",
   ]) assert.deepEqual(labels(body), [], body);
   assert.deepEqual(labels("Your payment of £0.04 was processed."), ["payment"]);
+  assert.deepEqual(labels("You made a $12 payment with no additional fee."), ["payment"]);
+  assert.deepEqual(labels("Your order is confirmed and will ship tomorrow."), ["order"]);
+  assert.deepEqual(labels("We charged your card $12.50. If you need help, contact us."), ["payment"]);
+  assert.deepEqual(labels("We refunded $5 only if eligible. We refunded $2."), ["refund"]);
   assert.deepEqual(labels("Your account was charged €1,101.20."), ["payment"]);
   assert.deepEqual(labels("We refunded you £55.60."), ["refund"]);
   assert.deepEqual(labels("Your $13 balance is due next week."), ["bill"]);

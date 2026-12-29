@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { Config, Effect, Schema } from "effect";
 import { RE2JS } from "re2js";
 import { failure } from "./services.ts";
-import { classificationMode, Label, ruleLabels } from "./taxonomy.ts";
+import { classificationMode, confirmedEvent, Label, ruleLabels } from "./taxonomy.ts";
 import type { Payload } from "./privacy.ts";
 import { offerLanguage } from "./review/triage.js";
 
@@ -87,9 +87,10 @@ export function compileRules(input: unknown) {
   const specs = Schema.decodeUnknownSync(Schema.Array(ruleSchema))(input, {
     onExcessProperty: "error",
   });
-  const rules = [...defaults, ...specs].map(({ label, fields, pattern }) => ({
+  const rules = [...defaults, ...specs].map(({ label, fields, pattern }, index) => ({
     label,
     fields,
+    checkEvent: index < defaults.length && (label === "order" || label === "shipping"),
     id: hash([label, [...new Set(fields)].sort(), pattern]),
     expression: RE2JS.compile(pattern),
   }));
@@ -129,11 +130,14 @@ export function compileRules(input: unknown) {
       for (const rule of rules) {
         if (
           mail.addressMatches?.includes(rule.id) ||
-          rule.fields.some(
-            (f) =>
-              (f === "subject" || f === "body") &&
-              rule.expression.test(mail[f]),
-          )
+          rule.fields.some(f => {
+            if (f !== "subject" && f !== "body") return false;
+            if (!rule.checkEvent) return rule.expression.test(mail[f]);
+            const matcher = rule.expression.matcher(mail[f]);
+            while (matcher.find())
+              if (confirmedEvent(mail[f], matcher.start(), matcher.end())) return true;
+            return false;
+          })
         )
           labels.add(rule.label);
       }

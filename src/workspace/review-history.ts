@@ -94,6 +94,11 @@ export const protectReviewHistory = (o: Owner, recipient: string, session: Buffe
             Effect.catchIf(e => "_tag" in e && e._tag === "GatewayError" && [403,404,409].includes(e.status), () => Effect.succeed(null)),
           );
           if (!result) return false;
+          // Take the report lock before touching staging, in the same order as cleanup.
+          const [live] = yield* db`SELECT 1 FROM report_runs WHERE tenant_id=${o.tenant}
+            AND task_id=${c.bucket} AND id=${c.id} AND key_id=${key.key_id} AND envelope=${result.envelope}
+            AND (retention_until IS NULL OR retention_until>clock_timestamp()) FOR NO KEY UPDATE`;
+          if (!live) return false;
           original = result.envelope; account = result.accountId; object = result.reportId;
         }
         if (original.startsWith("srev2")) return false;
