@@ -1,7 +1,8 @@
 import { Config, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { decrypt } from "./privacy.ts";
-import { currentContent, failure } from "./services.ts";
+import { Content, currentContent, failure } from "./services.ts";
+import { disabledWorkspaces } from "./workspace/owner.ts";
 
 type ClaimedJob = {
   id: string;
@@ -32,6 +33,7 @@ export const processEmbedding = (target?: {
       ON (m.tenant_id,m.account_id,m.id,m.revision)=(j.tenant_id,j.account_id,j.message_id,j.revision)
     WHERE j.attempts < 5 AND j.available_at <= now() AND (j.lease_until IS NULL OR j.lease_until <= now())
       AND m.projection_redacted AND m.projection_revision=m.revision
+      AND m.tenant_id NOT IN (${disabledWorkspaces(db)})
     ${scope} ORDER BY j.available_at, j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED
   ), claimed AS (
     UPDATE embedding_jobs j SET attempts = attempts + 1,
@@ -43,6 +45,16 @@ export const processEmbedding = (target?: {
   ON (m.tenant_id,m.account_id,m.id,m.revision) = (c.tenant_id,c.account_id,c.message_id,c.revision)`;
     if (!job) return "idle" as const;
 
+    const beforeChunk = Effect.gen(function* () {
+      const active = yield* db`SELECT 1 FROM embedding_jobs j JOIN messages m
+        ON (m.tenant_id,m.account_id,m.id,m.revision)=(j.tenant_id,j.account_id,j.message_id,j.revision)
+        WHERE j.id=${job.id} AND j.lease_id=${job.lease_id} AND j.lease_until>now() AND j.revision=${job.revision}
+        AND m.projection_redacted AND m.projection_revision=m.revision AND m.embedding IS NULL
+        AND m.model IS NOT DISTINCT FROM ${job.model} AND m.tenant_id NOT IN (${disabledWorkspaces(db)})`
+        .pipe(Effect.mapError(() => failure(503, "embedding_check_unavailable")));
+      if (!active.length || content !== (yield* currentContent))
+        return yield* failure(409, "embedding_source_changed");
+    }).pipe(Effect.provideService(Content, yield* Content));
     const identity = [
       job.tenant_id,
       job.account_id,
@@ -60,7 +72,7 @@ export const processEmbedding = (target?: {
       }).pipe(
         Effect.flatMap((mail) =>
           content
-            .embed(mail.subject + "\n" + mail.body, "document", job.tenant_id)
+            .embed(mail.subject + "\n" + mail.body, "document", job.tenant_id, beforeChunk)
             .pipe(Effect.mapError(() => "inference_unavailable" as const)),
         ),
       ),
@@ -86,6 +98,7 @@ export const processEmbedding = (target?: {
           yield* db`SELECT id FROM messages WHERE tenant_id=${job.tenant_id}
       AND account_id=${job.account_id} AND id=${job.message_id} AND revision=${job.revision}
       AND projection_redacted AND projection_revision=revision
+      AND tenant_id NOT IN (${disabledWorkspaces(db)})
       AND model IS NOT DISTINCT FROM ${job.model} AND embedding IS NULL FOR UPDATE`;
         if (!message.length) return "superseded" as const;
         const lease = yield* db`SELECT id FROM embedding_jobs WHERE id=${job.id}

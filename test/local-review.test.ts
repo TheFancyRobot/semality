@@ -243,6 +243,37 @@ test("a grouped worker commits successful emails and releases failed work for re
   assert.deepEqual(await runtime.runPromise(processIndexedAttentionBatch(12)),[]);
 });
 
+test("a queued reader skips an expired source and completes the other message", async t => {
+  const { db, services } = await openEmbeddedDemo();
+  process.env.DEMO_TOKEN = randomBytes(32).toString("hex");
+  process.env.CONTENT_KEY = randomBytes(32).toString("hex");
+  const runtime = ManagedRuntime.make(services);
+  t.after(async () => { await runtime.dispose(); await db.close(); });
+  await db.exec("SET ROLE gateway_writer");
+  const rows = ["Lantern", "Orchid"].map(subject => ({
+    id: randomUUID(), thread: fixture.thread, subject, body: "An update from the team.", approved: true,
+  }));
+  await runtime.runPromise(seedSyntheticMailbox(rows, {embed: false}));
+  const seen: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: URL, req: RequestInit) => {
+    const source = rows.find(row => String(req.body).includes(row.subject))!;
+    seen.push(source.subject);
+    if (seen.length === 1) {
+      const expired = await db.transaction(async tx => {
+        await tx.exec("SET LOCAL ROLE NONE");
+        return tx.query("UPDATE messages SET retention_until=now() WHERE id<>$1 AND attention_lease IS NOT NULL RETURNING id", [source.id]);
+      });
+      assert.equal(expired.rows.length, 1);
+    }
+    const answer = { headline: "", timing: "", condition: "", reason: "", kind: "information", evidence: 1 };
+    return Response.json({ message: { content: JSON.stringify(answer) } });
+  });
+  const outcomes = await runtime.runPromise(processIndexedAttentionBatch(2));
+  assert.equal(new Set(seen).size, 1);
+  assert.deepEqual(outcomes.sort(), ["classified", "superseded"]);
+  assert.ok(seen.length >= 2);
+});
+
 test("a permanent context rejection saves an indexed assessment and leaves the queue", async t => {
   const { db, services } = await openEmbeddedDemo();
   process.env.DEMO_TOKEN = randomBytes(32).toString("hex");

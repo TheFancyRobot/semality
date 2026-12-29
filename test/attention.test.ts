@@ -58,6 +58,22 @@ test("line wrapping never drops the end of an in-budget email", () => {
   assert.equal(presented.join(" "), body.replace(/\s+/g, " "));
 });
 
+test("changing the model destination prevents a second request to the previous endpoint", async t => {
+  const { assessActionItem } = await import("../src/attention.ts");
+  const { SystemInference } = await import("../src/inference/system-provider.ts");
+  const next = { protocol: "openai-compatible" as const, baseUrl: "https://example.test/v1",
+    apiKey: "", chatModel: "different", reviewerModel: "", embeddingModel: "", dimensions: 384 };
+  let changed = false;
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    changed = true;
+    return modelReply({ headline: "Confirm", condition: "", timing: "", reason: "", kind: "reply", evidence: 1 });
+  });
+  await assert.rejects(Effect.runPromise(assessActionItem({ subject: "Plan", body: "Please confirm." }).pipe(
+    Effect.provideService(SystemInference, Effect.sync(() => changed ? next : null)),
+  )), { code: "inference_destination_changed" });
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test("long promotions need reader agreement and a mailbox category cannot settle an obligation", async t => {
   const { assessActionItem } = await import("../src/attention.ts");
   let votes: string[] = [];

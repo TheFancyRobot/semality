@@ -72,6 +72,7 @@ export function assessConversation(messages: readonly SummaryInput[]) {
         kind:r.kind,quote:r.passage,headline:r.headline}));
       const instructions = candidates ? guidance + "\nVerify the candidate list against every email. Correct unsupported candidates and add distinct missed requests. A reminder to reply about the same topic is already covered by its original request, even if the reminder asks for fewer details. Return your verified list once." : guidance;
       const data = candidates ? JSON.stringify({emails:JSON.parse(input),candidates}) : input;
+      yield* provider.check;
       const read = yield* Effect.result(Effect.tryPromise({
         try: signal => requestFindings(backend,instructions,data,schema,"schema",undefined,signal,{reasoningEffort:"none",maxTokens:2048}),
         catch: error => isClassificationInputTooLong(error) ? failure(413,"classification_input_too_long") : failure(503,"attention_model_unavailable"),

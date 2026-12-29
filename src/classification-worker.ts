@@ -7,6 +7,7 @@ import {
 } from "./classifier.ts";
 import { decrypt } from "./privacy.ts";
 import { Content, failure } from "./services.ts";
+import { disabledWorkspaces } from "./workspace/owner.ts";
 
 /**
  * Claim and classify at most one due message revision.
@@ -43,6 +44,7 @@ export const processClassification = (scope?: {
     WITH due AS (
       SELECT tenant_id,account_id,id FROM messages
       WHERE category_labels IS NULL AND category_attempts<5 AND category_due<=now()
+      AND tenant_id NOT IN (${disabledWorkspaces(db)})
       AND projection_redacted AND projection_revision=revision
       ${tenant} ${account} ${message}
       ORDER BY category_due,received_at DESC,id LIMIT 1 FOR UPDATE SKIP LOCKED
@@ -53,6 +55,7 @@ export const processClassification = (scope?: {
     // A slow model response must still own the live lease for this revision.
     // An owner correction can clear the lease while inference is running.
     const current = db`tenant_id=${job.tenant_id} AND account_id=${job.account_id} AND id=${job.id} AND revision=${job.revision}
+    AND tenant_id NOT IN (${disabledWorkspaces(db)})
     AND projection_redacted AND projection_revision=revision
     AND category_lease=${job.category_lease} AND category_due>now()`;
     const result = yield* Effect.result(

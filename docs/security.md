@@ -24,6 +24,12 @@ Search now masks recognized secrets in semantic queries and checks the remaining
 
 Apply the same local processing to typed workflow questions and user-edited text submitted for model-assisted revisions. Send only permitted source passages and locally processed input through operator-configured inference. Check the current grant, task and destination at dispatch. The configured inference destination applies across the deployment. If a grant is withdrawn during generation, discard the result before saving or display. Keep message text, queries, drafts and evidence passages out of logs and metrics. Test for missed PII and secrets at each destination and publish the detector's measured limitations. [Workflow release tests](validation.md#workflow-evaluation-and-pilot-measures)
 
+### Candidate checks before model requests
+
+A sync worker checks its lease and current history window after a provider page returns. Each queued Action Items request checks the source and the selected model destination again when its turn arrives. The checks also cover context retries, a second reader, and the separate marketing pass. Conversation readers recheck the authorized source snapshot. When an embedding endpoint rejects the input length, every smaller request rechecks the job and source or the search credential and report scope. Ordinary model unavailability can still produce a labeled keyword fallback. Withdrawal during a split stops the search.
+
+These checks reduce what a waiting worker can send. They do not cancel a request the model has already received. Separate checks on save and disclosure still apply. Disabling a managed owner pauses new mailbox sync and indexing claims. [Account behavior](rbac.md) · [Fixture evidence](validation.md#withdrawal-during-processing)
+
 ## Trust boundaries
 
 The operator controls the host, database, networking and key custody. A tenant owner can delegate a subset of an account they are allowed to manage. Human users, service accounts, provider identities and gateway operators have separate identities. Treat remote MCP hosts, their models, senders, message headers, HTML, attachments, and all classifier output as untrusted. Local inference is a distinct processing destination with its own policy. An agent with host root, the Docker socket or database and key-administrator privileges sits outside the protection offered by the public API.

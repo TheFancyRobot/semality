@@ -2,6 +2,7 @@ import { Config, Effect, Exit, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { database, failure } from "../src/services.ts";
 import { unpackSelection } from "../src/mailbox-sync.ts";
+import { disabledWorkspaces } from "../src/workspace/owner.ts";
 
 // Deployment-wide operator check. Only fixed fields and aggregate counts leave this process.
 export const mailboxHealth = Effect.gen(function* () {
@@ -55,7 +56,8 @@ export const mailboxHealth = Effect.gen(function* () {
       count(*) FILTER (WHERE m.attention_retry)::int AS "attentionRetries"
       FROM messages m LEFT JOIN embedding_jobs j
         ON (j.tenant_id,j.account_id,j.message_id,j.revision)=(m.tenant_id,m.account_id,m.id,m.revision)
-      WHERE m.projection_redacted AND m.projection_revision=m.revision`;
+      WHERE m.projection_redacted AND m.projection_revision=m.revision
+        AND m.tenant_id NOT IN (${disabledWorkspaces(db)})`;
     const [reports24h] = yield* db<Record<string, number>>`SELECT
       count(*) FILTER (WHERE state='complete')::int AS complete,
       count(*) FILTER (WHERE state='partial')::int AS partial,

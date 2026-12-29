@@ -5,11 +5,12 @@ import {
   serialModelSchedule,
 } from "./attention-schedule.ts";
 import { SqlClient } from "effect/sql";
-import { Attention, attentionPolicy, previousAttentionPolicy } from "./attention.ts";
+import { Attention, AttentionSourceCheck, attentionPolicy, previousAttentionPolicy } from "./attention.ts";
 import { decrypt, open, seal } from "./privacy.ts";
 import type { ReviewAssessment } from "./review/triage.js";
 import { modelReviewVersion } from "./review/triage.js";
-import { Content, failure } from "./services.ts";
+import { Content, failure, GatewayError } from "./services.ts";
+import { disabledWorkspaces } from "./workspace/owner.ts";
 
 export const indexedAttentionPolicy =
   modelReviewVersion + "/" + attentionPolicy;
@@ -39,6 +40,7 @@ function claimJobs(size: number, lease: string) {
       SELECT m.tenant_id,m.account_id,m.id FROM messages m
       JOIN accounts a ON (a.tenant_id,a.id)=(m.tenant_id,m.account_id)
       WHERE a.review_principal IS NULL AND (m.projection_redacted OR m.projection_revision IS DISTINCT FROM m.revision)
+        AND m.tenant_id NOT IN (${disabledWorkspaces(db)})
         AND (m.attention_box IS NULL OR m.attention_policy IS DISTINCT FROM ${indexedAttentionPolicy} OR m.attention_retry)
         AND m.attention_due<=now()
       ORDER BY m.received_at DESC,m.id LIMIT ${size} FOR UPDATE OF m SKIP LOCKED
@@ -57,7 +59,8 @@ function classifyJob(job: Job) {
       "/",
     );
     const mine = db`tenant_id=${job.tenant_id} AND account_id=${job.account_id} AND id=${job.id}
-    AND revision=${job.revision} AND attention_lease=${job.attention_lease} AND attention_due>now()`;
+    AND revision=${job.revision} AND attention_lease=${job.attention_lease} AND attention_due>now()
+    AND tenant_id NOT IN (${disabledWorkspaces(db)})`;
     const payload = yield* Effect.try({
       try: () => decrypt(key, identity, job.payload),
       catch: () => failure(503, "indexed_attention_source_unavailable"),
@@ -83,8 +86,15 @@ function classifyJob(job: Job) {
       }
     }
     const assess = yield* Attention;
-    const result = yield* Effect.result(previous ? Effect.succeed(previous) : assess(payload));
+    const current = Effect.gen(function* () {
+      const rows = yield* db`SELECT 1 FROM messages WHERE ${mine} AND projection_redacted AND projection_revision=revision`
+        .pipe(Effect.mapError(() => failure(503, "indexed_attention_source_unavailable")));
+      if (!rows.length) return yield* failure(409, "attention_source_changed");
+    });
+    const result = yield* Effect.result(previous ? Effect.succeed(previous) :
+      assess(payload).pipe(Effect.provideService(AttentionSourceCheck, current)));
     if (result._tag === "Failure") {
+      if (result.failure instanceof GatewayError && result.failure.code === "attention_source_changed") return "superseded";
       yield* db`UPDATE messages SET attention_lease=NULL,attention_due=now()+interval '1 minute' WHERE ${mine}`;
       return "deferred";
     }

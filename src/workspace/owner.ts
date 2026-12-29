@@ -8,6 +8,11 @@ import {
   Redacted,
 } from "effect";
 import { failure, type GatewayError } from "../errors.ts";
+import type { SqlClient } from "effect/sql/SqlClient";
+
+// Unclaimed installations have no user_workspaces row and remain eligible.
+export const disabledWorkspaces = (db: SqlClient) =>
+  db`SELECT w.tenant_id FROM user_workspaces w JOIN user_accounts u ON u.id=w.user_id WHERE u.disabled_at IS NOT NULL`;
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // The mailbox actor for one execution. Account mode provides it per request from

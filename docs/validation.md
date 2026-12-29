@@ -134,6 +134,20 @@ A separate browser run opened three live Gmail messages in the Action Items queu
 
 On 7 December 2026 the migration and access regressions verified that raw ciphertext and owner labels survive the upgrade, old incompatible vectors and leases are retired, and verified legacy redacted mail can be reindexed. Owner keyword search returned a raw fixture. Bearer-authenticated REST and MCP reads and searches, semantic and hybrid ranking, count workflows and model workers excluded raw fixtures. The native smoke test reimported the Outlook.com fixture with redaction enabled and verified that it became eligible again.
 
+### Withdrawal during processing
+
+Run `npm test` for these synthetic H5 and H8 regressions in the candidate.
+
+| Change during processing | Observed result |
+|---|---|
+| Disconnect while an Outlook.com fixture page is in flight | The returned page never reaches the sanitizer. Gmail remains connected. |
+| Expire one of two indexed messages while both are leased | Only the remaining source reaches the model. Its assessment commits. |
+| Change the configured provider after a first pass or remove a conversation's read grant | The second reader receives no request. A separate withdrawal during a summary withholds the completed output. |
+| Rotate a search credential or expire a document job lease when the embedding model asks for a smaller input | One request reaches the model in each test. The query returns 401 and the document job cannot publish. |
+| Disable and re-enable a managed owner | A sync claim fails while disabled. Indexing jobs remain unclaimed. The owner can sync again after re-enablement. Previously issued app credentials stay invalid. |
+
+These tests count requests and inspect stored or returned results. They do not establish what an external processor retains after receiving an authorized request.
+
 ## Long-message ranking comparison
 
 Run `npm run eval:chunks` with the local embedding model available. It uses six synthetic emails and six labeled searches. A simulated 180-character input limit exercises Semality’s normal overlength splitter. For each query, the runner ranks the same emails twice using the same passage vectors. One column uses the length-weighted message vector and the other uses the highest cosine similarity among a message’s passages. A rank of 1 means the expected email came first. Compare the first three detail searches with the last three whole-message searches. This small diagnostic uses semantic ranking alone and can be run independently of a connected mailbox.

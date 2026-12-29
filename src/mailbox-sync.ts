@@ -1,5 +1,5 @@
 import { loadRegexRules } from "./regex-rules.ts";
-import { Attention, attentionPolicy } from "./attention.ts";
+import { Attention, AttentionSourceCheck, attentionPolicy } from "./attention.ts";
 import { modelReviewVersion } from "./review/triage.js";
 import { createHash, randomUUID } from "node:crypto";
 import { Cause, Config, Context, Effect, Exit, Layer, Redacted, Schema } from "effect";
@@ -23,7 +23,7 @@ import {
 import type { ReviewPublicKey } from "./review-keys.ts";
 import { historyStartForDays, validHistoryDate } from "./mail-history.ts";
 import { mailboxRedactionEnabled, sanitizeMailbox } from "./mail-privacy.ts";
-import { resolveOwner } from "./workspace/owner.ts";
+import { disabledWorkspaces, resolveOwner } from "./workspace/owner.ts";
 import { refreshKey } from "./refresh-key.ts";
 export class MailSource extends Context.Service<
   MailSource,
@@ -229,7 +229,8 @@ const connectedAccess = (provider: Provider, account: string, lease?: string, re
         const [row] = yield* db<{
           refresh_box: string;
           oauth_client_kind: ClientKind;
-        }>`SELECT refresh_box,oauth_client_kind FROM mailbox_connections WHERE ${scoped} ${fence} FOR UPDATE`;
+        }>`SELECT refresh_box,oauth_client_kind FROM mailbox_connections WHERE ${scoped} ${fence}
+          AND tenant_id NOT IN (${disabledWorkspaces(db)}) FOR UPDATE`;
         if (!row)
           return yield* failure(
             409,
@@ -453,6 +454,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
       const [row] =
         yield* db<Claim>`UPDATE mailbox_connections SET lease_id=${lease},review_lease_id=${lease},scoped_lease_id=${lease},history_lease_id=${lease},retention_lease_id=${lease},lease_until=now()+interval '15 minutes',round_started_at=coalesce(round_started_at,now())
       WHERE ${scoped} AND (lease_until IS NULL OR lease_until <= now())
+        AND tenant_id NOT IN (${disabledWorkspaces(db)})
       RETURNING account_id,collection_id,folder_selection_box,folder_version::text,folder_reconciling,cursor_box,attention_classifier`;
       if (!row) return yield* failure(409, "not_connected_or_sync_busy");
       // Read in a new statement after obtaining the connection lock. A history
@@ -492,7 +494,8 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
         Effect.gen(function* () {
           const account = row.account_id;
           const where = db`tenant_id=${op.tenant} AND account_id=${account}`;
-          const mine = db`${where} AND lease_id=${lease} AND lease_until>now()`;
+          const mine = db`${where} AND lease_id=${lease} AND lease_until>now()
+            AND tenant_id NOT IN (${disabledWorkspaces(db)})`;
           // A page spanning UTC midnight must restart at the saved cursor under the new window.
           const currentWindow = row.rolling ? db`AND EXISTS (SELECT FROM accounts a WHERE a.tenant_id=${op.tenant}
             AND a.id=${account} AND retained_history_start(a.history_since,a.retention_days)=${row.since}::date)` : db``;
@@ -604,7 +607,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
             const page = pageResult.success;
             if (!page.complete && page.cursor === cursor)
               return yield* failure(502, "stalled_provider_cursor");
-            if (row.rolling) yield* lock;
+            yield* lock;
             const prepare = Effect.forEach(
               page.changes,
               (change) =>
@@ -619,7 +622,9 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
                   row.principal ? true : redactionEnabled,
                 ).pipe(Effect.flatMap(local => Effect.gen(function* () {
                   const review = recipient && local.kind === "upsert"
-                    ? yield* (yield* Attention)(local.clean) : undefined;
+                    ? yield* (yield* Attention)(local.clean).pipe(Effect.provideService(
+                      AttentionSourceCheck, lock.pipe(Effect.mapError(() => failure(409, "sync_lease_expired"))),
+                    )) : undefined;
                   return { local, review };
                 }))),
               { concurrency: 2 },

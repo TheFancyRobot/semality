@@ -47,6 +47,7 @@ test("personal mail resumes after a failed page, enforces owner grants, reconcil
     withhold = false,
     gap = false;
   let quotaReplies: number[] = [];
+  let sanitizations = 0;
   const cursors: (string | null)[] = [];
   let pending = Promise.withResolvers<void>(),
     entered = Promise.withResolvers<void>();
@@ -109,10 +110,12 @@ test("personal mail resumes after a failed page, enforces owner grants, reconcil
                 };
         return page;
       }),
-    sanitize: (subject, body) =>
-      detectorDown && body === later.body
+    sanitize: (subject, body) => {
+      sanitizations++;
+      return detectorDown && body === later.body
         ? Effect.fail(failure(503, "detector_offline"))
-        : Effect.succeed({ subject, body: sanitize(body) }),
+        : Effect.succeed({ subject, body: sanitize(body) });
+    },
   };
   const runtime = ManagedRuntime.make(
     Layer.merge(services, Layer.succeed(MailSource, dependency)),
@@ -246,6 +249,7 @@ test("personal mail resumes after a failed page, enforces owner grants, reconcil
   });
   let drained = false;
   const draining = jobs.drain().then(() => { drained = true; });
+  const beforeDisconnect = sanitizations;
   await runtime.runPromise(disconnectMailbox("hotmail"));
   assert.equal(drained, false);
   withhold = false;
@@ -253,6 +257,7 @@ test("personal mail resumes after a failed page, enforces owner grants, reconcil
   await assert.rejects(syncing, { code: "sync_lease_expired" });
   await draining;
   assert.equal(drained, true);
+  assert.equal(sanitizations, beforeDisconnect);
   await assert.rejects(jobs.start("hotmail", effect => runtime.runPromise(effect)), { code: "not_connected_or_sync_busy" });
   assert.ok(
     !(await runtime.runPromise(mailboxStatus)).some(

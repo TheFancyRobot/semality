@@ -67,6 +67,11 @@ test("operator health counts active connections without exposing mail, IDs or er
   assert.equal(blocked.index.failedEmbeddings, 1);
   assert.equal(blocked.index.failedClassifications, 1);
   assert.equal(blocked.index.inferenceErrors, 1);
+  await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=now(); SET ROLE gateway_writer");
+  assert.equal((await read()).status, "ok");
+  assert.equal((await read()).index.embeddings, 0);
+  await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer");
+  assert.equal((await read()).status, "attention");
   await db.exec("UPDATE messages SET retention_until=now()");
   assert.equal((await read()).status, "ok");
   await db.exec("RESET ROLE; SET ROLE gateway_api");

@@ -872,7 +872,7 @@ test("an existing local installation is adopted without losing any data", async 
   // review credential. Nothing may move when an account claims it.
   const contentKey = randomBytes(32);
   const { url } = await detector(t);
-  const demo = await openAccountsDemo({ env: {
+  const demo = await openAccountsDemo({ mail: { provider: "gmail", messages: [] }, env: {
     CONTENT_KEY: contentKey.toString("hex"),
     PRESIDIO_URL: url,
     EMBEDDING_URL: "http://127.0.0.1:1/v1/embeddings",
@@ -1089,6 +1089,9 @@ test("an existing local installation is adopted without losing any data", async 
   const admin = (await root.json()).user.id;
   for (const disabled of [true, false]) {
     await demo.run(identity.setStatus(created.user.id, admin, disabled));
+    const attempt = demo.syncMailboxFor(created.user.id, "gmail");
+    if (disabled) await assert.rejects(attempt, { code: "not_connected_or_sync_busy" });
+    else await assert.doesNotReject(attempt);
     assert.equal((await rawSearch(`Bearer ${appToken}`)).status, 401);
   }
 });

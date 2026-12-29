@@ -6,7 +6,7 @@ import { ConfigProvider, Context, Effect, Schema } from "effect";
 import { currentConnection } from "./inference/system-provider.ts";
 import { systemBackend } from "./inference/effect-ai.ts";
 import { type Backend, inferenceBackend, isClassificationInputTooLong, requestFindings } from "./inference.ts";
-import { failure } from "./errors.ts";
+import { failure, GatewayError } from "./errors.ts";
 import type { ReviewAssessment } from "./review/triage.js";
 import { literalDeadline, modelReviewVersion } from "./review/triage.js";
 
@@ -179,10 +179,29 @@ export function localBackend(model: string, localEndpoint?: string) {
   ));
 }
 
+export const AttentionSourceCheck = Context.Reference<Effect.Effect<void, GatewayError>>(
+  "semality/AttentionSourceCheck", { defaultValue: () => Effect.void },
+);
+
 export const reviewProvider = Effect.gen(function* () {
   const connection = yield* currentConnection;
   if (connection && !connection.chatModel) return yield* failure(503, "chat_model_unconfigured");
+  const source = yield* AttentionSourceCheck;
+  const check = Effect.gen(function* () {
+    yield* source;
+    if (connection !== (yield* currentConnection)) return yield* failure(409, "inference_destination_changed");
+  });
+  const run = Effect.runPromiseWith(yield* Effect.context());
+  const schedule = yield* AttentionSchedule;
+  // A request can wait behind other messages or retry with a larger context.
+  const checked: typeof schedule = (model, prompt, signal, send) => schedule(model, prompt, signal, async () => {
+    await run(check, { signal });
+    signal.throwIfAborted();
+    return send();
+  });
   return {
+    check,
+    schedule: checked,
     primary: connection?.chatModel ?? attentionModel,
     reviewer: connection?.reviewerModel ?? attentionReviewer,
     backend: (model: string) => connection ? systemBackend(connection, model, "chat", 5 * 60_000) : undefined,
@@ -193,6 +212,9 @@ function messageBackend(model: string, localEndpoint = (process.env.INFERENCE_PR
   // The Ollama chat API can reject oversized prompts instead of truncating them.
   return localBackend(model, localEndpoint.replace(/\/v1\/chat\/completions\/?$/, "/api/chat"));
 }
+
+const attentionFailure = (error: unknown) => error instanceof GatewayError && error.status === 409
+  ? error : failure(503, "attention_model_unavailable");
 
 // This pass can add an email type only. The attention kind and its citation remain unchanged.
 export function classifyMarketing(source: Source, model: string, localEndpoint?: string, destination?: Backend) {
@@ -215,7 +237,7 @@ export function classifyMarketing(source: Source, model: string, localEndpoint?:
           throw error;
         }
       },
-      catch: () => failure(503, "attention_model_unavailable"),
+      catch: attentionFailure,
     });
   });
 }
@@ -287,13 +309,12 @@ export function classifyAttention(source: Source, model = attentionModel, localE
           deadline: hasAsk && kind !== "optional_reply" ? deadline : "",
           hint: kind === "uncertain" ? "The message does not establish who owes the next step." : "" };
       },
-      catch: () => failure(503, "attention_model_unavailable"),
+      catch: attentionFailure,
     });
   });
 }
 export function assessActionItem(source: Source) {
-  return Effect.gen(function* () {
-    const { primary, reviewer, backend } = yield* reviewProvider;
+  return Effect.flatMap(reviewProvider, ({ primary, reviewer, backend, schedule }) => Effect.gen(function* () {
     const instructions = recallPrompt + paymentScheduleInstructions(source.subject + "\n" + source.body) + answerFormat;
     const first = yield* classifyAttention(source, primary, endpoint, instructions, "none", backend(primary));
     let review = first;
@@ -322,7 +343,9 @@ export function assessActionItem(source: Source) {
     review = { ...review, copyFingerprint: messageCopyFingerprint(source) };
     if (review.promotion || source.providerPromotion || !review.passage) return review;
     const marketing = yield* Effect.result(classifyMarketing(source, lastModel, endpoint, backend(lastModel)));
+    if (marketing._tag === "Failure" && marketing.failure instanceof GatewayError && marketing.failure.status === 409)
+      return yield* marketing.failure;
     return marketing._tag === "Success" ? { ...review, ...marketing.success } : { ...review, marketingPending: true as const };
-  });
+  }).pipe(Effect.provideService(AttentionSchedule, schedule)));
 }
 export const Attention = Context.Reference<typeof assessActionItem>("semality/Attention", { defaultValue: () => assessActionItem });

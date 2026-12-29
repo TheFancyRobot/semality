@@ -1,4 +1,5 @@
 import { decrypt } from "../privacy.ts";
+import { AttentionSourceCheck } from "../attention.ts";
 import { Content } from "../services.ts";
 import { assessConversation } from "../thread-attention.ts";
 import { Effect } from "effect";
@@ -6,6 +7,7 @@ import { SqlClient } from "effect/sql";
 import { MailSource, mailboxPreview } from "../mailbox-sync.ts";
 import { failure } from "../errors.ts";
 import { listingEligibility } from "../listing-projection.ts";
+import { disabledWorkspaces } from "./owner.ts";
 import { reviewPrincipal } from "../review-grant.ts";
 import {
   summarize,
@@ -53,6 +55,7 @@ const withMailboxMessages = <A extends object, E, R>(
     JOIN access_grants g ON (g.tenant_id,g.account_id,g.collection_id)=(c.tenant_id,c.account_id,c.collection_id)
     JOIN principals p ON (p.tenant_id,p.id)=(g.tenant_id,g.principal_id)
     WHERE c.tenant_id=${tenant} AND c.account_id=${account} AND g.principal_id=${principal} AND g.read_messages
+      AND c.tenant_id NOT IN (${disabledWorkspaces(db)})
   ), readable AS NOT MATERIALIZED (
     SELECT i.id,i.thread_id,i.received_at,i.revision,NULL::text AS payload,p.* FROM private_review_items i
     JOIN permitted p USING(collection_id) WHERE i.tenant_id=${tenant} AND i.account_id=${account} AND i.principal_id=${principal}
@@ -113,11 +116,15 @@ const withMailboxMessages = <A extends object, E, R>(
     }
     if (!messages.length)
       return yield* failure(404, "summary_source_unavailable");
-    if (JSON.stringify(yield* snapshot) !== JSON.stringify(before))
-      return yield* failure(409, "summary_sources_changed");
-    const result = yield* assess(messages, before.length > 8 || unavailable > 0);
-    if (JSON.stringify(yield* snapshot) !== JSON.stringify(before))
-      return yield* failure(409, "summary_sources_changed");
+    const current = Effect.gen(function* () {
+      const rows = yield* snapshot.pipe(Effect.mapError(() => failure(503, "summary_source_unavailable")));
+      if (JSON.stringify(rows) !== JSON.stringify(before))
+        return yield* failure(409, "summary_sources_changed");
+    });
+    yield* current;
+    const result = yield* assess(messages, before.length > 8 || unavailable > 0)
+      .pipe(Effect.provideService(AttentionSourceCheck, current));
+    yield* current;
     return {
       ...result,
       count: messages.length,

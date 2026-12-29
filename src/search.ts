@@ -1,7 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { currentContent, failure } from "./services.ts";
+import { Content, currentContent, failure, GatewayError } from "./services.ts";
 import { Labels } from "./taxonomy.ts";
 import { decrypt } from "./privacy.ts";
 import { sanitizeMailbox } from "./mail-privacy.ts";
@@ -165,7 +165,7 @@ const scopedSearch = <E>(
   access?: "owner" | ReportExecution,
 ) =>
   Effect.gen(function* () {
-    yield* resolveActor;
+    const actor = yield* resolveActor;
     const req = yield* Schema.decodeUnknownEffect(SearchRequest)(input, {
       onExcessProperty: "error",
     }).pipe(Effect.mapError(() => failure(400, "invalid_request")));
@@ -188,17 +188,27 @@ const scopedSearch = <E>(
           Effect.map(({ body }) => body.trim() || null),
           Effect.catchTag("GatewayError", () => Effect.succeed(null)),
         );
+    const db = yield* SqlClient.SqlClient;
     let vector: string | null = null;
     if (embeddingQuery !== null) {
-      const actor = yield* resolveActor;
-      if (report) yield* report.beforeInference;
-      if (content !== (yield* currentContent))
-        return yield* failure(409, "inference_destination_changed");
-      vector = yield* content.embed(embeddingQuery, "query", actor.tenant_id).pipe(
-        Effect.catchTag("GatewayError", () => Effect.succeed(null)),
+      const check = Effect.gen(function* () {
+        const current = yield* resolveActor;
+        if (current.tenant_id !== actor.tenant_id || current.principal_id !== actor.principal_id)
+          return yield* failure(401, "unauthorized");
+        if (report) yield* report.beforeInference;
+        if (content !== (yield* currentContent))
+          return yield* failure(409, "inference_destination_changed");
+      }).pipe(
+        Effect.provideService(SqlClient.SqlClient, db),
+        Effect.provideService(Content, yield* Content),
+        Effect.mapError(error => error instanceof GatewayError ? error : failure(503, "inference_check_unavailable")),
+      );
+      yield* check;
+      vector = yield* content.embed(embeddingQuery, "query", actor.tenant_id, check).pipe(
+        Effect.catchIf(error => ["semantic_index_unavailable", "embedding_input_too_long", "embedding_model_unconfigured"].includes(error.code),
+          () => Effect.succeed(null)),
       );
     }
-    const db = yield* SqlClient.SqlClient;
     return yield* db.withTransaction(
       Effect.gen(function* () {
         yield* db`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`;

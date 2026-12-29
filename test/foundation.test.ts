@@ -50,6 +50,7 @@ test("local PostgreSQL retrieval, REST/MCP parity, private reply exclusion and r
   t.after(() => releaseClassification.resolve());
   let externalAttempts = 0;
   let inferenceDown = false;
+  let rotateOnSplit = false;
   const modelInputs: string[] = [];
   // Fail any provider egress. Set REAL_MODEL=1 to run the same assertions against local Ollama.
   globalThis.fetch = async (input, init) => {
@@ -64,6 +65,14 @@ test("local PostgreSQL retrieval, REST/MCP parity, private reply exclusion and r
       if (inferenceDown) return new Response(null, { status: 503 });
       const text: string = JSON.parse(String(init?.body)).input;
       modelInputs.push(text);
+      if (rotateOnSplit) {
+        rotateOnSplit = false;
+        await db.exec("RESET ROLE");
+        await db.query("UPDATE principals SET token_hash=$1 WHERE (tenant_id,id)=($2,$3)",
+          ["0".repeat(64), fixture.tenant, fixture.principal]);
+        await db.exec("SET ROLE gateway_api");
+        return new Response(null, { status: 413 });
+      }
       assert.doesNotMatch(text, /dana@example|123456|Dana Example/i);
       if (process.env.REAL_MODEL !== "1") {
         const numbers = Array(384).fill(0);
@@ -456,11 +465,13 @@ test("local PostgreSQL retrieval, REST/MCP parity, private reply exclusion and r
     ).rows.length,
     5,
   );
-  assert.equal(externalAttempts, 0);
-  await db.query("UPDATE principals SET token_hash=$1 WHERE (tenant_id,id)=($2,$3)",
-    ["0".repeat(64), fixture.tenant, fixture.principal]);
   await db.exec("SET ROLE gateway_api");
+  rotateOnSplit = true;
+  const beforeSplit = modelInputs.length;
+  assert.equal((await rest(page)).status, 401);
+  assert.equal(modelInputs.length, beforeSplit + 1);
   const revoked = await fetch(base + "/openapi.json", { headers });
   assert.equal(revoked.status, 401);
   assert.equal((await revoked.json()).code, "unauthorized");
+  assert.equal(externalAttempts, 0);
 });

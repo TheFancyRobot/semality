@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
-import { Effect, ManagedRuntime } from "effect";
+import { Effect, Layer, ManagedRuntime } from "effect";
 import { openEmbeddedDemo } from "../scripts/embedded-db.ts";
 import { Content } from "../src/services.ts";
-import { fixture, seed } from "../src/demo.ts";
+import { fixture, seed, seedSyntheticMailbox } from "../src/demo.ts";
+import { processIndexedAttention } from "../src/attention-worker.ts";
+import { Classifier } from "../src/classifier.ts";
+import { processClassification } from "../src/classification-worker.ts";
 import {
   embeddingStatus,
   processEmbedding,
@@ -141,6 +144,34 @@ test(
     assert.deepEqual(await status(), []);
   },
 );
+
+test("disabled workspaces pause indexing and a lost lease stops further embedding chunks", async t => {
+  process.env.CONTENT_KEY = randomBytes(32).toString("hex");
+  process.env.DEMO_TOKEN = randomBytes(32).toString("hex");
+  const { db, services } = await openEmbeddedDemo();
+  const runtime = ManagedRuntime.make(Classifier.layer.pipe(Layer.provideMerge(services)));
+  t.after(async () => { await runtime.dispose(); await db.close(); });
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    await db.exec("UPDATE embedding_jobs SET lease_until=now()-interval '1 second'");
+    return new Response(null, { status: 413 });
+  });
+  await runtime.runPromise(seedSyntheticMailbox([{
+    id: fixture.receipt, thread: fixture.thread, subject: "Notice", body: "A synthetic document.", approved: true,
+  }], {embed: false}));
+  await db.query("INSERT INTO workspaces(tenant_id,owner_id) VALUES ($1,$2)", [fixture.tenant, fixture.principal]);
+  await db.exec(`INSERT INTO user_accounts(id,username,password_hash,global_role,disabled_at)
+    VALUES (gen_random_uuid(),'inactive.user','test','user',now())`);
+  await db.query("INSERT INTO user_workspaces SELECT id,$1,gen_random_uuid() FROM user_accounts", [fixture.tenant]);
+  await db.exec("SET ROLE gateway_writer");
+  assert.equal(await runtime.runPromise(processEmbedding()), "idle");
+  assert.equal(await runtime.runPromise(processIndexedAttention), "idle");
+  assert.equal(await runtime.runPromise(processClassification()), "idle");
+  assert.equal(fetch.mock.callCount(), 0);
+  await db.exec("RESET ROLE; UPDATE user_accounts SET disabled_at=NULL; SET ROLE gateway_writer");
+  assert.equal(await runtime.runPromise(processEmbedding()), "superseded");
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(await runtime.runPromise(processClassification({tenant: fixture.tenant, method: "regex"})), "classified");
+});
 
 test("an interrupted final attempt can be retried after its lease expires", async (t) => {
   process.env.CONTENT_KEY = randomBytes(32).toString("hex");

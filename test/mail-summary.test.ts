@@ -11,7 +11,7 @@ import {
 import { localId } from "../src/mail-projection.ts";
 import { grantReview } from "../src/workspace/store.ts";
 import { SummarySelector, summarize } from "../src/tasks/summarize.ts";
-import { runMailboxSummary } from "../src/workspace/summaries.ts";
+import { runMailboxSummary, runThreadAttention } from "../src/workspace/summaries.ts";
 
 test("the selector offers only the numbers of available passages", async t => {
   t.mock.method(globalThis, "fetch", async (_url: URL, req: RequestInit) => {
@@ -86,7 +86,7 @@ test("a selected passage can lower certainty without implying a new assignment",
   });
 });
 
-test("withdrawal during summary inference withholds its result", async (t) => {
+test("withdrawal withholds the summary and stops a second thread reader", async (t) => {
   const demo = await openDashboardDemo(0, {
     fixtureAttention: true,
     background: false,
@@ -129,4 +129,19 @@ test("withdrawal during summary inference withholds its result", async (t) => {
     { code: "summary_sources_changed" },
   );
   assert.ok(selected);
+  // The rolled-back transaction above leaves access intact for the first thread reader.
+  let sends = 0;
+  await assert.rejects(demo.run(Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    const [row] = yield* db<{ account_id: string }>`SELECT account_id FROM mailbox_connections WHERE tenant_id=${demo.o.tenant}`;
+    const id = localId(demo.o.key, row.account_id, "message", "1");
+    const run = Effect.runPromiseWith(yield* Effect.context());
+    t.mock.method(globalThis, "fetch", async () => {
+      sends++;
+      await run(db`UPDATE access_grants SET read_messages=false WHERE tenant_id=${demo.o.tenant} AND account_id=${row.account_id}`);
+      return Response.json({ choices: [{ message: { content: '{"requests":[]}' } }] });
+    });
+    return yield* runThreadAttention(demo.o.tenant, row.account_id, id);
+  })), { code: "summary_sources_changed" });
+  assert.equal(sends, 1);
 });

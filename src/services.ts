@@ -33,6 +33,7 @@ type ContentService = {
     cleanText: string,
     purpose?: EmbeddingPurpose,
     tenant?: string,
+    beforeChunk?: Effect.Effect<unknown, GatewayError>,
   ) => Effect.Effect<string, GatewayError>;
 };
 export class Content extends Context.Service<Content, ContentService & { current?: Effect.Effect<ContentService, GatewayError> }>()("semality/Content") {
@@ -54,6 +55,7 @@ export class Content extends Context.Service<Content, ContentService & { current
           input: string,
           purpose: EmbeddingPurpose = "document",
           tenant?: string,
+          beforeChunk: Effect.Effect<unknown, GatewayError> = Effect.void,
         ) => {
           const requestVector = (part: string) =>
             Effect.tryPromise({
@@ -73,7 +75,7 @@ export class Content extends Context.Service<Content, ContentService & { current
           return requestVector(input).pipe(
             Effect.catchIf(
               (e) => e.code === "embedding_input_too_long",
-              () => embedInParts(input, requestVector, dimensions),
+              () => embedInParts(input, part => Effect.andThen(beforeChunk, requestVector(part)), dimensions),
             ),
             Effect.map((vector) => JSON.stringify(vector)),
           );
