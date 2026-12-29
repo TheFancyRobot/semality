@@ -120,24 +120,11 @@ async function waitForPostgres(container: string, user: string) {
   throw Error("The disposable PostgreSQL endpoint did not start: " + container);
 }
 
+const fixtureSql = (container: string) => (sql: string) =>
+  docker(["exec", "-i", container, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "semality"], sql);
+
 function verifyMailboxUpgrade(container: string) {
-  const psql = (sql: string) =>
-    docker(
-      [
-        "exec",
-        "-i",
-        container,
-        "psql",
-        "-XAtq",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-U",
-        "postgres",
-        "-d",
-        "semality",
-      ],
-      sql,
-    );
+  const psql = fixtureSql(container);
   const upgrade = readFileSync(
     new URL("./mailbox-upgrade.sql", import.meta.url),
     "utf8",
@@ -178,6 +165,8 @@ const realFetch = globalThis.fetch;
 let providerCalls = 0,
   phase = 0;
 let readStatesChanged = false;
+let movement: "outside" | "returned" | undefined;
+const movePages: string[] = [];
 let usingWeeklyBillsMail = false;
 let denyEmbedding = false;
 let providersOffline = false;
@@ -255,10 +244,17 @@ function fixture(url: URL, init?: RequestInit) {
     if (path.endsWith("/history")) {
       const since = url.searchParams.get("startHistoryId");
       const message = { id: "old-gmail" };
+      if (movement) {
+        if (movement === "outside") movePages.push(url.href);
+        const event = { message, labelIds: ["INBOX"] };
+        return json(movement === "outside"
+          ? { historyId: "103", history: [{ labelsRemoved: [event, event] }] }
+          : { historyId: "104", history: [{ labelsAdded: [event, event] }] });
+      }
       if (phase === 1)
         return json({
-          historyId: "103",
-          history: since === "103" ? [] : [{ messagesDeleted: [{ message }] }],
+          historyId: "105",
+          history: since === "105" ? [] : [{ messagesDeleted: [{ message }] }],
         });
       return json({
         historyId: readStatesChanged ? "102" : "101",
@@ -267,6 +263,10 @@ function fixture(url: URL, init?: RequestInit) {
             ? [{ labelsRemoved: [{ message, labelIds: ["UNREAD"] }] }]
             : [],
       });
+    }
+    if (movement === "outside" && path.endsWith("/messages/old-gmail")) {
+      assert.equal(url.searchParams.get("format"), "metadata");
+      return json({ id: "old-gmail", labelIds: ["ARCHIVE"], internalDate: "1293840000000" });
     }
     if (path.endsWith("/messages/old-gmail"))
       return phase === 1
@@ -299,6 +299,11 @@ function fixture(url: URL, init?: RequestInit) {
           },
         ],
       });
+    if (movement === "outside" && path.endsWith("/messages/old-hotmail")) {
+      assert.equal(path, "/v1.0/me/messages/old-hotmail");
+      assert.doesNotMatch(url.searchParams.get("$select") ?? "", /body/);
+      return json({ id: "old-hotmail", parentFolderId: "Elsewhere", receivedDateTime: "2011-01-01T00:00:00Z" });
+    }
     if (path === "/v1.0/me/messages/old-hotmail")
       return json({
         id: "old-hotmail",
@@ -306,6 +311,13 @@ function fixture(url: URL, init?: RequestInit) {
         receivedDateTime: "2011-01-01T00:00:00Z",
       });
     if (path.endsWith("/delta")) {
+      if (movement) {
+        if (movement === "outside") movePages.push(url.href);
+        const event = movement === "outside"
+          ? { id: "old-hotmail", "@removed": { reason: "deleted" } }
+          : { id: "old-hotmail", receivedDateTime: "2011-01-01T00:00:00Z" };
+        return json({ value: [event, event], "@odata.deltaLink": checkpoint + "-" + movement });
+      }
       const next = readStatesChanged ? checkpoint + "-read" : checkpoint;
       if (readStatesChanged && url.href === checkpoint)
         return json({
@@ -914,6 +926,58 @@ gateway_writer = pool_size=2
       ]),
     );
     assert.deepEqual(await writer.runPromise(gmailIndex), beforeReadChange);
+
+    // Abort after the move removes a message but before the cursor can commit.
+    const sql = fixtureSql(container);
+    const mailIds = async () => (await listFixtureMail()).map(row => row.messageId).sort();
+    const bothIds = [gmail.messageId, unredactedMessage].sort();
+    const providers = ["gmail", "hotmail"] as const;
+    movement = "outside";
+    sql(`CREATE FUNCTION refuse_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF EXISTS (SELECT FROM messages WHERE (tenant_id,account_id)=(NEW.tenant_id,NEW.account_id)) THEN RETURN NEW; END IF;
+        RAISE EXCEPTION 'synthetic checkpoint interruption';
+      END $$;
+      CREATE TRIGGER refuse_checkpoint BEFORE UPDATE OF cursor_box ON mailbox_connections
+        FOR EACH ROW WHEN (NEW.cursor_box IS NOT NULL) EXECUTE FUNCTION refuse_checkpoint();`);
+    try {
+      for (const provider of providers) {
+        await assert.rejects(writer.runPromise(syncMailbox(provider)), error => {
+          while (error instanceof Error && error.cause instanceof Error) error = error.cause;
+          return error instanceof Error && error.message === "synthetic checkpoint interruption";
+        });
+        assert.deepEqual(await mailIds(), bothIds);
+        assert.deepEqual(await writer.runPromise(gmailIndex), beforeReadChange);
+      }
+    } finally {
+      sql("DROP TRIGGER refuse_checkpoint ON mailbox_connections; DROP FUNCTION refuse_checkpoint()");
+    }
+    for (const provider of providers) await writer.runPromise(syncMailbox(provider));
+    // Outlook commits a separate folder inventory page before reading the message delta.
+    assert.equal(movePages.length, 4);
+    assert.deepEqual(movePages.slice(2), movePages.slice(0, 2));
+    assert.equal(new URL(movePages[0]).searchParams.get("startHistoryId"), "102");
+    assert.equal(movePages[1], checkpoint + "-read");
+    assert.deepEqual(await mailIds(), []);
+    assert.deepEqual(await search(), []);
+    assert.equal(sql(`SELECT (SELECT count(*) FROM messages)+(SELECT count(*) FROM members)
+      +(SELECT count(*) FROM embedding_jobs)+(SELECT count(*) FROM mailbox_message_folders)`), "0");
+    movement = "returned";
+    for (const provider of providers) await writer.runPromise(syncMailbox(provider));
+    const replayState = () => sql(`SELECT m.id,m.revision,md5(m.payload),md5(m.original_box),m.is_read,j.id
+      FROM messages m JOIN embedding_jobs j
+        ON (m.tenant_id,m.account_id,m.id,m.revision)=(j.tenant_id,j.account_id,j.message_id,j.revision)
+      WHERE m.original_box IS NOT NULL ORDER BY m.id`);
+    const restoredState = replayState();
+    assert.equal(restoredState.split("\n").length, 2);
+    assert.deepEqual(await mailIds(), bothIds);
+    for (const provider of providers) await writer.runPromise(syncMailbox(provider));
+    assert.equal(replayState(), restoredState);
+    assert.deepEqual(await mailIds(), bothIds);
+    assert.deepEqual((await search()).map(hit => hit.messageId).sort(), bothIds);
+    movement = undefined;
+    console.log("Gmail and Outlook moves passed for rollback, deletion, re-entry and replay with stable message and job IDs.");
+
     for (const provider of ["gmail", "hotmail"] as const) {
       await writer.runPromise(editMailboxHistory(provider, "2011-01-02"));
       assert.equal((await search()).length, 1);
@@ -1017,18 +1081,7 @@ gateway_writer = pool_size=2
     assert.deepEqual(await listFixtureMail(), []);
     assert.equal(count, providerCalls);
     if (snapshot) {
-      const principal = docker([
-        "exec",
-        container,
-        "psql",
-        "-XAt",
-        "-U",
-        "postgres",
-        "-d",
-        "semality",
-        "-c",
-        "SELECT owner_id FROM workspaces",
-      ]);
+      const principal = sql("SELECT owner_id FROM workspaces");
       await verifyFixtureRecovery(
         snapshot,
         {

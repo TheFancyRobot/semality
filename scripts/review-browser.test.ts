@@ -911,16 +911,32 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
     .waitFor();
   assert.notEqual(await page.getByLabel("Reply draft").inputValue(), edit);
   assert.equal(await page.getByText(/Edited in this tab/).count(), 0);
+
+  const allowReads = (enabled: boolean) => db.transaction(async (tx) => {
+    await tx.exec("SET LOCAL ROLE gateway_writer");
+    await tx.query("UPDATE access_grants SET read_messages=$1 WHERE principal_id=$2", [enabled, fixture.principal]);
+  });
+  const blocked = "Do not copy this private edit " + draftMarker;
+  await page.getByLabel("Reply draft").fill(blocked);
+  await page.route(sourcePattern, async route => {
+    await allowReads(false);
+    await route.continue();
+  }, { times: 1 });
+  await page.getByRole("button", { name: "Copy reply" }).click();
+  await page.getByRole("heading", { name: "Review incomplete" }).waitFor();
+  assert.equal(await page.getByLabel("Reply draft").count(), 0);
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), edit);
+  await allowReads(true);
+  await page.locator("#refresh").click();
+  await ready();
+  await page.locator(`#rows .row[data-key="${fixture.account}/${fixture.receipt}"]`).click();
+  await page.getByLabel("Reply draft").waitFor();
+  assert.notEqual(await page.getByLabel("Reply draft").inputValue(), blocked);
+  assert.equal(JSON.stringify(await context.storageState({ indexedDB: true })).includes(draftMarker), false);
   await localLabels.click();
   assert.equal(await page.getByRole("combobox", { name: "Topic" }).inputValue(), "");
   await page.getByRole("combobox", { name: "Topic" }).selectOption("travel");
-  await db.transaction(async (tx) => {
-    await tx.exec("SET LOCAL ROLE gateway_writer");
-    await tx.query(
-      "UPDATE access_grants SET read_messages=false WHERE principal_id=$1",
-      [fixture.principal],
-    );
-  });
+  await allowReads(false);
   await page.getByRole("button", { name: "Apply labels" }).click();
   await page.getByRole("heading", { name: "Review incomplete" }).waitFor();
   assert.equal(await page.getByText(/Edited in this tab/).count(), 0);

@@ -10,11 +10,19 @@ Use the initial read-only access token to select Gmail's system label or the fol
 
 After the provider redirects, signal the initiating tab over the existing account channel without sending account or consent data. It will fetch mailbox state directly and check again on focus. Keep polling as a fallback. An expired attempt or denial must not produce a connected notice.
 
+## Planned draft withdrawal check
+
+Reply drafts are composed locally. Recheck the selected message and current read grant before copying. In the browser fixture, withdraw read access after the user starts copying an edit but before the verification request reaches the gateway. The prior clipboard contents must remain unchanged and the draft must disappear. Restore the test grant and confirm the rejected edit stays absent. Inspect the fictional canary in storage, browser requests and console output without sending messages or using a provider.
+
 ## Planned local review corrections
 
 Add **Edit labels** beside the selected message's existing controls. The owner can change the displayed topic and attention routing independently, including marking an unsupported request or deadline as uncertain. Uncertain mail keeps its evidence for checking and loses the suggested request and date. The original settings remain available. Keep existing draft edits and the one-click Attention control.
 
 Store overrides only with the tab's message notes. Reopen the authorized source on save. Reject a stale edit and clear the override on revision change, access loss, expiry or lock. Preserve the source classifier, encrypted review, browser cache and approved training labels. A temporary correction must not create a persistent follow-up, change the provider, train a model or share an example. Test keyboard use, narrow screens, restoration and source changes with fictional mail. Use short topic names on small screens and system colors and borders for primary controls in forced-colors mode.
+
+## Planned provider checkpoint replay
+
+Use the native synthetic Gmail and Outlook adapters with actual PostgreSQL transactions. Move an existing message outside its selected label or folder. Force a database error at the cursor update, after projection changes in the same transaction. Verify the previous checkpoint and visible mail survive, then retry the same page and check search, listing and dependent rows. Move it back and replay the change to verify one restored result per provider, the same opaque IDs, stable revisions and preserved indexing state. Refuse any full body request outside scope. Exercise this case both directly and through PgBouncer. Only disposable databases may install the test trigger.
 
 ## Planned recovery check for unopened reports
 
