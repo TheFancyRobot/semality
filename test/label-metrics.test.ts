@@ -2,6 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { labelMetrics } from "../scripts/label-metrics.ts";
 import { summaryScore } from "../scripts/evaluate-summaries.ts";
+import { definitions } from "../src/taxonomy.ts";
+import { coverageCases } from "./fixtures/category-coverage.ts";
+
+test("coverage judges every built-in label and includes positives, overlaps and negative messages", () => {
+  const labels = Object.keys(definitions).sort();
+  for (const row of coverageCases) assert.deepEqual([...row.include, ...row.exclude].sort(), labels);
+  for (const label of labels) assert.ok(coverageCases.filter(row => row.include.includes(label)).length >= 3, label);
+  assert.ok(coverageCases.some(row => row.include.length > 1));
+  assert.ok(coverageCases.some(row => !row.include.length));
+});
 
 test("multi-label evaluation counts abstentions as misses and separates unjudged predictions", () => {
   const { perLabel, macroF1 } = labelMetrics(["a", "b", "c"], [

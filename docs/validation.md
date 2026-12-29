@@ -172,6 +172,20 @@ These local regression results use synthetic mail. They inform review of the can
 
 Use a local Ollama installation with the named models and a Playwright Chromium installation. The eight-message browser test starts in a clean profile with a fictional connected account, a deterministic reader and the first three messages already available. Provider consent, human decisions, live redaction and model latency are outside this measurement. The five-minute consent-to-value target still needs a pilot. Separate operational measurements cover [interrupted imports](#interrupted-imports) and the database recovery drill.
 
+The summary evaluation used chronological input. Presenting newest messages first caused four stale or disputed deadline errors on the same set, so the candidate retains the original order and instructions. Limiting valid passage numbers prevented an out-of-range choice on a separate `qwen3.5:4b` trial. That trial still flagged two outdated or disputed deadlines as requests. The default selector remains `gemma4:e2b`.
+
+### Topic coverage
+
+The self-hosted candidate adds [a second category evaluation](classification.md#topic-classification-tests). We used the same 45 fictional messages and all 675 judgments to compare rules 8 and 9 with `gemma2:2b`. Each built-in label has at least three positives. The 50 expected assignments include overlaps. Five messages have no expected label. LLM and combined modes apply the same evidence checks to model findings.
+
+| `npm run eval:categories -- --coverage` option | Expected assignments found, before → after | Extra labels | Exact messages | Empty predictions | Macro F1 |
+|---|---:|---:|---:|---:|---:|
+| `--regex` | 11 → 47 | 0 → 0 | 14 → 42 | 35 → 7 | 0.300 → 0.960 |
+| Default combined mode | 23 → 48 | 2 → 1 | 22 → 42 | 22 → 6 | 0.557 → 0.964 |
+| `--llm` | 18 → 21 | 2 → 1 | 18 → 22 | 25 → 23 | 0.442 → 0.497 |
+
+Combined mode missed an invoice labeled as a copy and a conversational question without a reply prefix. It added correspondence to a patient portal notice. Rules alone also missed a credit embedded in a longer sentence. This synthetic set was used to improve the rules. It has no release pass threshold. The separate 24-message regression keeps its existing checks.
+
 ### Interrupted imports
 
 Run `npm run test:mailbox-native -- --benchmark` with the local mailbox test stack. Two tenants import 5,000 synthetic records each, in pages of 50, while independent clients search and read the initial hits over HTTP. Interrupt one import after 25 pages. Verify the saved cursor on restart, final counts, partial coverage during import and the tenant-specific body on every successful read. The fixture replays provider and sanitizer responses. It enqueues embedding work without consuming it.

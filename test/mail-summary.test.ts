@@ -13,6 +13,21 @@ import { grantReview } from "../src/workspace/store.ts";
 import { SummarySelector, summarize } from "../src/tasks/summarize.ts";
 import { runMailboxSummary } from "../src/workspace/summaries.ts";
 
+test("the selector offers only the numbers of available passages", async t => {
+  t.mock.method(globalThis, "fetch", async (_url: URL, req: RequestInit) => {
+    const data = JSON.parse(String(req.body));
+    const schema = data.format ?? data.response_format.json_schema.schema;
+    assert.deepEqual(schema.properties.points.items.properties.passage.enum, [0, 1]);
+    const message = { content: JSON.stringify({ points: [{ role: "update", passage: 1 }] }) };
+    return Response.json({ message, choices: [{ message }] });
+  });
+  const result = await Effect.runPromise(summarize("message", [{
+    messageId: "new", receivedAt: "2026-12-15T12:00:00Z", subject: "Plans",
+    body: "Thanks for checking. The room is booked.\n> Please book the room.",
+  }]));
+  assert.equal(result.points[0].quote, "The room is booked.");
+});
+
 test("a summary can only return a numbered source passage", async () => {
   const source = [
     {

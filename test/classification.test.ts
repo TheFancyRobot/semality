@@ -56,6 +56,19 @@ test("ungrounded, unknown, or conditional claims cannot create a payment label",
   );
 });
 
+test("model event quotes cannot hide a denial or a zero amount", () => {
+  for (const [label, prefix, quote] of [
+    ["order", "No ", "order was placed"],
+    ["payment", "Unless ", "your card was charged $7.95"],
+    ["refund", "If ", "we refunded £3.50"],
+    ["payment", "", "We charged your account $0.00"],
+    ["bill", "", "Balance due: €0.00"],
+    ["refund", "", "We refunded £0"],
+  ]) {
+    assert.deepEqual(validateFindings({ findings: [{ label, quote }] }, prefix + quote, definitions), [], label);
+  }
+});
+
 test("model billing evidence can quote a dated service invoice subject", () => {
   const subject = "Invoice for your 4/15/26 session";
   const findings = { findings: [{ label: "bill", quote: subject }] };

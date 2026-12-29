@@ -24,7 +24,7 @@ export const Label = Schema.String.check(
 );
 export const Labels = Schema.Array(Label).check(Schema.isMaxLength(32));
 /** Bump when changes to the prompt, evidence checks, or built-in financial rules require reclassification. */
-export const taxonomyRevision = "taxonomy-2.prompt-2.rules-8";
+export const taxonomyRevision = "taxonomy-2.prompt-2.rules-9";
 
 export const ClassificationMethod = Schema.Literals(["auto", "regex", "llm"]);
 export type ClassificationMethod = typeof ClassificationMethod.Type;
@@ -46,8 +46,13 @@ export const findingSchema = Schema.Struct({
 const paid =
   /\b(?:amount paid|total paid|paid(?: in full| today)?\s*[:$£€\d]|(?:you|we) paid|(?:was|we|you were|we have) charged|payment (?:received|successful|processed)|received your payment|charged (?:to|your)|purchased for)\b/i;
 const conditional =
-  /\b(?:if|could|would|will|may|might|never|not|wasn.t|weren.t|failed|declined|pending|example|hypothetical|pre.authori[sz])\b/i;
-const due = /\b(?:amount due|balance due)\s*:\s*[$£€]\s*(?!0(?:\.00)?\b)\d/i;
+  /\b(?:if|unless|could|would|will|may|might|never|no|not|wasn.t|weren.t|failed|declined|pending|example|hypothetical|pre.authori[sz])\b/i;
+const amount = String.raw`[$£€][ \t]*(?=[\d,]*(?:\.\d?)?[1-9])\d[\d,]*(?:\.\d{1,2})?\b`;
+const positiveAmount = new RegExp(amount);
+const due = new RegExp(
+  String.raw`(?:^[ \t]*|[.!?][ \t]+)(?:your |the )?(?:(?:(?:amount|balance|total|payment) due[ \t]*:?[ \t]*|please (?:pay|remit) )${amount}|${amount} balance is (?:still )?due\b|(?:reminder: )?(?:invoice #?[\w-]+|balance) (?:is|remains) (?:unpaid|overdue|past due)\b)`,
+  "im",
+);
 // A dated service invoice can be identified by its subject when the amount
 // and payment instructions are only available in a separate document.
 const invoiceSubject =
@@ -55,7 +60,7 @@ const invoiceSubject =
 const invoiceHeading =
   /^[ \t]*(?:(?:your|new)[ \t]+)?invoice(?:[ \t]*(?:[:#]|[–—-])[ \t]*\S.*|[ \t]+(?:for|from)[ \t]+\S.*)?[ \t]*$/i;
 const invoiceDelivery =
-  /(?:^|[.!?\n][ \t]*)(?:please find (?:your|the) invoice attached|attached is (?:your|the) invoice|here is your invoice|your invoice (?:is attached|is ready|is now available))\b/im;
+  /(?:^|[.!?\n][ \t]*)(?:please find (?:your|the) invoice attached|attached is (?:(?:your|the) invoice|invoice #?\d+)|invoice attached|here is your invoice|your invoice (?:is attached|is ready|is now available))\b/im;
 const invoiceFollowUp =
   /\b(?:reminders?|overdue|past[- ]due|missed payment|payment confirmation|payment received|second notice|final notice|resending|previously sent|copy of (?:your|the) invoice|pro forma|draft|template|sample|estimate|quote|receipt)\b/i;
 const overdueInvoiceRequest =
@@ -74,18 +79,30 @@ function hasOriginalInvoice(text: string) {
       (invoiceHeading.test(subject) && due.test(text)))
   );
 }
-const paidLine =
-  /^(?:amount paid|total paid)\s*:\s*[$£€]\s*\d[\d,.]*(?:\s|$|[.!])/im;
+const paidLine = new RegExp(
+  String.raw`^(?:amount paid|total paid)\s*:\s*${amount}`,
+  "im",
+);
 // Match an affirmative settlement statement with an actual amount. A bare
 // price, a scheduled installment, or a conditional second-person claim is insufficient.
-const amountPayment =
-  /(?:^|[.!?]\s+|\n)[ \t]*(?:you (?:just |successfully )?made (?:a |an )?|we(?:['’]ve| have)? received your )[$£€]\s*\d[\d,]*(?:\.\d{2})?\s+payment\b(?=\s*(?:$|[.!\n]|(?:with|to|towards?|on|for)\b))([^.!?\n]{0,160})/gim;
+const amountPayment = new RegExp(
+  String.raw`(?:^[ \t]*|[.!?][ \t]+)(?:you (?:just |successfully )?made (?:a |an )?|we(?:['’]ve| have)? received your )${amount}\s+payment\b(?=\s*(?:$|[.!\n]|(?:with|to|towards?|on|for)\b))([^.!?\n]{0,160})`,
+  "gim",
+);
 function hasAmountPayment(text: string) {
   if (/\b(?:example|sample|hypothetical) receipt\b/i.test(text)) return false;
   return Array.from(text.matchAll(amountPayment)).some(
     (match) => !conditional.test(match[1]),
   );
 }
+const paymentConfirmed = new RegExp(
+  String.raw`(?:^[ \t]*|[.!?][ \t]+)(?:(?:your (?:card|account) was charged|we charged your (?:card|account)) ${amount}|your payment of ${amount} (?:has been|was) (?:received|processed)\b|thank you for paying [^.?!\n]{0,90}${amount})`,
+  "im",
+);
+const refundConfirmed = new RegExp(
+  String.raw`(?:^[ \t]*|[.!?][ \t]+)(?:we (?:(?:issued|processed) (?:a |your )?refund (?:of |for )?|refunded (?:you )?)${amount}|we sent ${amount} back to your (?:original payment method|card|account)\b|(?:a |your )?${amount} credit (?:was|has been) issued\b)`,
+  "im",
+);
 /** Identify payment, unpaid balance, and refund evidence in the sanitized subject and body. */
 export function ruleLabels(text: string) {
   const labels = new Set<string>();
@@ -96,11 +113,9 @@ export function ruleLabels(text: string) {
   }
   if (
     hasAmountPayment(text) ||
-    ((paidLine.test(text) ||
+    ((paymentConfirmed.test(text) ||
+      paidLine.test(text) ||
       /(?:^|[.!?]\s+|\n)(?:we (?:have )?received your payment|payment (?:was successful|received))(?=[.!\n]|$| (?:of|for)\b)/im.test(
-        text,
-      ) ||
-      /(?:^|[.!?]\s+|\n)we charged your (?:card|account) [$£€]\s*\d/im.test(
         text,
       )) &&
       !/\b(?:example|hypothetical|sample receipt|if you|failed payment|payment failed)\b/i.test(
@@ -108,11 +123,7 @@ export function ruleLabels(text: string) {
       ))
   )
     labels.add("payment");
-  if (
-    /(?:^|[.!?]\s+|\n)we (?:issued|processed) (?:a |your )?refund (?:of |for )?[$£€]\s*\d/im.test(
-      text,
-    )
-  )
+  if (refundConfirmed.test(text) && !/\b(?:example|hypothetical|sample)\b/i.test(text))
     labels.add("refund");
   return labels;
 }
@@ -171,9 +182,13 @@ export function validateFindings(
         !(
           check.test(quote) ||
           (label === "bill" && pos === 0 && invoiceSubject.test(quote) && hasServiceInvoiceSubject(text)) ||
-          (label === "payment" && hasAmountPayment(quote))
+          (label === "bill" && due.test(quote)) ||
+          (label === "refund" && refundConfirmed.test(quote)) ||
+          (label === "payment" && (hasAmountPayment(quote) || paymentConfirmed.test(quote)))
         ) ||
-        conditional.test(prefix + quote)
+        conditional.test(prefix + quote) ||
+        (/[£$€]\s*0\b/.test(quote) && !positiveAmount.test(quote) &&
+          (label === "payment" || label === "bill" || label === "refund"))
       )
         continue;
     }

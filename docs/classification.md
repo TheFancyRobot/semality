@@ -24,7 +24,7 @@ Set `CLASSIFIER_MODE` for both API and worker processes:
 
 An omitted request method or explicit `auto` follows the deployment setting. A conflicting explicit method returns `403 classification_method_forbidden`. The worker checks the setting before claiming a job. Changing the setting updates the classification version; run the bounded `reprocess` command to refresh prior automatic assignments.
 
-Regex rules live in the file selected by `CLASSIFIER_RULES_FILE`. A rule specifies a known category label, one or more selected fields, and an RE2 pattern. Sender and recipient rules run in memory during import. Subject and body rules run against the configured message projection. Patterns are case-sensitive by default and can use inline flags such as `(?i)`. Address values are not persisted; the encrypted projection stores the rule version and matching rule IDs.
+Regex rules live in the file selected by `CLASSIFIER_REGEX_FILE`. A rule specifies a known category label, one or more selected fields, and an RE2 pattern. Sender and recipient rules run in memory during import. Subject and body rules run against the configured message projection. Patterns are case-sensitive by default and can use inline flags such as `(?i)`. Address values are not persisted; the encrypted projection stores the rule version and matching rule IDs.
 
 ## Extend or correct the taxonomy
 
@@ -131,3 +131,7 @@ On the 88 Semality fixtures, the E2B pair placed all 32 genuine obligations in A
 ### Topic classification tests
 
 Run `npm run eval:categories -- --regex` to evaluate regex rules offline, `--llm` for the model alone, or omit the flag to exercise the configured mode. The synthetic judgments cover different email types, ambiguous examples, and an instruction embedded in a message. They are regression fixtures, not estimates of real-mail accuracy. Database integration tests cover category filtering, abstention, retries, revision changes, corrections, and collection isolation.
+
+For the self-hosted candidate, add `--coverage` to use [45 fully judged messages](../test/fixtures/category-coverage.ts). For example, run `npm run eval:categories -- --coverage --regex` and `npm run eval:categories -- --coverage` with an unmodified taxonomy and no extra rules. The report includes the effective method and version, counts for each built-in label, precision, recall, macro F1, empty predictions and exact matches. Exact means that the entire set of built-in labels agreed. A correct empty set counts as both an abstention and an exact match. The report identifies misses by case number and label. It omits subject lines and bodies.
+
+The candidate changes built-in patterns and verifies payment, bill, refund and order evidence more closely. Automated results using the previous rules can be reprocessed as described above. The rules deliberately treat copies and reminders as weak evidence of an original invoice. The [development measurements](validation.md#topic-coverage) include that disagreement. These cases informed the rules. Agree per-label thresholds and use fresh judgments for release acceptance.

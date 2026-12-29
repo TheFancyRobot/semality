@@ -221,6 +221,28 @@ test("starter regex rules cover each built-in label and abstain on ambiguous mai
   assert.deepEqual([...expected].sort(), Object.keys(definitions).sort());
 });
 
+test("starter rules require confirmed events, including for small amounts", () => {
+  const rules = compileRules([]);
+  const labels = (body: string) => rules.classify({ subject: "Details", body }).labels;
+  for (const body of [
+    "Would you like an annual family membership?",
+    "If your order for a table is confirmed, we will let you know.",
+    "Your order for a sofa has not been confirmed.",
+    "If your card was charged £100, call our support line.",
+    "Your card was charged $0.00 for verification.",
+    "Please pay €0.00.",
+    "We have not issued a credit. Your refund is pending.",
+    "Tracking number unavailable. Your parcel has not shipped.",
+    "Would you like to book a meeting?",
+  ]) assert.deepEqual(labels(body), [], body);
+  assert.deepEqual(labels("Your payment of £0.04 was processed."), ["payment"]);
+  assert.deepEqual(labels("Your account was charged €1,101.20."), ["payment"]);
+  assert.deepEqual(labels("We refunded you £55.60."), ["refund"]);
+  assert.deepEqual(labels("Your $13 balance is due next week."), ["bill"]);
+  assert.deepEqual(labels("Your medical appointment is booked for Thursday."), ["appointment", "healthcare"]);
+  assert.deepEqual(labels("Your train leaves in an hour."), ["travel"]);
+});
+
 test("a dated service invoice subject supplies billing evidence", () => {
   const rules = compileRules([]);
   const plainBody = "Your document is available in the portal.";
