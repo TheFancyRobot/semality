@@ -32,7 +32,12 @@ test("mailbox setup persists a separate project's ports and preserves its settin
   assert.equal(owner.PORT, api.PORT);
   assert.equal(worker.DASHBOARD_PORT, "23473");
   assert.equal(providers.OAUTH_CALLBACK_PORT, "23482");
+  const operator = await load("operator");
+  assert.match(operator.MAILBOX_REFRESH_KEY, /^[a-f0-9]{64}$/);
+  assert.notEqual(operator.MAILBOX_REFRESH_KEY, operator.OAUTH_STORAGE_KEY);
+  assert.equal(api.MAILBOX_REFRESH_KEY, undefined);
   setup({ COMPOSE_PROJECT_NAME: "other", MAILBOX_API_PORT: "23474" });
+  assert.deepEqual(await load("operator"), operator);
   assert.deepEqual(await load("api"), api);
   assert.deepEqual(await load("compose"), compose);
 });

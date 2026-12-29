@@ -164,4 +164,8 @@ SELECT to_regclass('public.application_clients') IS NULL AS needs_application_gr
 \i /docker-entrypoint-initdb.d/045-application-grants.sql
 \endif
 \i /docker-entrypoint-initdb.d/046-member-message.sql
+SELECT to_regclass('public.mailbox_refresh_key') IS NULL AS needs_refresh_key \gset
+\if :needs_refresh_key
+\i /docker-entrypoint-initdb.d/047-refresh-key.sql
+\endif
 SELECT pg_advisory_unlock(861275413);

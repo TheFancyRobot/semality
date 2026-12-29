@@ -24,6 +24,7 @@ import type { ReviewPublicKey } from "./review-keys.ts";
 import { historyStartForDays, validHistoryDate } from "./mail-history.ts";
 import { mailboxRedactionEnabled, sanitizeMailbox } from "./mail-privacy.ts";
 import { resolveOwner } from "./workspace/owner.ts";
+import { refreshKey } from "./refresh-key.ts";
 export class MailSource extends Context.Service<
   MailSource,
   {
@@ -177,14 +178,14 @@ export const connectMailbox = (
     }
     const account = randomUUID(),
       collection = randomUUID();
-    const box = encrypt(op.key, [op.tenant, account, "refresh"].join("/"), {
-      subject: "",
-      body: refreshToken,
-    });
     if (kind !== "native" && kind !== "web")
       return yield* failure(400, "invalid_option");
     yield* db.withTransaction(
       Effect.gen(function* () {
+        const key = yield* refreshKey(op.key, true);
+        const box = encrypt(key, [op.tenant, account, "refresh"].join("/"), {
+          subject: "", body: refreshToken,
+        });
         const principalId = yield* ensureOwner;
         const recipient =
           storage === "private"
@@ -220,6 +221,7 @@ const connectedAccess = (provider: Provider, account: string, lease?: string, re
       source = yield* MailSource;
     const result = yield* db.withTransaction(
       Effect.gen(function* () {
+        const key = yield* refreshKey(op.key);
         const scoped = db`tenant_id=${op.tenant} AND account_id=${account} AND provider=${provider}`;
         const fence = lease
           ? db`AND lease_id=${lease} AND lease_until>now()`
@@ -234,7 +236,10 @@ const connectedAccess = (provider: Provider, account: string, lease?: string, re
             lease ? "sync_lease_expired" : "connection_changed",
           );
         const aad = [op.tenant, account, "refresh"].join("/");
-        const token = decrypt(op.key, aad, row.refresh_box).body;
+        const token = yield* Effect.try({
+          try: () => decrypt(key, aad, row.refresh_box).body,
+          catch: () => failure(500, "refresh_key_unavailable"),
+        });
         const refreshed = yield* Effect.result(
           source.refresh(provider, token, row.oauth_client_kind),
         );
@@ -249,7 +254,7 @@ const connectedAccess = (provider: Provider, account: string, lease?: string, re
           refreshed.success.refreshToken &&
           refreshed.success.refreshToken !== token
         ) {
-          const box = encrypt(op.key, aad, {
+          const box = encrypt(key, aad, {
             subject: "",
             body: refreshed.success.refreshToken,
           });

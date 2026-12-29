@@ -260,6 +260,29 @@ Removing a folder immediately removes messages held only by that folder from loc
 
 **Upgrading an existing personal installation.** Stop the application and workers with `npm run mailbox:stop`. Keep the database running, apply `npm run mailbox:migrate`, then start the updated services with `npm run mailbox:run`. Migration 030 removes vectors, pending embedding jobs and automated categories from raw or unverified revisions. Encrypted message payloads and owner labels stay in place. The embedding and classification worker verifies older redacted ciphertext before those revisions rejoin the indexes. Connections made before history limits retain their full history until you set a start date. Connections made before folder selection start with all eligible folders. The first time you narrow a selection, older cached messages without recorded folder membership are removed immediately. Selected mail is restored as history is imported.
 
+## Rotate the provider refresh key
+
+This self-hosted candidate uses `MAILBOX_REFRESH_KEY` in the private `operator.env` for new installs. Existing installs continue to open provider tokens with `OAUTH_STORAGE_KEY` until the first explicit rotation. Keep `OAUTH_STORAGE_KEY` unchanged. It also protects workspace data, folder selection and stable mailbox identities. The search API never needs the refresh key.
+
+1. Stop all dashboard, watcher and worker processes. For the local supervisor use `npm run mailbox:stop`. Keep PostgreSQL running. Apply `npm run mailbox:migrate` and make an encrypted backup with the matching current secrets stored separately. Keep third-party supervisors from restarting a worker during the operation.
+2. Stage a new random key in a private file. Run the following commands from the checkout in a shell without key or database overrides. The first command refuses to replace an existing staged file.
+
+   ```sh
+   node --input-type=module <<'JS'
+   import { randomBytes } from "node:crypto";
+   import { writeFileSync } from "node:fs";
+   writeFileSync(".secrets/mailbox/next-refresh.env",
+     "MAILBOX_NEXT_REFRESH_KEY=" + randomBytes(32).toString("hex") + "\n",
+     { mode: 0o600, flag: "wx" });
+   JS
+   npm run mailbox:rotate-refresh-key
+   ```
+
+3. A successful run prints the token count. If the command was interrupted, keep the staged file and repeat the rotation command with the same keys. `alreadyActive` confirms that the staged key is already in effect. A wrong key or damaged token aborts the transaction. Resolve the error before changing settings.
+4. After success, use a private editor or secret manager to replace or add the single `MAILBOX_REFRESH_KEY` value in `.secrets/mailbox/operator.env` with the staged value. Update every operator process. Archive the matching keys with the appropriate backup access controls, then retire the staging file. Restart the usual service and check `npm run mailbox -- status` and the next sync for each provider. A stale worker refuses to refresh.
+
+This operation leaves existing browser vaults, content keys and provider permissions intact. If a refresh token was exposed, revoke the provider grant and reconnect the affected mailbox. Older backups still require their own keys. [Restore quarantine](applications.md#limits-and-recovery)
+
 ## Run at login on macOS
 
 Install a per-user `launchd` agent that starts the mailbox supervisor at login and restarts it after a nonzero exit:

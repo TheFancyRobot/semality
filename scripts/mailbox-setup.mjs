@@ -59,7 +59,7 @@ if (!existsSync(root)) {
     save("owner.env", `OWNER_TOKEN=${owner}\nPORT=${apiPort}\n`);
     save(
       "operator.env",
-      `OWNER_TENANT_ID=${randomUUID()}\nOAUTH_STORAGE_KEY=${secret()}\n`,
+      `OWNER_TENANT_ID=${randomUUID()}\nOAUTH_STORAGE_KEY=${secret()}\nMAILBOX_REFRESH_KEY=${secret()}\n`,
     );
     save(
       "providers.env",

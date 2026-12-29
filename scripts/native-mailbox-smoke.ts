@@ -78,6 +78,8 @@ const credentials = {
 };
 const embeddingUrl = "http://127.0.0.1:11434/v1/embeddings";
 const embeddingInputs: string[] = [];
+delete process.env.MAILBOX_REFRESH_KEY;
+delete process.env.MAILBOX_NEXT_REFRESH_KEY;
 Object.assign(process.env, {
   DATABASE_TRANSACTION_POOLING: String(pooled),
   GMAIL_CLIENT_ID: "smoke-gmail",
@@ -493,7 +495,7 @@ gateway_writer = pool_size=2
     return "postgres://" + role + ":" + password + "@" + address + "/semality";
   }
   function layers(role: "gateway_api" | "gateway_writer" | "gateway_dashboard") {
-    return Services.pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord({
+    return Services.pipe(Layer.provideMerge(ConfigProvider.layer(ConfigProvider.fromEnvRecord({
       ...process.env, DATABASE_URL: databaseUrl(role),
     }))));
   }
@@ -518,7 +520,7 @@ gateway_writer = pool_size=2
     preview: readOriginalPreview,
     sanitize: sanitizeMailbox,
   });
-  const writer = ManagedRuntime.make(
+  let writer = ManagedRuntime.make(
     Layer.merge(layers("gateway_writer"), source),
   );
   const reader = ManagedRuntime.make(layers("gateway_api"));
@@ -898,6 +900,24 @@ gateway_writer = pool_size=2
     const removed = gmail;
     let pendingDelivery: string | undefined;
     if (recovery) {
+      const next = secret();
+      const rotate = () => execFileSync(process.execPath, ["scripts/rotate-refresh-key.ts"], {
+        encoding: "utf8",
+        env: { ...process.env, DATABASE_URL: databaseUrl("gateway_writer"), MAILBOX_NEXT_REFRESH_KEY: next },
+      });
+      const log = rotate();
+      assert.match(log, /"rotated":2/);
+      assert.ok(!log.includes(next) && !log.includes(process.env.OAUTH_STORAGE_KEY!));
+      assert.match(rotate(), /"alreadyActive":true/);
+      const before = providerCalls;
+      await assert.rejects(writer.runPromise(syncMailbox("gmail")), { code: "invalid_refresh_key" });
+      assert.equal(providerCalls, before);
+      await writer.dispose();
+      process.env.MAILBOX_REFRESH_KEY = next;
+      writer = ManagedRuntime.make(Layer.merge(layers("gateway_writer"), source));
+      await writer.runPromise(syncMailbox("gmail"));
+      assert.deepEqual(await search(), reimported);
+      console.log("Refresh key rotation passed for two accounts, a repeat invocation and a stale worker.");
       const task = await writer.runPromise(
         saveTask(owner, {
           name: "Fixture count",
