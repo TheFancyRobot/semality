@@ -2,6 +2,12 @@
 
 The account dashboard resolves personal workspace access, deployment administration and organization membership separately. The RBAC reference covers how a request acquires its scope, where PostgreSQL enforces ownership and when an existing session loses access. [Dashboard roles and permissions](rbac.md)
 
+## Planned comparison of search before and after masking
+
+Measure the effect of masking on a fixed fictional corpus. Give every message a name, an order reference and a product. Compare name searches against searches by reference and product. Score the same message first and in the first three and ten results. Count queries that become identical after masking. Use the same English full-text scoring, cosine distance, tie order and local model in both arms. Keep typed keywords intact as the gateway does. Run the real local detector on document text and semantic query text for the masked arm.
+
+Use only constants from the test, a loopback embedding service and disposable PostgreSQL expressions. Keep clear fictional text out of the mailbox tables. Expose no switch to bypass redaction in the application. Print aggregate scores only. Refuse a remote model before sending an example. Check that the name canaries disappear and that unique keyword controls work before interpreting the results.
+
 ## Planned checks at the embedding provider
 
 The embedding worker checks the first claim and later checks each smaller input after a length error. A disable, lease expiry or destination change can occur between those checks and the HTTP request, especially during asynchronous credential preparation. Use the same per-request transport check as classification for the first document, every smaller input and search queries. Keep the worker's shared source, job and owner locks only until the HTTP client accepts the request. Skip conflicting locks. Check the current provider before reading the live job. Release the transaction before awaiting the answer. Keep the independent completion check. A blocked request should not exhaust an interrupted final attempt.

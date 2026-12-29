@@ -214,6 +214,20 @@ Three runs on 29 December 2026 gave the same aggregate results. A fourth run aft
 
 For the combined semantic and hybrid runs, recall@3 was 0.824 and nDCG@3 was 0.798. Opposite delivery and refund outcomes could outrank the intended result. A high top-ten recall alone does not establish that a first answer is accurate. Independently judged pilot data remains open.
 
+### Search after name masking
+
+`npm run eval:search-redaction` compares two versions of 12 fictional orders. Each has a distinct customer, product and order reference. The control uses those constants directly. The second version masks known participants, runs local Presidio on documents and semantic inputs and leaves keyword terms intact. Both score the same target order in disposable PostgreSQL with English full-text ranking and exact cosine distance. The script refuses a remote model, writes no mailbox records and reports aggregate counts. These measurements isolate ranking before any gateway fallback.
+
+Three runs with the same local `all-minilm:latest` model on 29 December 2026 agreed on all 144 rankings by the cutoffs below. Each cell counts searches that returned the intended order first, within three results and within ten results, out of 12.
+
+| Terms | Keyword control | Keyword masked | Semantic control | Semantic masked |
+|---|---:|---:|---:|---:|
+| Customer name | 12 / 12 / 12 | 0 / 0 / 0 | 9 / 12 / 12 | 1 / 3 / 10 |
+| Product | 12 / 12 / 12 | 12 / 12 / 12 | 12 / 12 / 12 | 12 / 12 / 12 |
+| Reference | 12 / 12 / 12 | 12 / 12 / 12 | 1 / 4 / 12 | 3 / 6 / 10 |
+
+All 12 distinct name queries became one identical semantic input. The same ranking for every person therefore scored ten hits in the first ten positions by chance. The product and reference inputs remained distinct. When the participant name is masked, search for a product or use an exact local reference and check the original at the provider. This controlled comparison cannot estimate the effect on a particular mailbox.
+
 ## Evaluation and quality gates
 
 - Maintain versioned synthetic query judgments for lexical, paraphrase, date, account, thread and category tasks. Report nDCG@10 and recall@10 per provider and combined, against keyword-only and exact-vector baselines. Record model, quantization, chunking and policy revision. For each model change, review quality by slice before promotion.
