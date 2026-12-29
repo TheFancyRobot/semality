@@ -1,5 +1,7 @@
 # Public interfaces for review
 
+The [self-hosted app access candidate](applications.md) documents named bearer credentials, limits and source links. The running gateway serves its implemented contract at `GET /openapi.json`. The broader REST and MCP lists below include proposals.
+
 ## Shared search contract
 
 The [draft OpenAPI operation](contracts/search.openapi.yaml) defines the search wire format. MCP uses its SearchRequest and SearchResult schemas for tool input and structured output. In implementation, generate these representations from a single set of Effect Schemas and compare them to reviewed contract fixtures. A bounded page of hits can have complete corpus coverage even when another result page is available.

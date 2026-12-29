@@ -24,6 +24,8 @@ Mailbox owners connect through the provider’s browser consent screen. The Sema
 
 New connections use private review. The worker processes mail in memory and encrypts the saved request or summary for your browser. Self-hosted owners can opt into historical keyword and semantic search with `--local-index` when connecting. [Personal mailbox setup guide](docs/personal-mail.md) Its persistent database and owner credential are separate from the demo. Choose Gmail labels or Hotmail folders and the import start date during sign-in. New connections default to the past 30 UTC days and keep syncing new mail. For a small initial import, run `npm run mailbox -- connect gmail --folder INBOX --days 7`. To change the date later, use `npm run mailbox -- history gmail --edit`. Change folders later with `npm run mailbox -- folders gmail` or `npm run mailbox -- folders hotmail`. Newly selected folders import their history. Removing a folder immediately withdraws mail held only by that folder from local search. Stop the local mailbox service from any terminal in the project with `npm run mailbox:stop`, or double-click **Stop Semality.command** in Finder.
 
+The [app access guide for the release candidate](docs/applications.md) walks through issuing separate credentials for REST and Hermes, checking a citation and withdrawing a mailbox.
+
 ## Run the synthetic demo
 
 Use Node.js 26 and npm. The shortest path starts an in-memory PostgreSQL database (PGlite) with pgvector and seeds three synthetic messages. A sample message and a distractor are granted to the demo credential. A private reply in the same thread is stored outside its collection.
