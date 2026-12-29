@@ -86,6 +86,7 @@ export async function verifyFixtureRecovery(
     message: string;
     hotmail: string;
     principal: string;
+    client: string;
     delivery: string;
   },
   contentKey: Buffer,
@@ -211,6 +212,18 @@ export async function verifyFixtureRecovery(
       "3",
     );
     assert.equal(sql("SELECT count(*) FROM mailbox_connections"), "2");
+    assert.equal(sql("SELECT pg_has_role('gateway_dashboard','gateway_writer','USAGE')"), "t");
+    const activeClient = () => sql(`SELECT count(*) FROM principals p
+      CROSS JOIN LATERAL authenticate(p.token_hash) WHERE p.tenant_id=:'tenant' AND p.id=:'client'`);
+    assert.equal(activeClient(), "1");
+    const quarantine = readFileSync(new URL("./quarantine-applications.sql", import.meta.url), "utf8");
+    sql(quarantine);
+    sql(quarantine);
+    assert.equal(activeClient(), "0");
+    assert.equal(sql(`SELECT count(*) FROM application_events WHERE tenant_id=:'tenant'
+      AND client_id=:'client' AND operation='revoke' AND version=2`), "1");
+    assert.equal(sql("SELECT count(*) FROM application_clients WHERE revoked_at IS NULL"), "0");
+    assert.equal(sql("SELECT count(*) FROM access_grants WHERE principal_id=:'client'"), "0");
     const deliveryState = () =>
       sql(
         "SELECT state || '/' || attempts FROM workspace_deliveries WHERE tenant_id=:'tenant' AND id=:'delivery'",
@@ -329,6 +342,7 @@ export async function verifyFixtureRecovery(
           restoreMs,
           crashRestartMs: restartMs,
           appliedFixtureDeletionRecords: 2,
+          restoredAppRevocationVerified: true,
           quarantinedWorkspaceDeliveries: 1,
           runtimeLogins: 0,
         }),

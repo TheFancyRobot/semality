@@ -685,16 +685,17 @@ gateway_writer = pool_size=2
     assert.notEqual(gmail.accountId, unredactedAccount);
     const owner = ownerConfig();
     await writer.runPromise(initialize(owner));
-    const [scope] = await writer.runPromise(mailboxStatus);
     const issue = async (name: string) => {
+      const scope = (await writer.runPromise(mailboxStatus)).find(m => m.account_id === gmail.accountId)!;
       const result = await writer.runPromise(changeApplication(owner, {
         action: "application.save", name, days: 1, readMessages: true,
         accounts: [{ id: gmail.accountId, version: scope.share_scope_version }],
       }, Effect.void));
       assert.ok(result.credential);
-      return result.credential;
+      assert.ok(result.id);
+      return { id: result.id, credential: result.credential };
     };
-    const independent = { ...headers, authorization: "Bearer " + await issue("REST") };
+    const independent = { ...headers, authorization: "Bearer " + (await issue("REST")).credential };
     const spec = await (await realFetch(base + "/openapi.json", { headers: independent })).json();
     assert.ok(spec.paths["/v1/search"].post);
     const query = { mode: "keyword" as const, query: label };
@@ -714,7 +715,7 @@ gateway_writer = pool_size=2
     const sdk = new Client({ name: "independent", version: "1" });
     try {
       await sdk.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp"), {
-        requestInit: { headers: { authorization: "Bearer " + await issue("SDK") } }, fetch: realFetch,
+        requestInit: { headers: { authorization: "Bearer " + (await issue("SDK")).credential } }, fetch: realFetch,
       }));
       assert.deepEqual((await sdk.callTool({ name: "search_emails", arguments: query })).structuredContent, page);
       assert.deepEqual((await sdk.callTool({ name: "get_email", arguments: {
@@ -726,7 +727,7 @@ gateway_writer = pool_size=2
       assert.ok(root, "Set HERMES_AGENT_DIR to the Hermes Agent checkout with its venv");
       const home = mkdtempSync(join(tmpdir(), "semality-hermes-"));
       try {
-        const credential = await issue("Hermes");
+        const { credential } = await issue("Hermes");
         const version = await new Promise<string>((resolve, reject) => {
           const child = execFile(process.env.HERMES_PYTHON ?? join(root, "venv/bin/python"), ["-B", fileURLToPath(new URL("./hermes-smoke.py", import.meta.url))],
             { timeout: 45000, cwd: home, env: { HOME: home, HERMES_HOME: home, PYTHONPATH: root, PATH: process.env.PATH } },
@@ -930,7 +931,14 @@ gateway_writer = pool_size=2
         "indexed",
       );
     }
+    const delegated = recovery ? await issue("Restore fixture") : undefined;
     const snapshot = recovery ? snapshotFixture(container) : undefined;
+    if (delegated) {
+      await writer.runPromise(changeApplication(owner, {
+        action: "application.revoke", client: { id: delegated.id, version: 1 },
+      }, Effect.void));
+      assert.equal((await postSearch(query, { ...headers, authorization: "Bearer " + delegated.credential })).status, 401);
+    }
     phase = 1;
     for (const provider of ["gmail", "hotmail"] as const)
       await writer.runPromise(syncMailbox(provider));
@@ -970,6 +978,7 @@ gateway_writer = pool_size=2
           message: removed.messageId,
           hotmail: retained.accountId,
           principal,
+          client: delegated!.id,
           delivery: pendingDelivery!,
         },
         Buffer.from(process.env.CONTENT_KEY!, "hex"),

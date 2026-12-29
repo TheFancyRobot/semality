@@ -668,8 +668,8 @@ export const verifiedSessionRole = (
   });
 // Legacy adoption: rotate the disclosed owner bearer and this workspace's review
 // credential in place, storing a new independent bearer in the existing
-// encrypted review box. Access grant rows, keys, ciphertext, settings, tasks,
-// hooks and mail identifiers are untouched.
+// encrypted review box. The workspace mapping retires delegated applications.
+// Owner and review grants, keys, ciphertext, settings, tasks, hooks and mail IDs stay intact.
 export const tokenHex = (token: string) =>
   createHash("sha256").update(token).digest("hex");
 export const adoptWorkspace = (tenant: string, owner: string, key: Buffer) =>
