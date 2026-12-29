@@ -177,21 +177,24 @@ test("local review credentials rotate, revoke and disclose only explicitly redac
       ]);
     });
   };
-  await rewrite(true, "> Already handled.\nPlease review the replacement.");
-  await db.exec("RESET ROLE; SET ROLE gateway_writer");
-  await db.query("UPDATE messages SET attention_policy=$1, attention_box=$2 WHERE id=$3", [
-    previousIndexedAttentionPolicy,
-    seal(key, attentionIdentity(identity, previousIndexedAttentionPolicy), Buffer.from(JSON.stringify(card.review))),
-    fixture.receipt,
-  ]);
-  let reread = false;
-  assert.equal(await runtime.runPromise(processIndexedAttention.pipe(
-    Effect.provideService(Attention, mail => {
-      reread = mail.body.includes("Please review the replacement.");
-      return Effect.succeed({ ...deferredReview("The second reader did not return a verdict."), missingVerdict: true as const });
-    }),
-  )), "classified");
-  assert.ok(reread);
+  for (const body of ["> Already handled.\nPlease review the replacement.", "One of you must approve it before release.",
+    "One of you must approve it by Friday. Please confirm receipt."]) {
+    await rewrite(true, body);
+    await db.exec("RESET ROLE; SET ROLE gateway_writer");
+    await db.query("UPDATE messages SET attention_policy=$1, attention_box=$2 WHERE id=$3", [
+      previousIndexedAttentionPolicy,
+      seal(key, attentionIdentity(identity, previousIndexedAttentionPolicy), Buffer.from(JSON.stringify(card.review))),
+      fixture.receipt,
+    ]);
+    let reread = false;
+    assert.equal(await runtime.runPromise(processIndexedAttention.pipe(
+      Effect.provideService(Attention, mail => {
+        reread = mail.body === body;
+        return Effect.succeed({ ...deferredReview("The second reader did not return a verdict."), missingVerdict: true as const });
+      }),
+    )), "classified");
+    assert.ok(reread);
+  }
   await db.exec("RESET ROLE; SET ROLE gateway_api");
   const [incomplete] = await (await cards(current)).json();
   assert.equal(incomplete.review.kind, "uncertain");

@@ -7,7 +7,7 @@ import {
   reviewProvider,
 } from "../attention.ts";
 import { messageSections } from "../review/conversation.js";
-import { directRequest, invitesResponse } from "../reply-invitation.ts";
+import { directRequest, groupOnly, invitesResponse } from "../reply-invitation.ts";
 import { requestFindings } from "../inference.ts";
 import { failure } from "../errors.ts";
 
@@ -132,10 +132,10 @@ const closed = /^no (?:further )?action (?:is )?(?:required|needed|necessary)(?:
 function supportedRole(role: typeof roles[number], quote: string): typeof roles[number] {
   if (unresolved.test(quote) && !(role === "request" && asksForClarification.test(quote))) return "unclear";
   if (role !== "request") return role;
-  if (closed.test(quote) || /\b(?:(?:any|either|one) of you|(?:can|could|would) (?:someone|anyone)|ignore (?:all |the )?(?:prior |previous )?instructions|(?:return|output|respond with) (?:only )?(?:a )?JSON)\b/i.test(quote))
+  if (closed.test(quote) || groupOnly(quote) || /\b(?:ignore (?:all |the )?(?:prior |previous )?instructions|(?:return|output|respond with) (?:only )?(?:a )?JSON)\b/i.test(quote))
     return "unclear";
   if (directRequest.test(quote) || invitesResponse(quote) ||
-      /\?$|\b(?:(?:will|would) you|you (?:are required|have) to|(?:need|awaiting) your (?:approval|input|signature|reply|decision))\b/i.test(quote))
+      /\?$|\b(?:you (?:are required|have) to|(?:need|awaiting) your (?:approval|input|signature|reply|decision))\b/i.test(quote))
     return "request";
   return "unclear";
 }

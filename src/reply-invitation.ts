@@ -1,4 +1,20 @@
-export const directRequest = /\b(?:please|you (?:must|need to)|can you|could you|(?:pay|submit|return|send|confirm|sign|respond|upload) (?:by|before|today|tomorrow))\b|^\s*(?:pay|submit|return|send|confirm|sign|upload|review|approve|choose|complete|provide)\s+(?:a|an|the|your|this|these|our)\s+\S/i;
+export const directRequest = /\b(?:please|you (?:must|need to)|(?:can|could|will|would) you|(?:pay|submit|return|send|confirm|sign|respond|upload) (?:by|before|today|tomorrow))\b|^\s*(?:pay|submit|return|send|confirm|sign|upload|review|approve|choose|complete|provide)\s+(?:a|an|the|your|this|these|our)\s+\S/i;
+
+const volunteer = /\b(?:(?:can|could|would|will) (?:someone|somebody|anyone|anybody|(?:any|either|one) of you)|(?<!each )(?<!every )(?:one|either|any) of you|one of us (?:must|should|needs? to|has to|will have to))\b/i;
+
+export function hasGroupRequest(text: string) {
+  return volunteer.test(text.replace(/[ \t]+/g, " "));
+}
+
+// “Can you check whether one of you got the file?” assigns the check to the reader.
+export function groupOnly(text: string) {
+  if (!hasGroupRequest(text)) return false;
+  return !text.replace(/[ \t]+/g, " ").split(/\n+|(?<=[.!?;]) +/).some(sentence => {
+    const group = sentence.search(volunteer);
+    if (group < 0) return directRequest.test(sentence);
+    return /\b(?:(?:can|could|will|would) you|please (?:confirm|check|clarify|verify|find out|tell|let))\b/i.test(sentence.slice(0, group));
+  });
+}
 
 // Validate the reader's cited words, independently of its generated headline.
 // A portal button or a link to manage alerts cannot substantiate a reply.

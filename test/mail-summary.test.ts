@@ -141,6 +141,15 @@ test("a cited imperative can assign an object to the reader without a question o
   assert.deepEqual(points.map(p => p.role), ["request", "request", "request", "unclear", "unclear"]);
 });
 
+test("requests to every recipient differ from requests for a single volunteer", async () => {
+  const { points } = await Effect.runPromise(summarize("message", [{
+    messageId: "new", receivedAt: "2026-12-15", subject: "Forms",
+    body: "One of you must sign.\nEach one of you must send the completed form.",
+  }]).pipe(Effect.provideService(SummarySelector, () =>
+    Effect.succeed([{ role: "request", passage: 0 }, { role: "request", passage: 1 }]))));
+  assert.deepEqual(points.map(p => p.role), ["unclear", "request"]);
+});
+
 test("only an unqualified closure in a later message can reclassify an earlier request as context", async () => {
   const read = (body: string) => Effect.runPromise(summarize("thread", [
     { messageId: "1", subject: "Visit", receivedAt: "2026-12-15", body: "Please confirm by Friday." },

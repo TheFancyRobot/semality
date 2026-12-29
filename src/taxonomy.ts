@@ -24,7 +24,7 @@ export const Label = Schema.String.check(
 );
 export const Labels = Schema.Array(Label).check(Schema.isMaxLength(32));
 /** Bump when changes to the prompt, evidence checks, or built-in financial rules require reclassification. */
-export const taxonomyRevision = "taxonomy-2.prompt-2.rules-11";
+export const taxonomyRevision = "taxonomy-2.prompt-2.rules-13";
 
 export const ClassificationMethod = Schema.Literals(["auto", "regex", "llm"]);
 export type ClassificationMethod = typeof ClassificationMethod.Type;
@@ -51,7 +51,11 @@ const clauseBreak = /[!?;\n]|\.(?!\d)|\b(?:and|but)\b/i;
 // Read around the matched event, even if the model omitted a qualifier from its quote.
 export function confirmedEvent(text: string, start: number, end: number) {
   if (/[.!?]/.test(text[start])) start++;
-  const prefix = text.slice(Math.max(0, start - 160), start).split(clauseBreak).at(-1) ?? "";
+  const before = text.slice(Math.max(0, start - 160), start);
+  // A condition can govern both sides of “and”, even in a shortened model quote.
+  const lead = before.split(/[,;!?\n]|\.(?!\d)/).at(-1) ?? "";
+  if (/\b(?:if|unless|provided that)\b.*\band\b/i.test(lead)) return false;
+  const prefix = before.split(clauseBreak).at(-1) ?? "";
   const after = text.slice(end, end + 160);
   if (/\b(?:received your payment|payment (?:received|(?:was )?successful|processed))$/i.test(text.slice(start, end)) &&
       /^\s*(?:(?:of|for)\s+|:\s*)?[$£€]\s*0+(?:\.0+)?(?!\d|[.,]\d)/i.test(after)) return false;
@@ -114,7 +118,7 @@ const paymentConfirmed = new RegExp(
   "im",
 );
 const refundConfirmed = new RegExp(
-  String.raw`(?:^[ \t]*|[.!?][ \t]+)(?:we (?:(?:issued|processed) (?:a |your )?refund (?:of |for )?|refunded (?:you )?)${amount}|we sent ${amount} back to your (?:original payment method|card|account)\b|(?:a |your )?${amount} credit (?:was|has been) issued\b)`,
+  String.raw`(?:^[ \t]*|[.!?][ \t]+|(?<=\band)[ \t]+)(?:we (?:(?:issued|processed) (?:a |your )?refund (?:of |for )?|refunded (?:you )?)${amount}|we sent ${amount} back to your (?:original payment method|card|account)\b|(?:a |your )?${amount} credit (?:was|has been) issued\b)`,
   "im",
 );
 /** Identify payment, unpaid balance, and refund evidence in the sanitized subject and body. */
@@ -135,6 +139,10 @@ export function ruleLabels(text: string) {
   return labels;
 }
 // For evidence-sensitive labels the quote must describe a specific event.
+export const passwordChange = /\byour (?:(?:account|login) )?(?:password (?:was|has been)|\[SECRET\](?: been)?) (?:changed|reset|updated)\b/i;
+const portalNotice = /\byour (?:(?:lab|test) results are|prescription is) (?:now )?(?:ready|available)\b/i;
+const exchange = /\?|\b(?:i|me|my|let['’]s|(?:can|could|would|will) you|let us know)\b/i;
+
 const evidence: Record<string, RegExp> = {
   shipping:
     /\b(?:has shipped|has been shipped|out for delivery|tracking (?:number|id)|estimated delivery|shipment (?:is|was|has)|package (?:is|was|has))\b/i,
@@ -163,6 +171,8 @@ export function validateFindings(
   for (const { label, quote } of parsed.findings) {
     if (!Object.hasOwn(vocabulary, label)) throw Error("invalid category");
     if (!text.includes(quote)) continue;
+    if (label === "correspondence" && (passwordChange.test(quote) || portalNotice.test(quote)) && !exchange.test(quote))
+      continue;
     if (label === "invoice") {
       const subjectQuote =
         text.startsWith(quote) &&

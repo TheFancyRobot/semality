@@ -1,4 +1,4 @@
-import { invitesResponse } from "./reply-invitation.ts";
+import { groupOnly, invitesResponse } from "./reply-invitation.ts";
 import { createHash } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { attentionModel, attentionReviewer, reviewProvider, localBackend, passagesFor, autoPayGuidance, paymentScheduleInstructions } from "./attention.ts";
@@ -46,7 +46,7 @@ function callbackKind(candidate: typeof selection.Type, citedText: string) {
 }
 
 const contact = /\b(?:call|phone|contact|reach out)\b/i;
-export const threadPolicy = createHash("sha256").update(JSON.stringify([prompt,callbackExamples,contact.source,output,schema,attentionModel,attentionReviewer,autoPayGuidance,paymentScheduleInstructions("scheduled payment"),"thread-v6"])).digest("hex");
+export const threadPolicy = createHash("sha256").update(JSON.stringify([prompt,callbackExamples,contact.source,output,schema,attentionModel,attentionReviewer,autoPayGuidance,paymentScheduleInstructions("scheduled payment"),"thread-v7"])).digest("hex");
 
 export function assessConversation(messages: readonly SummaryInput[]) {
   return Effect.gen(function* () {
@@ -91,6 +91,11 @@ export function assessConversation(messages: readonly SummaryInput[]) {
         const evidence = message && parts.find(p => p.messageId === message.messageId && clean(p.text).includes(quote));
         if (!message || !evidence || quote.length < 4 || !r.headline.trim())
           return yield* failure(503,"thread_assessment_invalid");
+        const sentence = clean(evidence.text).split(/(?<=[.!?;]) +/).find(line => line.includes(quote));
+        if (groupOnly(sentence ?? quote)) {
+          asks.push({kind:"uncertain",headline:"No assignee specified",condition:"",messageId:message.messageId,passage:sentence ?? quote,field:evidence.field});
+          continue;
+        }
         const citedText = parts.filter(p => p.messageId === message.messageId).map(p => clean(p.text)).join(" ");
         const kind = callbackKind({...r,quote}, citedText);
         if (kind === "optional_reply" && !invitesResponse(quote)) continue;

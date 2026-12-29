@@ -221,6 +221,33 @@ test("starter regex rules cover each built-in label and abstain on ambiguous mai
   assert.deepEqual([...expected].sort(), Object.keys(definitions).sort());
 });
 
+test("direct questions about the sender's help start conversations without a reply prefix", () => {
+  const rules = compileRules([]);
+  const conversation = (body: string) => rules.classify({ subject: "Plans", body }).labels.includes("correspondence");
+  for (const question of [
+    "I have a spare seat. Would you like me to pick you up?",
+    "Do you want me to book the room?",
+    "Shall I bring my notes tomorrow?",
+  ]) assert.equal(conversation(question), true, question);
+  for (const notice of [
+    "Would you like to join our newsletter?",
+    "Do you want an upgrade?",
+    "Would you like me to",
+    "Example wording: Shall I bring my notes?",
+  ]) assert.equal(conversation(notice), false, notice);
+});
+
+test("masked identifiers retain transactional context without classifying a placeholder alone", () => {
+  const rules = compileRules([]);
+  const labels = (body: string) => rules.classify({ subject: "Update", body }).labels;
+  assert.deepEqual(labels("Flight [PII] to [PII] will depart from gate [PII]."), ["travel"]);
+  assert.deepEqual(labels("Flight [PII] is delayed."), ["travel"]);
+  assert.deepEqual(labels("Your account [SECRET] been changed successfully."), ["security"]);
+  assert.deepEqual(labels("Your [SECRET] reset."), ["security"]);
+  for (const text of ["[SECRET]", "Your account [SECRET] is a voucher.", "Flight [PII] deals", "Your [PII] changed."])
+    assert.deepEqual(labels(text), [], text);
+});
+
 test("starter rules require confirmed events, including for small amounts", () => {
   const rules = compileRules([]);
   const labels = (body: string) => rules.classify({ subject: "Details", body }).labels;
@@ -236,6 +263,9 @@ test("starter rules require confirmed events, including for small amounts", () =
     "No order was placed.",
     "Please pay €0.00.",
     "We have not issued a credit. Your refund is pending.",
+    "If your return arrived and a $15 credit was issued, check your balance.",
+    "The bag arrived and a $0.00 credit was issued.",
+    "The return arrived and a $7 credit was issued only if it was unopened.",
     "Tracking number unavailable. Your parcel has not shipped.",
     "Would you like to book a meeting?",
   ]) assert.deepEqual(labels(body), [], body);
@@ -246,6 +276,7 @@ test("starter rules require confirmed events, including for small amounts", () =
   assert.deepEqual(labels("We refunded $5 only if eligible. We refunded $2."), ["refund"]);
   assert.deepEqual(labels("Your account was charged €1,101.20."), ["payment"]);
   assert.deepEqual(labels("We refunded you £55.60."), ["refund"]);
+  assert.deepEqual(labels("Your items arrived and a €12 credit has been issued."), ["refund"]);
   assert.deepEqual(labels("Your $13 balance is due next week."), ["bill"]);
   assert.deepEqual(labels("Your medical appointment is booked for Thursday."), ["appointment", "healthcare"]);
   assert.deepEqual(labels("Your train leaves in an hour."), ["travel"]);

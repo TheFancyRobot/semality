@@ -5,7 +5,8 @@ import {
   serialModelSchedule,
 } from "./attention-schedule.ts";
 import { SqlClient } from "effect/sql";
-import { Attention, AttentionSourceCheck, attentionPolicy, previousAttentionPolicy } from "./attention.ts";
+import { Attention, AttentionSourceCheck, attentionPolicy, messageGuidance, previousAttentionPolicy } from "./attention.ts";
+import { hasGroupRequest } from "./reply-invitation.ts";
 import { messageSections } from "./review/conversation.js";
 import { decrypt, open, seal } from "./privacy.ts";
 import type { ReviewAssessment } from "./review/triage.js";
@@ -73,10 +74,11 @@ function classifyJob(job: Job) {
     }
     if (job.projection_revision !== job.revision)
       yield* db`UPDATE messages SET projection_redacted=true,projection_revision=revision WHERE ${mine}`;
-    // A previous reader could stop at the first quote and miss an inline reply.
+    // Revisit inline replies and mail affected by the new routing instructions.
     let previous: ReviewAssessment | undefined;
     if (job.attention_box && job.attention_policy === previousIndexedAttentionPolicy &&
         !job.attention_retry && payload.body.length <= 7000 && payload.subject.length <= 256 &&
+        !messageGuidance(payload.subject + "\n" + payload.body) && !hasGroupRequest(payload.body) && !hasGroupRequest(payload.subject) &&
         !payload.body.includes(">") && messageSections(payload.body)?.every(section => !section.quoted)) {
       try {
         const saved: ReviewAssessment = JSON.parse(open(

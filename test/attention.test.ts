@@ -1,7 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect } from "effect";
-import { classifyAttention, passagesFor } from "../src/attention.ts";
+import { classifyAttention, messageGuidance, passagesFor } from "../src/attention.ts";
+
+test("topic reminders distinguish a direct instruction, a routine bill and a separate personal request", () => {
+  assert.match(messageGuidance("Invoice ready. Balance due Friday."), /unless it actually requests/);
+  const direct = messageGuidance("Invoice A. Please remit payment today.");
+  assert.match(direct, /personal instruction/);
+  assert.doesNotMatch(direct, /unless it actually requests/);
+  assert.match(messageGuidance("One of you must approve the form."), /volunteer/);
+  assert.equal(messageGuidance("One of you must sign. Please send me the file."), "");
+  assert.match(messageGuidance("Would you like me to get dessert?"), /personal plan/);
+  assert.match(messageGuidance("New device sign-in"), /blocked access/);
+  assert.equal(messageGuidance("The meeting has moved."), "");
+});
 
 test("inline evidence stays separate and shares the authored text budget", () => {
   const source = { subject: "", body: "Opening.\nOn Wednesday, A wrote:\n> Please send by Sunday.\nPlease sign by Friday.\n> Old invoice.\nI will check the amount." };
@@ -22,6 +34,29 @@ test("oversized HTML is withheld from inference without dropping the subject", (
 });
 
 const modelReply = (value: unknown) => Response.json({ message: { content: JSON.stringify(value) } });
+
+test("a model cannot assign a group request to the reader or keep its deadline", async t => {
+  t.mock.method(globalThis, "fetch", async () => modelReply({
+    kind: "decision", headline: "Approve the file", condition: "", reason: "Signature", timing: "by Friday", evidence: 1,
+  }));
+  const read = (body: string) => Effect.runPromise(classifyAttention({ subject: "Team", body }));
+  for (const body of ["One of you must approve this by Friday.", "Could someone sign by Friday?", "Can either of you sign?"]) {
+    const review = await read(body);
+    assert.equal(review.kind, "uncertain");
+    assert.equal(review.passage, body);
+    assert.equal(review.deadline, "");
+    assert.equal(review.headline, undefined);
+  }
+  for (const body of [
+    "Each one of you must approve this by Friday.",
+    "Every one of you must sign by Friday.",
+    "One of you must sign. Could you approve the file by Friday?",
+    "Can you confirm whether any of you received the file?",
+  ]) assert.equal((await read(body)).kind, "decision", body);
+  const mixed = await read("One of you must sign by Friday. Would you approve the file by Monday?");
+  assert.equal(mixed.kind, "decision");
+  assert.equal(mixed.deadline, "by Monday");
+});
 
 test("model evidence is cited from the current message and uncertain work carries no deadline", async t => {
   let result: unknown = { headline: "Approve the budget", condition: "", timing: "", reason: "It is the recipient's turn.", kind: "decision", evidence: 1 };

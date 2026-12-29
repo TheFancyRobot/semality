@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { Config, Effect, Schema } from "effect";
 import { RE2JS } from "re2js";
 import { failure } from "./services.ts";
-import { classificationMode, confirmedEvent, Label, ruleLabels } from "./taxonomy.ts";
+import { classificationMode, confirmedEvent, Label, passwordChange, ruleLabels } from "./taxonomy.ts";
 import type { Payload } from "./privacy.ts";
 import { offerLanguage } from "./review/triage.js";
 
@@ -39,7 +39,7 @@ const defaults: (typeof ruleSchema.Type)[] = [
   {
     label: "travel",
     fields: ["subject", "body"],
-    pattern: String.raw`(?im)^(?:(?:your )?(?:(?:flight|train|bus|travel) itinerary|boarding pass|hotel reservation|flight confirmation|hotel booking confirmation)|check in for your flight|flight [a-z0-9]{2}\s?\d{1,4} (?:to|from|departs|arrives)|your (?:train|flight) (?:now )?(?:departs|leaves|arrives))\b`,
+    pattern: String.raw`(?im)^(?:(?:your )?(?:(?:flight|train|bus|travel) itinerary|boarding pass|hotel reservation|flight confirmation|hotel booking confirmation)|check in for your flight|flight (?:[a-z0-9]{2}\s?\d{1,4}|\[PII\]) (?:to|from|departs|arrives|is (?:delayed|cancel(?:l)?ed))|your (?:train|flight) (?:now )?(?:departs|leaves|arrives))\b`,
   },
   {
     label: "subscription",
@@ -49,7 +49,7 @@ const defaults: (typeof ruleSchema.Type)[] = [
   {
     label: "security",
     fields: ["subject", "body"],
-    pattern: String.raw`(?im)^(?:(?:new|unusual) sign[- ]in|password reset(?:$| (?:request|code|confirmation))|your (?:account )?password (?:was|has been) changed|(?:your |one.time |enter (?:your|the) )?verification code|security alert|two.factor authentication code)\b`,
+    pattern: String.raw`(?im)^(?:(?:new|unusual) sign[- ]in|password reset(?:$| (?:request|code|confirmation))|${passwordChange.source}|(?:your |one.time |enter (?:your|the) )?verification code|security alert|two.factor authentication code)\b`,
   },
   {
     label: "development",
@@ -65,6 +65,11 @@ const defaults: (typeof ruleSchema.Type)[] = [
     label: "correspondence",
     fields: ["subject"],
     pattern: String.raw`(?i)^\s*re:\s*\S`,
+  },
+  {
+    label: "correspondence",
+    fields: ["subject", "body"],
+    pattern: String.raw`(?im)(?:^|[.!?][ \t]+)(?:(?:would you like|do you want) me to|shall I) [^.!?\n]+\?`,
   },
   {
     label: "promotion",

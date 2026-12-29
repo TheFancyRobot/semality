@@ -1,4 +1,4 @@
-import { directRequest, invitesResponse } from "./reply-invitation.ts";
+import { directRequest, groupOnly, invitesResponse } from "./reply-invitation.ts";
 import { MailHtmlLimit, visibleMailText } from "./providers/visible-mail-text.ts";
 import { AttentionSchedule } from "./attention-schedule.ts";
 import { createHash } from "node:crypto";
@@ -92,6 +92,37 @@ export function paymentScheduleInstructions(text: string) {
   return paymentSchedule.test(text) ? "\n" + scheduledPaymentGuidance : "";
 }
 
+// Keep topic-specific reminders out of unrelated messages and out of the mail itself.
+const paymentRequest = /\bplease (?:pay|remit)\b/i;
+const contextRules: { when: RegExp; unless?: RegExp; guidance: string }[] = [
+  {
+    when: paymentRequest,
+    guidance: "Distinguish a request to pay from a statement. A personal instruction to pay or remit an amount is action, even on a new invoice. Just an invoice, amount and due date without an instruction or failed payment is information. An automatic collection needs no manual payment unless it failed.",
+  },
+  {
+    when: /\binvoice\b|\bbalance (?:is )?due\b/i, unless: paymentRequest,
+    guidance: "A bill is information unless it actually requests a payment, reports a failed or overdue payment, or assigns another step. “Invoice available. Balance due next week.” gives a date, so choose information. “Please pay the amount on this invoice.” directly asks for payment, so choose action. Keep any instruction for a failed collection.",
+  },
+  {
+    when: /\bwould you like me to\b/i,
+    guidance: "A question about what the sender should do for a personal plan calls for a reply. Use optional_reply for elective outreach that requires an answer only to pursue an offer.",
+  },
+  {
+    when: /\b(?:(?:one|either) of (?:you|us|the)|some(?:one|body)|any(?:one|body)|who (?:should|will)|assignment)\b/i,
+    unless: /\b(?:please|could you|can you|will you|would you)\b/i,
+    guidance: "If only one person in a group needs to do something and no one is selected, use uncertain. This includes asking for a volunteer. If everyone must act, or the recipient is asked to coordinate, check or answer separately, keep that personal request.",
+  },
+  {
+    when: /\b(?:sign[ -]?in|login|new device|security alert)\b/i,
+    guidance: "A routine security notice with advice only if a login was unexpected is information. A confirmed incident, blocked access or an explicit verification requirement may call for action.",
+  },
+];
+
+export function messageGuidance(text: string) {
+  return contextRules.filter(rule => rule.when.test(text) && !rule.unless?.test(text))
+    .map(rule => "\n" + rule.guidance).join("");
+}
+
 // Compare complete source content. A repeated headline or shared citation
 // alone cannot distinguish two different installments or invoices.
 export function messageCopyFingerprint(source: Source) {
@@ -105,7 +136,8 @@ export const previousAttentionPolicy = createHash("sha256")
   .update(JSON.stringify(["whole-message-v1", wholeMessageContexts, ...attentionSettings]))
   .digest("hex");
 export const attentionPolicy = createHash("sha256")
-  .update(JSON.stringify(["whole-message-v2-inline", wholeMessageContexts, ...attentionSettings, answerFormat, directRequest.source]))
+  .update(JSON.stringify(["whole-message-v3-ownership-timing", wholeMessageContexts, ...attentionSettings, answerFormat, directRequest.source,
+    contextRules.map(({ when, unless, guidance }) => [String(when), String(unless), guidance])]))
   .digest("hex");
 
 type Source = { subject: string; body: string; providerPromotion?: boolean };
@@ -253,8 +285,8 @@ export function classifyMarketing(source: Source, model: string, localEndpoint?:
 // A single numbered passage can include both a request and invoice metadata.
 // Verify the timing against the request sentence when the source distinguishes them.
 function requestTiming(evidence: string, timing: string, headline: string) {
-  const sentences = evidence.split(/\n+|(?<=[.!?])\s+/u);
-  const requests = sentences.filter(line => directRequest.test(line));
+  const sentences = evidence.split(/\n+|(?<=[.!?;])\s+/u);
+  const requests = sentences.filter(line => directRequest.test(line) && !groupOnly(line));
   const candidates = requests.length ? requests.join(" ") : evidence;
   const verified = timing && /\b\d|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|noon|midnight/i.test(timing) &&
     candidates.replace(/\s+/gu, " ").toLowerCase().includes(timing.toLowerCase()) ? timing : "";
@@ -293,7 +325,8 @@ export function classifyAttention(source: Source, model = attentionModel, localE
         const evidence = parts[raw.evidence];
         if (!evidence) return deferredReview("The model could not identify a supporting passage.");
         const unsupportedInvitation = raw.kind === "optional_reply" && !invitesResponse(evidence.text);
-        const kind = raw.kind === "promotion" || unsupportedInvitation ? "information" : raw.kind;
+        const proposed = raw.kind === "promotion" || unsupportedInvitation ? "information" : raw.kind;
+        const kind = proposed !== "information" && groupOnly(evidence.text) ? "uncertain" : proposed;
         const hasAsk = kind !== "information" && kind !== "uncertain";
         const clean = (text: string) => text.trim().replace(/\s+/gu, " ");
         const displayText = (text: string) => clean(text)
@@ -322,7 +355,8 @@ export function classifyAttention(source: Source, model = attentionModel, localE
 }
 export function assessActionItem(source: Source) {
   return Effect.flatMap(reviewProvider, ({ primary, reviewer, backend, schedule, check }) => Effect.gen(function* () {
-    const instructions = recallPrompt + paymentScheduleInstructions(source.subject + "\n" + source.body) + answerFormat;
+    const text = source.subject + "\n" + source.body;
+    const instructions = recallPrompt + paymentScheduleInstructions(text) + messageGuidance(text) + answerFormat;
     const first = yield* classifyAttention(source, primary, endpoint, instructions, "none", backend(primary));
     let review = first;
     let lastModel = primary;

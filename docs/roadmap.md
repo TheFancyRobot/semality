@@ -52,7 +52,14 @@ Open a managed pilot after the demand test and hosted safeguards. Require provid
 
 ## Current implementation status
 
-The table covers the current working tree, including uncommitted changes.
+**The self-hosted candidate is under review.** The [validation record](validation.md#delivery-order) separates local exercises from release evidence. Four questions still determine whether to publish.
+
+1. **Can both providers be connected and kept in sync?** Repeat the [live protocol](validation.md#two-real-mailboxes) with owner consent, including folder changes, removals and reconnects. The [move and replay tests](validation.md#moves-and-checkpoint-replay) use simulated accounts.
+2. **Can owners trust the queue?** Agree [quality criteria](validation.md#checking-release-criteria) before judging new mail. Measure missed requests, false alerts and unsupported deadlines alongside time to the first useful result. The [development results](validation.md#self-hosted-candidate-measurements) include mistakes.
+3. **Can an operator recover safely?** Verify [storage, backup and deletion replay](recovery.md) on the intended deployment with its actual keys. Confirm isolation, off-host recovery, retention, remote TLS and performance limits there.
+4. **Is distribution approved?** Complete the [provider and data-use review](providers.md#data-inventory-for-review), verify the installation from the reviewed revision and obtain maintainer approval.
+
+The [personal pilot](validation.md#workflow-evaluation-and-pilot-measures) will inform the first inbox integration and paid offer.
 
 | Area | Status |
 |---|---|
@@ -68,5 +75,7 @@ The table covers the current working tree, including uncommitted changes.
 | Personal reference application and subsequent inbox panel | New connections use private review storage. In Action Items, the browser unlocks encrypted review content and shows requests with links to the originals at the provider. Existing self-hosted indexes can be converted explicitly. The candidate adds local topic and attention corrections, including a way to flag an unsupported request or deadline. Draft edits and corrections last for the tab session. Encrypted browser-local follow-ups survive reopening. Message and conversation summary tasks run on demand with cited, redacted passages. Scheduled summary runs, cross-device state and pilot quality measurements are open. [Tasks discovery](summary-tasks.md) The inbox panel follows the personal pilot. [Open Action Items](personal-mail.md#open-action-items) |
 | Model inputs under a redaction opt-out | Semantic queries require local PII analysis and secret masking before embedding. Classification and document embedding require a redacted source. Migration 030 retires derivatives of raw and unverified revisions. The candidate redacts report instructions and tests synthetic secret removal. The [candidate measurements](validation.md#self-hosted-candidate-measurements) cover twelve privacy cases, a forced embedding retry and a local draft. More diverse inputs and deployment-specific storage verification remain open. [Model-input policy](security.md#model-inputs-for-the-first-public-release) |
 | Paid hosted service | Planned after the personal pilot and hosted readiness review. |
+
+### Earlier baseline
 
 On 30 November 2026, type checking, 70 automated tests, four Chromium workflows, and the native mailbox and recovery drills passed locally. The native run used PostgreSQL 16, pgvector, a local Presidio analyzer and simulated provider accounts. The installed personal dashboard also passed owner sign-in, Gmail configuration display and sign-out in Chromium. Earlier live Gmail testing exercised read-only grant refresh and historical search through REST and MCP. Live Outlook.com acceptance is deferred. The local Ollama search evaluation reproduced its synthetic baseline. [Search baseline](validation.md#synthetic-search-baseline) · [Listing evidence](validation.md#workflow-evaluation-and-pilot-measures) · [Recovery drill evidence](validation.md#local-backup-and-crash-recovery)

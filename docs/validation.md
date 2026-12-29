@@ -221,7 +221,7 @@ These local regression results use synthetic mail. They inform review of the can
 |---|---|
 | `npm run eval:privacy` | With the English Presidio analyzer, the candidate retained 20 of 20 checked facts and missed 0 of 43 planted secrets across 12 messages. The previous sanitizer left four of six new values visible in the settings example. The new test covers Gmail and Outlook client secrets, provider keys and copied JSON. A separate test checks the input sent to the local detector, including wrapped values and escaped quotes. The earlier 11 messages cover inline replies, reset codes, database URLs and recovery phrases. |
 | `npm run eval:categories -- --regex` and `npm run eval:categories` | Both the rules and the default local classifier with `gemma2:2b` matched 24 required assignments across all 15 labels in 24 messages. Neither returned a forbidden label. Each left two messages empty. The default classifier also returned three predictions without a judgment. Macro F1 was 1.0 on judged assignments only. Some labels have a single positive case. |
-| `npm run eval:attention -- --production` | Local `qwen3.5:4b` and `gemma4:e2b` matched 79 of 91 three-way decisions, compared with 80 on the previous candidate and 72 before the format change. Both candidate runs found all 33 requests, with six false alerts and no missing verdicts. The reserved split was 19/24 on the repeat run after one additional informational message went to Uncertain. Both runs had eight true alerts and three false alerts on that split, up from two false alerts before the format change. Precision was 0.727 and recall 1.0. The confirmation split scored 12/12. |
+| `npm run eval:attention -- --production` | With `qwen3.5:4b` and `gemma4:e2b`, 81 of 91 three-way decisions matched the reference. All 33 requests surfaced, with three false alerts, 29 uncertain decisions and no missing verdicts. The previous candidate matched 79 decisions with six false alerts. In the 24-case reserved split the readers agreed with 19 judgments, finding all eight requests and raising two false alerts (precision 0.800, recall 1.000). The confirmation split scored 12/12. |
 | `npm run eval:summaries` | [Three local summary checks](#summary-quality) cover 42 synthetic messages and threads. All returned citations matched the authorized source. The default reader still missed one open request and its deadline. |
 | `npm run eval:queue` | On an M2 Max with 32 GiB and Chromium 151.0.7922.34, the first cited request appeared in 2,087 ms including automated key setup, 1,861 ms from the create-key click. Returning to Action Items took 29/47 ms median/p95 during a paused import and 29/53 ms after completion, 20 visits each. Resuming five more messages and refreshing coverage took 179 ms. No server errors or external requests were observed. |
 
@@ -269,13 +269,13 @@ The self-hosted candidate adds [a second category evaluation](classification.md#
 
 | `npm run eval:categories -- --coverage` option | Expected assignments found, before → after | Extra labels | Exact messages | Empty predictions | Macro F1 |
 |---|---:|---:|---:|---:|---:|
-| `--regex` | 11 → 47 | 0 → 0 | 14 → 42 | 35 → 7 | 0.300 → 0.960 |
-| Default combined mode | 23 → 48 | 2 → 1 | 22 → 42 | 22 → 6 | 0.557 → 0.964 |
-| `--llm` | 18 → 22 | 2 → 1 | 18 → 23 | 25 → 22 | 0.442 → 0.513 |
+| `--regex` | 11 → 49 | 0 → 0 | 14 → 44 | 35 → 5 | 0.300 → 0.987 |
+| Default combined mode | 23 → 49 | 2 → 0 | 22 → 44 | 22 → 5 | 0.557 → 0.987 |
+| `--llm` | 18 → 22 | 2 → 0 | 18 → 23 | 25 → 23 | 0.442 → 0.520 |
 
-The rules 11 rerun retained the same results in regex and combined modes after adding zero-value receipt checks. Both modes also passed all 24 original regression messages.
+Under rules 11, the combined classifier found 48 labels and added one extra. A trial changing the description of correspondence alone produced the same errors. Rules 13 recognize a sender's direct offer, check one-way updates against a conversation claim and verify a credit after another event. The rules also cover shortened quotes with an earlier condition. Both regex and combined mode passed the separate 24-message regression.
 
-Combined mode missed an invoice labeled as a copy and a conversational question without a reply prefix. It added correspondence to a patient portal notice. Rules alone also missed a credit embedded in a longer sentence. This synthetic set was used to improve the rules. It has no release pass threshold. The separate 24-message regression keeps its existing checks.
+The remaining discrepancy in both modes is case 11. The fixture expects both `invoice` and `bill` for “Copy of your invoice”. The [original-invoice rule](classification.md#extend-or-correct-the-taxonomy) excludes copies and returns only `bill`. We kept the judgment unchanged and counted the miss. Resolve the definition before labeling a new release set. These synthetic examples informed development and have no release pass threshold.
 
 ### Checking release criteria
 
@@ -298,7 +298,14 @@ npm run --silent eval:quality -- thresholds.json reference.json predictions.json
 
 Compare the reference and threshold digests with preflight. The scorer does no inference. It fails on missing cases, missing providers, invalid inputs or unmet overall criteria. Check each provider separately in the output. Uncertain answers count as unsurfaced, so an uncertain answer to a request costs recall.
 
-In a rehearsal with 27 simulated messages per provider, local redaction, `gemma2:2b` and the two local attention models, all 54 cases returned predictions. We found 54 of 58 expected topics with two extra labels and eight empty topic lists. The queue surfaced eight of ten requests with three false alerts. Ten decisions were uncertain. A dry run requiring perfect precision and recall failed on invoices, travel, security, correspondence and attention. Those deliberately strict settings only tested the check. Release targets and fresh judgments remain open.
+The rehearsal used 27 simulated messages per provider, local redaction, `gemma2:2b` and both local attention models. All 54 cases returned predictions against the same reference and threshold digests. An earlier run found 54 of 58 expected topics with two extras and eight of ten requests with three false alerts.
+
+| Rules 13 | Expected topics found | Extra topics | Requests surfaced | False alerts |
+|---|---:|---:|---:|---:|
+| Gmail fixture | 27/28 | 0 | 4/4 | 0 |
+| Outlook.com fixture | 30/30 | 0 | 6/6 | 0 |
+
+Six messages had no predicted topic and nine attention decisions were uncertain. The scorer correctly exited with status 1 for `invoice.recall` under the deliberately perfect dry-run criteria, because of [case 11](#topic-coverage). The attention criterion counts whether a request surfaced. It does not distinguish Information from Uncertain on non-requests. The [three-way evaluation](#self-hosted-candidate-measurements) measures that distinction. Release targets and independent judgments remain open.
 
 ### Interrupted imports
 

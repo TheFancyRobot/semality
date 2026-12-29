@@ -25,4 +25,6 @@ The implementation entry points are [the summary operation](../src/tasks/summari
 
 ## Verification
 
+The candidate checks who owes the next step in the selected passage. A request to one unspecified volunteer is unclear. A request to every recipient can still be a personal request. The tests in `test/mail-summary.test.ts` cover this distinction with fixed model selections.
+
 The browser tests cover closing and reopening a private review, carrying a previously seen request outside the seven-day window, both summary commands, and opening the cited source. The candidate offers the selector only the passage numbers present after clipping and removal of quoted replies. The task tests inspect the model request, reject an unavailable citation independently and withhold a result if access or the model destination changes during generation. The candidate checks English request wording separately from the model vote. It can mark a point for clarification or move it to earlier context after an unqualified closure. The check never adds a new request. [Local evaluation](validation.md#self-hosted-candidate-measurements) still shows omissions on multi-request threads. A local-model smoke test used fictional mail in which a later confirmation resolved an earlier signature request. Live Outlook.com acceptance remains deferred.

@@ -22,6 +22,21 @@ test("thread readers see dated messages together and the verified ask cites its 
   assert.equal(result.complete,true);
   assert.deepEqual(result.requests.map(r=>[r.kind,r.messageId,r.passage]),[["optional_reply","original",request.quote]]);
 });
+test("a shortened thread quote cannot hide that the task still needs a volunteer", async t => {
+  const assignment = "One of you must approve the form by Friday.";
+  const personal = "Please send me the file.";
+  t.mock.method(globalThis, "fetch", async () => Response.json({ choices: [{ message: { content: JSON.stringify({
+    requests: [
+      { ...request, kind: "action", quote: "approve the form", headline: "Approve the form by Friday" },
+      { ...request, kind: "action", quote: personal, headline: "Send the file" },
+    ],
+  }) } }] }));
+  const review = await Effect.runPromise(assessConversation([{ ...messages[0], body: assignment + " " + personal }]));
+  assert.equal(review.complete, true);
+  assert.deepEqual(review.requests.map(r => [r.kind, r.passage]), [["uncertain", assignment], ["action", personal]]);
+  assert.doesNotMatch(review.requests[0].headline, /approve|Friday/i);
+});
+
 test("an unverified citation cannot move a request to its reminder",async t=>{
   t.mock.method(globalThis,"fetch",async()=>Response.json({choices:[{message:{content:JSON.stringify({requests:[{...request,email:2}]})}}]}));
   await assert.rejects(Effect.runPromise(assessConversation(messages)),{code:"thread_assessment_invalid"});

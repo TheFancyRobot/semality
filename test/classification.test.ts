@@ -112,6 +112,38 @@ test("evidence qualifiers apply to the quoted event, including omitted condition
   ]) assert.deepEqual(labels(label, text), [label], text);
 });
 
+test("a credit in a second clause still needs unconditional source evidence", () => {
+  const credit = "a £12.25 credit was issued";
+  const claim = "The return was received and " + credit;
+  const labels = (text: string, quote = text) =>
+    validateFindings({ findings: [{ label: "refund", quote }] }, text, definitions);
+  for (const quote of [credit, claim]) {
+    assert.deepEqual(labels(claim + ".", quote), ["refund"]);
+    assert.deepEqual(labels("If " + claim + ", keep this email.", quote), []);
+    assert.deepEqual(labels(claim + " only if the items matched.", quote), []);
+  }
+  assert.deepEqual(labels("The payment failed and " + credit + ".", credit), ["refund"]);
+});
+
+test("a service update alone is insufficient evidence of a conversation", () => {
+  const labels = (quote: string) => validateFindings(
+    { findings: [{ label: "correspondence", quote }] }, quote, definitions,
+  );
+  const notice = "Your lab results are now available.";
+  for (const quote of [
+    "Your account [SECRET] been changed successfully.",
+    "Your password has been reset.",
+    "Patient portal\n" + notice + " Please contact the clinic for details.",
+    "Your prescription is ready for pickup.",
+  ]) assert.deepEqual(labels(quote), [], quote);
+  for (const quote of [
+    notice + " Should we call together?",
+    "Your password has been reset. I can help you sign back in.",
+    "Thanks for your notes. Your slides are ready.",
+    "The change request is available for review.",
+  ]) assert.deepEqual(labels(quote), ["correspondence"], quote);
+});
+
 test("model billing evidence can quote a dated service invoice subject", () => {
   const subject = "Invoice for your 4/15/26 session";
   const findings = { findings: [{ label: "bill", quote: subject }] };
