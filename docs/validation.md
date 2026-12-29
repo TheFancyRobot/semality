@@ -4,6 +4,24 @@
 
 The native smoke test imports 2011 Gmail and Hotmail fixtures through loopback OAuth callbacks into disposable PostgreSQL with pgvector. It uses live local Presidio and captures the text sent to a deterministic embedding fixture. It compares REST and MCP search, message reads and on-demand classifications under the restricted API role. It checks default redaction, explicit opt-out, reimport under a changed setting, mailbox status, repeat upgrades, incremental removal and disconnect. [Run the native test](personal-mail.md#verification)
 
+## Offline retrieval and clean installation
+
+The self-hosted candidate passed a fresh installation on 29 December 2026 with Node 26.13.1 and Docker Desktop. A separate checkout and Compose project ran `npm ci`, setup, startup, migration, status and manual expiry. A synthetic owner enrolled in Chromium, viewed both connection actions and signed out. After an encrypted dump, refresh-key rotation with no connections and an idempotent retry, the same owner could sign in again. The drill included the empty-installation fix. It made no provider connection. On a 2 GiB Docker VM the initial startup with a second analyzer stack and other database tests running hit a statement timeout. The isolated run succeeded.
+
+For H9, perform `npm ci` first. From a clean checkout without local settings, mount just the source and installed dependencies. The example uses the tested Linux Node image.
+
+```sh
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,nosuid,nodev,size=128m --user "$(id -u):$(id -g)" -w /app \
+  -v "$PWD/node_modules:/app/node_modules:ro" -v "$PWD/src:/app/src:ro" \
+  -v "$PWD/scripts:/app/scripts:ro" -v "$PWD/migrations:/app/migrations:ro" \
+  -v "$PWD/test:/app/test:ro" -v "$PWD/package.json:/app/package.json:ro" \
+  node@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 \
+  node --test --test-concurrency=1 test/foundation.test.ts test/application-grants.test.ts test/message-list.test.ts
+```
+
+Four tests passed with only loopback networking, embedded PostgreSQL and deterministic inference. REST and MCP agreed on both pages, stale coverage and an empty complete range in every ranking mode. The checkpoint and job count stayed unchanged. The foundation tests also passed outside the container with `REAL_MODEL=1 node --test test/foundation.test.ts` and local Ollama embeddings. The separate native Gmail Tasks fixture rejects provider calls during retrieval and checks the PostgreSQL connection version, sync timestamp and pending work. These drills use synthetic mail.
+
 ## Synthetic Gmail Tasks ingestion and search
 
 Run `npm run test:mailbox-native -- --gmail-tasks` with Docker, local Presidio and Ollama `all-minilm:latest` (384 dimensions). The test uses read-only Gmail OAuth and history responses generated from an authored fixture. It runs the actual import worker, PostgreSQL 16 with pgvector, the embedding worker and the shared REST and MCP search service.

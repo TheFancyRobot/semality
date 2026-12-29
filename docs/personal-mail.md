@@ -288,7 +288,7 @@ This self-hosted candidate uses `MAILBOX_REFRESH_KEY` in the private `operator.e
    npm run mailbox:rotate-refresh-key
    ```
 
-3. A successful run prints the token count. If the command was interrupted, keep the staged file and repeat the rotation command with the same keys. `alreadyActive` confirms that the staged key is already in effect. A wrong key or damaged token aborts the transaction. Resolve the error before changing settings.
+3. A successful run prints the token count. A new installation can rotate before connecting its first mailbox and will report zero tokens. If the command was interrupted, keep the staged file and repeat the rotation command with the same keys. `alreadyActive` confirms that the staged key is already in effect. A wrong key for existing tokens or a damaged token aborts the transaction. Resolve the error before changing settings.
 4. After success, use a private editor or secret manager to replace or add the single `MAILBOX_REFRESH_KEY` value in `.secrets/mailbox/operator.env` with the staged value. Update every operator process. Archive the matching keys with the appropriate backup access controls, then retire the staging file. Restart the usual service and check `npm run mailbox -- status` and the next sync for each provider. A stale worker refuses to refresh.
 
 This operation leaves existing browser vaults, content keys and provider permissions intact. If a refresh token was exposed, revoke the provider grant and reconnect the affected mailbox. Older backups still require their own keys. [Restore quarantine](applications.md#limits-and-recovery)

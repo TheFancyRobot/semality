@@ -112,6 +112,8 @@ The foundation implements embedding jobs in PostgreSQL. A message write and its 
 
 ### Planned release measurements
 
+Test the local retrieval contract after import without any provider route. Compare REST and the MCP SDK on two pages, an empty range and stale coverage for each ranking mode. Check that reads leave the sync and job state unchanged. Exercise the deterministic suite in a container with only loopback networking and separately repeat the local-model tests with live loopback inference. Keep the detector and disclosure-store failure tests enabled. An isolated network fixture is independent of live provider qualification.
+
 Derive evaluation labels from the gateway taxonomy. Keep the existing required and forbidden category checks. Score explicitly judged labels separately from unjudged predictions, report support, precision, recall, F1, macro F1 and empty predictions, and make missing evidence visible. For Action Items retain the three-way confusion matrix and count uncertain routing separately from missing model verdicts. Logs should identify a case by its position in a versioned split, with no subject, message, query or model response. Keep fixture thresholds separate from pilot acceptance.
 
 Use the normal summary selector and redacted synthetic sources to check citation integrity, unsupported deadlines and missing requests. Measure the owner's first partial view and returning queue in a clean browser profile. Exercise concurrent synthetic imports and gateway reads in disposable PostgreSQL with an interrupted page and restart. Collect local durations, queue age, resource use and per-tenant progress without sending telemetry.
@@ -141,6 +143,8 @@ Use the existing managed dashboard with synthetic credentials and a disposable l
 Before a restored database can serve clients, treat named application credentials as untrusted. Provide an explicit recovery script for the offline restore only. Require all three runtime roles to have login disabled, remove app grants, advance the client versions and record revocation in the same transaction. Leave owner and private review grants intact. A second execution should make no further change. The synthetic drill must restore a grant revoked after the snapshot, prove the verifier would otherwise work and prove it fails after quarantine. Retain separate deletion replay, address session and provider revocations separately and require fresh owner approval for every replacement app.
 
 ### Planned provider credential rotation
+
+The first offline rotation may initialize a fresh installation before it has connected any mailboxes. Use the same exclusive marker lock and empty-database check as the first connection. A supplied dedicated key with no marker must still be rejected if a legacy mailbox already exists. Repeating the rotation with the same staged key must be safe.
 
 Keep the deployment's stable mailbox identity key and private review recipients unchanged. Give refresh tokens a separate 32-byte key, available only to operator processes. An existing deployment without that key keeps using its original OAuth storage key until an explicit rotation. New setups should receive an independent refresh key. Persist only the active key fingerprint in PostgreSQL. A connection or refresh must match the active fingerprint before storing a token or contacting the provider with a saved token. Serialize key changes with those operations. Do not let an outdated worker silently fall back to the previous key.
 

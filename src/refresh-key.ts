@@ -14,16 +14,16 @@ const configured = (name: string) => Effect.gen(function* () {
 });
 
 // Hold this lock until the token write or provider refresh commits.
-export const refreshKey = (legacy: Buffer, connecting = false) => Effect.gen(function* () {
+export const refreshKey = (legacy: Buffer, initialize = false) => Effect.gen(function* () {
   const db = yield* SqlClient.SqlClient;
   const key = yield* configured("MAILBOX_REFRESH_KEY");
   const [active] = yield* db<{ fingerprint: string | null }>`SELECT fingerprint FROM mailbox_refresh_key
-    ${connecting ? db`FOR UPDATE` : db`FOR SHARE`}`;
+    ${initialize ? db`FOR UPDATE` : db`FOR SHARE`}`;
   if (!active) return yield* failure(500, "refresh_key_unavailable");
   if (active.fingerprint === null && !key) return legacy;
   if (!key || key.equals(legacy)) return yield* failure(500, "invalid_refresh_key");
   if (active.fingerprint === fingerprint(key)) return key;
-  if (connecting && active.fingerprint === null && !(yield* db`SELECT 1 FROM mailbox_connections LIMIT 1`).length) {
+  if (initialize && active.fingerprint === null && !(yield* db`SELECT 1 FROM mailbox_connections LIMIT 1`).length) {
     yield* db`UPDATE mailbox_refresh_key SET fingerprint=${fingerprint(key)}`;
     return key;
   }
@@ -39,7 +39,7 @@ export const rotateRefreshKey = Effect.gen(function* () {
     const [active] = yield* db<{ fingerprint: string | null }>`SELECT fingerprint FROM mailbox_refresh_key FOR UPDATE`;
     if (!active) return yield* failure(500, "refresh_key_unavailable");
     if (active.fingerprint === fingerprint(next)) return { rotated: 0, alreadyActive: true };
-    const current = yield* refreshKey(legacy);
+    const current = yield* refreshKey(legacy, true);
     let rotated = 0;
     type Row = { tenant_id: string; account_id: string; refresh_box: string };
     let last: Row | undefined;

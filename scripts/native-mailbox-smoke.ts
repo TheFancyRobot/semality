@@ -179,6 +179,7 @@ let providerCalls = 0,
 let readStatesChanged = false;
 let usingWeeklyBillsMail = false;
 let denyEmbedding = false;
+let providersOffline = false;
 const weeklyBillsBodyReads = new Set<string>();
 const label = "sprocket";
 const folder = "SMOKEfolder";
@@ -392,6 +393,7 @@ globalThis.fetch = async (input, init) => {
     url.href === "https://login.microsoftonline.com/consumers/oauth2/v2.0/token"
   ) {
     providerCalls++;
+    if (providersOffline) throw Error("Offline provider");
     const params = init?.body;
     assert.ok(params instanceof URLSearchParams);
     assert.equal(init?.method, "POST");
@@ -424,6 +426,7 @@ globalThis.fetch = async (input, init) => {
   )
     throw Error("Unexpected egress");
   providerCalls++;
+  if (providersOffline) throw Error("Offline provider");
   return fixture(url, init);
 };
 
@@ -1138,6 +1141,7 @@ gateway_writer = pool_size=2
       }
 
       const beforeSearch = providerCalls;
+      providersOffline = true;
       const request = {
         accountIds: [account],
         receivedRange: { start: "2026-10-01T00:00:00Z", end: "2026-12-03T18:00:00Z" },
@@ -1165,6 +1169,15 @@ gateway_writer = pool_size=2
       assert.equal(partial.hits[0]?.messageId, messageId("heat-notice"));
       for (const mail of expected.filter((mail) => mail.id !== "heat-notice")) await index(mail.id);
 
+      const syncState = () => writer.runPromise(Effect.gen(function* () {
+        const db = yield* SqlClient.SqlClient;
+        return yield* db`SELECT c.xmin::text AS connection_version,a.synced_at,
+          (SELECT count(*) FROM embedding_jobs j WHERE j.tenant_id=c.tenant_id AND j.account_id=c.account_id) AS jobs
+          FROM mailbox_connections c JOIN accounts a ON a.tenant_id=c.tenant_id AND a.id=c.account_id
+          WHERE c.tenant_id=${tenant} AND c.account_id=${account}`;
+      }));
+      const imported = await syncState();
+      assert.equal(imported.length, 1);
       const scope = {
         ...request,
         receivedRange: { ...request.receivedRange, start: weeklyBillsStart + "T00:00:00Z" },
@@ -1209,6 +1222,8 @@ gateway_writer = pool_size=2
         assert.deepEqual((await searchResult({ ...scope, query, mode: "keyword" })).hits, []);
       }
       assert.equal(providerCalls, beforeSearch);
+      assert.deepEqual(await syncState(), imported);
+      providersOffline = false;
       if (pooled) {
         const secondTenant = randomUUID();
         const secondToken = secret();

@@ -8,6 +8,18 @@ import { decrypt } from "../src/privacy.ts";
 import { rotateRefreshKey } from "../src/refresh-key.ts";
 
 const secret = () => randomBytes(32).toString("hex");
+test("a fresh dedicated key can rotate before a mailbox establishes the active fingerprint", async t => {
+  const { db, services } = await openEmbeddedDemo();
+  t.after(() => db.close());
+  await db.exec("SET ROLE gateway_writer");
+  const config = ConfigProvider.layer(ConfigProvider.fromEnvRecord({
+    CONTENT_KEY: secret(), OAUTH_STORAGE_KEY: secret(), MAILBOX_REFRESH_KEY: secret(), MAILBOX_NEXT_REFRESH_KEY: secret(),
+  }));
+  const rotate = () => Effect.runPromise(rotateRefreshKey.pipe(Effect.provide(services.pipe(Layer.provideMerge(config)))));
+  assert.deepEqual(await rotate(), { rotated: 0, alreadyActive: false });
+  assert.deepEqual(await rotate(), { rotated: 0, alreadyActive: true });
+});
+
 for (const mode of ["legacy", "dedicated"]) {
   test(mode + " refresh keys rotate atomically and fence stale sync processes", async t => {
     const { db, services } = await openEmbeddedDemo();
@@ -39,6 +51,10 @@ for (const mode of ["legacy", "dedicated"]) {
       "SELECT account_id,provider,refresh_box FROM mailbox_connections ORDER BY account_id",
     )).rows;
     const original = await boxes();
+    await assert.rejects(runtime.runPromise(rotateRefreshKey.pipe(Effect.provideService(
+      ConfigProvider.ConfigProvider, ConfigProvider.fromEnvRecord({ ...settings, MAILBOX_REFRESH_KEY: secret() })))),
+      { code: "refresh_key_mismatch" });
+    assert.deepEqual(await boxes(), original);
     const replace = (box: string) => db.query("UPDATE mailbox_connections SET refresh_box=$1 WHERE account_id=$2",
       [box, original[1].account_id]);
     await replace(original[0].refresh_box);

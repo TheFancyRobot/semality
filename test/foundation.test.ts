@@ -381,6 +381,46 @@ test("local PostgreSQL retrieval, REST/MCP parity, private reply exclusion and r
     "UPDATE messages SET embedding=$1::vector,model=$2 WHERE tenant_id=$3 AND id=$4",
     [oldVector.vec, oldVector.model, fixture.tenant, fixture.other],
   );
+  const indexState = () => db.query(
+    "SELECT id, synced_at, (SELECT count(*) FROM embedding_jobs) AS jobs FROM accounts ORDER BY id",
+  ).then((r) => r.rows);
+  const imported = await indexState();
+  await db.exec("SET ROLE gateway_api");
+  const offlineSearch = async (args: Record<string, unknown>) => {
+    const response = await rest(args);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    const tool = await client.callTool({ name: "search_emails", arguments: args });
+    assert.deepEqual(tool.structuredContent, result);
+    return result;
+  };
+  for (const mode of ["keyword", "semantic", "hybrid"]) {
+    const args = {
+      query: "workshop", mode, limit: 1,
+      receivedRange: { start: "2025-09-08T00:00:00Z", end: "2099-01-01T00:00:00Z" },
+    };
+    const first = await offlineSearch(args);
+    assert.ok(first.nextCursor);
+    const last = await offlineSearch({ ...args, cursor: first.nextCursor });
+    assert.equal(last.nextCursor, null);
+    for (const result of [first, last]) {
+      assert.equal(result.hits.length, 1);
+      assert.equal(result.coverage[0].effectiveMode, mode);
+      assert.deepEqual(result.coverage[0].reasons, ["stale_checkpoint"]);
+      assert.equal(result.completeForRequestedMode, false);
+    }
+    assert.deepEqual(new Set([first.hits[0].messageId, last.hits[0].messageId]),
+      new Set([fixture.receipt, fixture.other]));
+    const miss = await offlineSearch({
+      ...args, receivedRange: { start: "2010-01-01T00:00:00Z", end: "2010-01-02T00:00:00Z" },
+    });
+    assert.deepEqual(miss.hits, []);
+    assert.equal(miss.nextCursor, null);
+    assert.equal(miss.completeForRequestedMode, true);
+    assert.equal(miss.coverage[0].effectiveMode, mode);
+  }
+  await db.exec("RESET ROLE");
+  assert.deepEqual(await indexState(), imported);
   await db.exec("SET ROLE gateway_api");
   const page = { query: "bicycle parts", mode: "hybrid", limit: 1 };
   const first = await rest(page).then((r) => r.json());
