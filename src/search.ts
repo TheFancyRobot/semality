@@ -4,7 +4,7 @@ import { SqlClient } from "effect/sql";
 import { currentContent, failure, withInferenceCheck } from "./services.ts";
 import { Labels } from "./taxonomy.ts";
 import { decrypt } from "./privacy.ts";
-import { sanitizeMailbox } from "./mail-privacy.ts";
+import { onlyRedactionMarkers, sanitizeMailbox } from "./mail-privacy.ts";
 import { isOpaqueToken, sha256Digest } from "./identity/auth.ts";
 
 const id = Schema.String.check(Schema.isUUID());
@@ -190,7 +190,8 @@ const scopedSearch = <E>(
         );
     const db = yield* SqlClient.SqlClient;
     let vector: string | null = null;
-    if (embeddingQuery !== null) {
+    const masked = embeddingQuery !== null && onlyRedactionMarkers(embeddingQuery);
+    if (embeddingQuery !== null && !masked) {
       const check = Effect.gen(function* () {
         const current = yield* resolveActor;
         if (current.tenant_id !== actor.tenant_id || current.principal_id !== actor.principal_id)
@@ -252,6 +253,8 @@ const scopedSearch = <E>(
          )` : db``} ORDER BY a.id`;
         if (req.accountIds && accounts.length !== new Set(req.accountIds).size)
           return yield* failure(404, "unavailable_account");
+        if (accounts.length && req.mode === "semantic" && masked)
+          return yield* failure(422, "semantic_query_redacted");
         if (
           accounts.length &&
           req.mode === "semantic" &&
@@ -280,7 +283,7 @@ const scopedSearch = <E>(
                 ).toISOString()
               : null;
           const reasons =
-            mode === req.mode ? [] : ["semantic_index_unavailable"];
+            mode === req.mode ? [] : [masked ? "semantic_query_redacted" : "semantic_index_unavailable"];
           if (mode && mode !== "keyword" && !a.ready)
             reasons.push("semantic_index_partial");
           if (a.partial) reasons.push("category_index_partial");

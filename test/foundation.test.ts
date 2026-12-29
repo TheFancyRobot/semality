@@ -239,11 +239,27 @@ test("local PostgreSQL retrieval, REST/MCP parity, private reply exclusion and r
     await rest({ query: question, mode: "semantic" })
   ).json();
   assert.deepEqual(generic.appliedCategories, []);
-  assert.equal(
-    (await rest({ query: addressQuery, mode: "hybrid" })).status,
-    200,
-  );
-  assert.deepEqual(modelInputs.slice(previousCalls), [question, "[EMAIL]"]);
+  for (const query of [addressQuery, person, `"${person}", ${addressQuery}!`]) {
+    const hybrid = { query, mode: "hybrid" };
+    const response = await rest(hybrid);
+    assert.equal(response.status, 200);
+    const hits = await response.json();
+    assert.equal(hits.completeForRequestedMode, false);
+    assert.equal(hits.coverage[0].effectiveMode, "keyword");
+    assert.deepEqual(hits.coverage[0].reasons, ["semantic_query_redacted"]);
+    assert.deepEqual(hits.hits, []);
+    assert.deepEqual((await client.callTool({ name: "search_emails", arguments: hybrid })).structuredContent, hits);
+    const semantic = { query, mode: "semantic" };
+    const error = await rest(semantic);
+    assert.equal(error.status, 422);
+    assert.equal((await error.json()).code, "semantic_query_redacted");
+    const tool = await client.callTool({ name: "search_emails", arguments: semantic });
+    assert.equal(tool.isError, true);
+    assert.deepEqual(tool.content, [{ type: "text", text: "semantic_query_redacted" }]);
+  }
+  assert.equal((await rest({ query: person, mode: "semantic", accountIds: [fixture.other] })).status, 404);
+  assert.deepEqual(modelInputs.slice(previousCalls), [question]);
+  assert.ok(spec.paths["/v1/search"].post.responses["422"]);
   const sensitive = { mode: "hybrid", query: `🚲 chainring for ${person}; password: CanaryPassphrase` };
   const redacted = "🚲 chainring for [PERSON]; [SECRET]";
   const safeResult = await rest(sensitive);

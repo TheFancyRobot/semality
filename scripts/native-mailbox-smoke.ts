@@ -851,6 +851,13 @@ gateway_writer = pool_size=2
     }
     assert.deepEqual(await search("buyer@example.invalid"), []);
     assert.deepEqual(await search("nobody@example.invalid"), []);
+    const masked = { query: "buyer@example.invalid", mode: "hybrid" as const };
+    const exact = await searchResult(masked);
+    assert.deepEqual(exact.hits, []);
+    assert.equal(exact.completeForRequestedMode, false);
+    assert.ok(exact.coverage.length && exact.coverage.every(c =>
+      c.effectiveMode === "keyword" && c.reasons.includes("semantic_query_redacted")));
+    assert.equal((await postSearch({ ...masked, mode: "semantic" })).status, 422);
     assert.equal(embeddingInputs.length, 2);
     await search(label + " " + resetMarker, "semantic");
     assert.match(embeddingInputs.at(-1)!, /\[SECRET\]/);

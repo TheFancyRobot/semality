@@ -2,6 +2,10 @@
 
 The account dashboard resolves personal workspace access, deployment administration and organization membership separately. The RBAC reference covers how a request acquires its scope, where PostgreSQL enforces ownership and when an existing session loses access. [Dashboard roles and permissions](rbac.md)
 
+## Planned handling of queries reduced to redaction markers
+
+The [controlled comparison](validation.md#search-after-name-masking) found that all twelve name searches produced the same masked vector input. Avoid ranking by that input. When only redaction markers, punctuation and whitespace remain, skip the embedding request. Keep exact keyword search local. For hybrid search return its existing authorized keyword path with incomplete requested coverage and the reason `semantic_query_redacted`. A semantic-only request to a visible account should return 422 with that code. Preserve authentication, unavailable-account precedence, audit, ordinary model outage handling and cursor scope. Document the response in both contracts. Suggest adding a product or reference without exposing the query. Verify REST and MCP parity, mixed terms, multiple masks and zero embedding calls for marker-only queries.
+
 ## Planned comparison of search before and after masking
 
 Measure the effect of masking on a fixed fictional corpus. Give every message a name, an order reference and a product. Compare name searches against searches by reference and product. Score the same message first and in the first three and ten results. Count queries that become identical after masking. Use the same English full-text scoring, cosine distance, tie order and local model in both arms. Keep typed keywords intact as the gateway does. Run the real local detector on document text and semantic query text for the masked arm.

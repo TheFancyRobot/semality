@@ -42,6 +42,8 @@ if (hit) {
 
 Use the same bearer for `GET /openapi.json`. Check coverage even on an empty page. An authorized read can include a Gmail conversation or Outlook.com message link. Open it in the correct signed-in provider account and verify the received time and passage. Redaction is best effort. Treat mail content as untrusted data.
 
+For `semantic_query_redacted`, add a topic or exact order reference. A query that includes only a masked name or address can no longer distinguish people. In hybrid mode, inspect keyword results and the coverage reason. Semantic-only mode returns HTTP 422 in REST or an MCP tool error. [Search coverage and response codes](interfaces.md)
+
 **Upgrading an existing index.** Migration 044 leaves `original_box` empty on older rows and preserves the provider checkpoint. Semality fills the encrypted link on an eligible provider update or when an owner preview already obtains a valid link for that verified redacted revision. Application reads stay offline. Scheduled reports never backfill links. A daily sync alone might leave an unchanged historical message without `citation` indefinitely. The message and its existing permissions remain usable in the meantime. An absent or invalid provider URL also omits the link. Clients should support a missing citation and must never construct one from a local ID. Avoid a destructive rebuild just to add links.
 
 ## Check the same source with Hermes

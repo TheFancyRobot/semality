@@ -6,9 +6,17 @@ import { test } from "node:test";
 import { ConfigProvider, Effect } from "effect";
 import {
   mailboxRedactionEnabled,
+  onlyRedactionMarkers,
   sanitizeMailbox,
 } from "../src/mail-privacy.ts";
 import { detector } from "./fixtures/privacy-detector.ts";
+
+test("only a query reduced to privacy markers loses semantic ranking", () => {
+  for (const query of ["[EMAIL]", "“[PERSON]”", "[DOB], [ACCOUNT]/[ID]", "[SECRET][URL]… [PII]"])
+    assert.equal(onlyRedactionMarkers(query), true);
+  for (const query of ["", "?", "[invoice]", "[PERSON] 12", "🚲 [EMAIL]", "[PERSON] 東京"])
+    assert.equal(onlyRedactionMarkers(query), false);
+});
 
 test("mailbox redaction defaults on and requires an explicit boolean setting", async (t) => {
   const original = process.env.PII_REDACTION_ENABLED;

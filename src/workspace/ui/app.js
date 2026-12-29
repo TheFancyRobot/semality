@@ -665,6 +665,7 @@ const reportStates = {
   queued: "Queued", running: "Running", complete: "Complete", partial: "Partial", failed: "Failed",
 };
 const reportReasons = {
+  semantic_query_redacted: "Redaction removed the search terms. Add a product, reference or topic.",
   semantic_index_unavailable: "Semantic search unavailable",
   semantic_index_partial: "Some messages are still missing embeddings",
   history_start_limit: "The mailbox import starts after the requested lookback",

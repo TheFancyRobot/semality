@@ -43,6 +43,13 @@ const credentialAssignment = new RegExp(
   "gi",
 );
 
+const marker = /\[(?:SECRET|URL|EMAIL|ID|ACCOUNT|DOB|PERSON|PII)\]/g;
+
+export function onlyRedactionMarkers(text: string) {
+  const rest = text.replace(marker, "");
+  return rest !== text && !/[^\s\p{P}]/u.test(rest);
+}
+
 // Mask recognizable secrets before the local NLP call. Only the remaining text
 // and its validated span replacements may proceed to indexing.
 function maskKnown(text: string, names: readonly string[]) {
@@ -101,7 +108,7 @@ function maskKnown(text: string, names: readonly string[]) {
   if (!known.length) return clean;
   const word = "[\\p{L}\\p{M}\\p{N}_]";
   const namesOrPlaceholder = new RegExp(
-    `\\[(?:SECRET|URL|EMAIL|ID|ACCOUNT|DOB|PERSON|PII)\\]|(?<!${word})(${known.join("|")})(?!${word})`,
+    `${marker.source}|(?<!${word})(${known.join("|")})(?!${word})`,
     "giu",
   );
   return clean.replace(namesOrPlaceholder, (match, name) => name ? "[PERSON]" : match);
