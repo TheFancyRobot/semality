@@ -79,7 +79,8 @@ export const protectReviewHistory = (o: Owner, recipient: string, session: Buffe
             i.thread_generation::text AS generation FROM private_review_items i JOIN access_grants g
             ON (g.tenant_id,g.account_id,g.collection_id,g.principal_id)=(i.tenant_id,i.account_id,i.collection_id,i.principal_id)
             WHERE i.tenant_id=${o.tenant} AND i.account_id=${account} AND i.id=${object}
-              AND i.principal_id=${recipient} AND i.key_id=${key.key_id} AND g.read_messages FOR SHARE OF g`;
+              AND i.principal_id=${recipient} AND i.key_id=${key.key_id} AND g.read_messages
+            FOR SHARE OF g FOR NO KEY UPDATE OF i`;
           if (!row?.original) return false;
           original = row.original; generation = row.generation;
         } else if (p.kind === "thread") {

@@ -78,6 +78,7 @@ This slice supports a top-ranked paged search, keyword/semantic/hybrid modes, da
 | [Hosted SOC 2 readiness](docs/hosted-assurance.md) | Which controls belong in the gateway, who operates them in production, and what evidence will the SaaS retain? |
 | [Product plan and implementation status](docs/roadmap.md) | What is in scope, what is implemented, and what comes next? |
 | [Acceptance and delivery](docs/validation.md) | How will a reviewer verify the product using synthetic data on two real providers? |
+| [Backup and recovery](docs/recovery.md) | Where do database files and WAL live, and how do I verify an encrypted backup in isolation? |
 
 ## Product requirements
 

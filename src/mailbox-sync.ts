@@ -421,12 +421,16 @@ const saveScope = (
 // One transaction per mailbox. The watcher also sweeps paused and disabled accounts.
 export const expireMail = Effect.gen(function* () {
   const db = yield* SqlClient.SqlClient;
-  const rows = yield* db<{tenant_id:string; id:string}>`SELECT tenant_id,id FROM accounts WHERE retention_days IS NOT NULL`;
+  const rows = yield* db<{ tenant_id: string; id: string }>`SELECT tenant_id,id FROM accounts
+    WHERE retention_days IS NOT NULL ORDER BY tenant_id,id`;
   let removed = 0;
+  let failed = false;
   for (const row of rows) {
-    const [result] = yield* db<{removed:number}>`SELECT expire_mail(${row.tenant_id},${row.id}) AS removed`;
-    removed += result.removed;
+    const result = yield* Effect.result(db<{ removed: number }>`SELECT expire_mail(${row.tenant_id},${row.id}) AS removed`);
+    if (result._tag === "Failure") failed = true;
+    else removed += result.success[0].removed;
   }
+  if (failed) return yield* failure(500, "retention_cleanup_failed");
   return { mailboxes: rows.length, removed };
 });
 

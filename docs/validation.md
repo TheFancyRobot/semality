@@ -1,6 +1,6 @@
 # Acceptance tests and implementation sequence
 
-**Foundation status.** The synthetic integration suite covers REST/MCP parity, keyword/vector/hybrid search, encrypted fixture ingestion, tenant and collection boundaries, inference outages, signed pagination, audit and grant revocation. The worker tests cover retry exhaustion, failed-job recovery, ciphertext integrity failures and competing workers after lease expiry. Direct-read tests cover REST/MCP parity, separate read grants, audit failure and immediate revocation. The two-real-mailbox release gate, production restore drills, broader quality evaluations and benchmarks below remain pending.
+**Foundation status.** The synthetic integration suite covers REST/MCP parity, keyword/vector/hybrid search, encrypted fixture ingestion, tenant and collection boundaries, inference outages, signed pagination, audit and grant revocation. The worker tests cover retry exhaustion, failed-job recovery, ciphertext integrity failures and competing workers after lease expiry. Direct-read tests cover REST/MCP parity, separate read grants, audit failure and immediate revocation. Both live providers, production recovery, broader quality evaluations and agreed performance targets remain open. The candidate measurements below use synthetic fixtures.
 
 The native smoke test imports 2011 Gmail and Hotmail fixtures through loopback OAuth callbacks into disposable PostgreSQL with pgvector. It uses live local Presidio and captures the text sent to a deterministic embedding fixture. It compares REST and MCP search, message reads and on-demand classifications under the restricted API role. It checks default redaction, explicit opt-out, reimport under a changed setting, mailbox status, repeat upgrades, incremental removal and disconnect. [Run the native test](personal-mail.md#verification)
 
@@ -60,9 +60,9 @@ The native regression exercises real database roles, JSONB public-key retrieval,
 
 ## Rolling retention candidate
 
-Run `node --test test/mailbox-history.test.ts`, `npm run test:review-ui`, `npm run test:dashboard-ui` and `npm run test:mailbox-native -- --gmail-tasks --gmail-report`. The candidate passed these checks on synthetic mail. The tests advance a browser clock and move selected fixture deadlines into the past. They do not wait for a calendar day to pass.
+Run `node --test test/mailbox-history.test.ts test/hybrid-history.test.ts`, `npm run test:review-ui`, `npm run test:dashboard-ui` and `npm run test:mailbox-native -- --gmail-tasks --gmail-report`. The candidate passed these checks on synthetic mail. The tests advance a browser clock and move selected fixture deadlines into the past. They do not wait for a calendar day to pass.
 
-The tests verified the inclusive UTC boundary, rejection of stale edits and pre-upgrade workers, independent peer access, search and read denial before cleanup, and idempotent removal of indexed records, membership, jobs and folder mappings. Chromium cleared an open message and draft when its deadline passed. The native test checked private ciphertext removal and a saved report bounded by a checked source. Its snapshot and encrypted contents disappeared while the occurrence remained. No provider account was modified. Timing under sustained load and physical backup retention still require deployment evidence.
+The tests verified the inclusive UTC boundary, rejection of stale edits and pre-upgrade workers, independent peer access, search and read denial before cleanup, and idempotent removal of indexed records, membership, jobs and folder mappings. An injected transaction failure left only the failed mailbox pending. Retrying removed the remaining record. Private source deletion and report clearing discarded pending browser upgrades without removing a peer's staged item. Chromium cleared an open message and draft when its deadline passed. The native test checked private ciphertext removal and a saved report bounded by a checked source. Its snapshot and encrypted contents disappeared while the occurrence remained. No provider account was modified. Timing under sustained load and physical backup retention still require deployment evidence.
 
 ## HTTPS dashboard candidate
 
@@ -75,6 +75,10 @@ On Docker Desktop with the mailbox analyzer image already available, run `HTTPS_
 The owner dashboard regressions cover session and grant revocation, gateway role separation, cross-workspace writes, concurrent scheduling, expired delivery leases, failure fencing, retries, and content-free signed events. The Chromium test exercises profile persistence, mailbox configuration, creating and pausing a task, webhook tests and signing-secret rotation, opening the original, locking private reviews, keeping drafts while navigating, and mobile navigation. The browser fixture simulates both mail providers and delivers signed events to a local receiver. Run `npm test` and `npm run test:dashboard-ui`.
 
 ## Local backup and crash recovery
+
+On 29 December 2026 UTC, the [operator rehearsal](recovery.md) used PostgreSQL 16.14 with the personal Compose profile on Docker Desktop. The active VM disk was on APFS with FileVault enabled. The data directory and resolved `pg_wal` shared its named volume. No external tablespaces, temporary tablespace overrides or active WAL archiving were found. Statement logging was off. SQL text on errors was limited to panic and parameter logging on errors was disabled. This is evidence for this test host only.
+
+The database upgraded through migration 049 twice. The OpenSSL CMS backup of a synthetic installation restored into a separate Docker container with networking disabled. Quarantine preserved the connection, retired the one app grant and left zero runtime logins enabled. A modified archive and an incorrect private key failed decryption. This operator procedure is separate from the two-mailbox crash test below.
 
 The 13 December 2026 drill restored the current schema with the API, writer and dashboard roles present. All three were unable to log in. The dashboard inherited the writer role. The fixture deletion replay and crash-restart checks passed.
 
@@ -170,6 +174,8 @@ Use a local Ollama installation with the named models and a Playwright Chromium 
 Run `npm run test:mailbox-native -- --benchmark` with the local mailbox test stack. Two tenants import 5,000 synthetic records each, in pages of 50, while independent clients search and read the initial hits over HTTP. Interrupt one import after 25 pages. Verify the saved cursor on restart, final counts, partial coverage during import and the tenant-specific body on every successful read. The fixture replays provider and sanitizer responses. It enqueues embedding work without consuming it.
 
 On a 12-core Apple M2 Max with 32 GiB, Node 26.13.1 and native PostgreSQL, first hits appeared at 179 and 185 ms. The interrupted import resumed in 121 ms. Throughput was 465 and 470 messages/s. Search median/p95 was 44/467 and 41/530 ms. Reads took 5/6 and 5/5 ms. All 294 calls succeeded. The oldest queued jobs were 11.1 and 11.0 seconds old. Peak Node process RSS was 304,688 KiB. An earlier run had three foreground failures. Looking up membership by message eliminated repeated scans during the replay. This exercise measures local contention with an idle embedding worker. Live provider throttling and full backlog recovery remain separate tests.
+
+A second run after the retention changes completed 310 HTTP calls without errors. Initial visibility was 133 and 134 ms, restart took 136 ms and throughput was 442 and 448 messages/s. Median/p95 latency was 46/445 and 44/451 ms for searches and 4/6 and 4/9 ms for reads. The oldest queued jobs were both 11.5 seconds old. Peak Node process RSS was 306,832 KiB.
 
 ## Workflow evaluation and pilot measures
 

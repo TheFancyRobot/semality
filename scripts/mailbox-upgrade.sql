@@ -173,4 +173,8 @@ SELECT NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='pu
 \if :needs_retention
 \i /docker-entrypoint-initdb.d/048-rolling-retention.sql
 \endif
+SELECT to_regprocedure('public.forget_staged_reviews()') IS NULL AS needs_staged_cleanup \gset
+\if :needs_staged_cleanup
+\i /docker-entrypoint-initdb.d/049-staged-review-cleanup.sql
+\endif
 SELECT pg_advisory_unlock(861275413);

@@ -371,7 +371,28 @@ test(
       SELECT message_id FROM embedding_jobs WHERE message_id=$1 UNION ALL
       SELECT message_id FROM mailbox_message_folders WHERE message_id=$1`,[current]);
     assert.deepEqual(remaining.rows,[]);
-    await db.query("UPDATE messages SET retention_until=statement_timestamp() WHERE id=$1",[surviving]);
+    // Fail the first mailbox in sweep order. The peer must still be cleaned up.
+    await db.query("UPDATE accounts SET retention_days=36500 WHERE id=$1", [hotmail]);
+    await db.query("UPDATE messages SET retention_until=statement_timestamp() WHERE id IN ($1,$2)", [surviving, hotmailId]);
+    await db.exec(`CREATE FUNCTION block_first_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF OLD.account_id=(SELECT id FROM accounts WHERE retention_days IS NOT NULL ORDER BY tenant_id,id LIMIT 1)
+          THEN RAISE EXCEPTION 'fixture failure'; END IF;
+        RETURN OLD;
+      END $$;
+      CREATE TRIGGER fixture_failure BEFORE DELETE ON messages FOR EACH ROW EXECUTE FUNCTION block_first_cleanup();`);
+    await role("gateway_writer");
+    await assert.rejects(runtime.runPromise(expireMail), { code: "retention_cleanup_failed" });
+    await db.exec("RESET ROLE");
+    const pending = await db.query("SELECT account_id FROM messages WHERE retention_until<=now()");
+    assert.deepEqual(pending.rows, [{ account_id: [gmail, hotmail].sort()[0] }]);
+    await db.exec("DROP TRIGGER fixture_failure ON messages");
+    await role("gateway_writer");
+    assert.deepEqual(await runtime.runPromise(expireMail), { mailboxes: 2, removed: 1 });
+    await sync("gmail");
+    await db.exec("RESET ROLE");
+    const reimported = await db.query("UPDATE messages SET retention_until=statement_timestamp() WHERE id=$1 RETURNING id", [surviving]);
+    assert.equal(reimported.rows.length, 1);
     await role("gateway_writer");
     await retain((await scope()).version,null);
     assert.equal((await scope()).retentionDays,null);

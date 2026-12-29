@@ -128,6 +128,8 @@ For a selected summary passage that explicitly says the owner is unassigned or t
 
 ### Planned rolling retention for the self-hosted candidate
 
+Attempt every configured mailbox in a sweep, even if one cleanup transaction fails. Return a content-free failure after processing the others. A retry should only find unfinished work. A deleted private item must also retire staged message, label and thread upgrades when the deletion comes from an ordinary scope edit or provider update. Serialize staging with removal of its source. Remove staged reports when their source run is cleared or deleted. Use an explicit last-place temporary schema on privileged application functions. Exercise both an injected cleanup error and normal scope changes with active browser sessions.
+
 Keep the existing inclusive history start, including its CLI meaning. Add a separate, optional number of UTC calendar days to a mailbox's existing scope editor. One day keeps today's mail. An empty setting preserves fixed history. Use the later of the two dates for import, original preview and coverage. Show the effective limit when delegating access. Validate the owner's scope version and the range 1–36,500 before changing anything. A saved change fences ongoing imports and withdraws existing application scope and report grants like other scope edits. Warn before discarding local data. An older client omitting the setting must preserve it.
 
 Derive each indexed or private item's deadline from its received date and the mailbox setting. Enforce that deadline at the database read boundary for the API, dashboard and workers, independent of successful provider contact. Apply the same rule to reports at their earliest checked source deadline. Clear superseded saved report material when changing retention. Thread reviews already require the exact visible source set. Drop staged review upgrades with their expired sources. Retain operational counts, audit IDs and provider gaps without content. A disabled or extended limit must never make an already expired local copy reappear. A fresh import may pull it again from the provider if the new scope permits it.
@@ -135,6 +137,10 @@ Derive each indexed or private item's deadline from its received date and the ma
 Use a writer-only cleanup routine scoped to a locked mailbox. Remove expired membership rows, payloads, terms, vectors, pending jobs, folder mappings, private envelopes, labels and dependent thread results. Clear report ciphertext and source snapshots while keeping scheduler occurrence identity. Run cleanup locally during watch, sync, scope change and disconnect, including for connections without a working provider. Include an offline operator sweep for restarts and isolated restores. Record deletion lag separately from the logical UTC deadline. The provider, backups, external clients and copies already received by an owner have their own lifetimes. Revalidate source access before using saved browser state. Exercise a stopped watcher, policy changes, stale edits, an unaffected peer, both storage modes, reports and repeat cleanup on disposable data.
 
 ## Operations and deployment
+
+### Planned local storage check
+
+Inspect a disposable deployment of the shipped PostgreSQL profile. Check the actual location of the primary database, WAL, tablespaces, archive configuration and temporary files against the encrypted host volume, including Docker Desktop's VM disk. Check an authenticated, encrypted dump and a separate isolated restore. Record only configuration facts, counts and timings. Keep physical volume protection, logical encryption and off-machine recovery evidence separate.
 
 ### Planned HTTPS acceptance test
 
