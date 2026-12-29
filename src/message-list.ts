@@ -152,6 +152,8 @@ export const listMessages = (token: string, input: unknown) =>
           input,
           { onExcessProperty: "error" },
         ).pipe(Effect.mapError(() => failure(400, "invalid_request")));
+        if (token.startsWith("app_") && req.queueCache)
+          return yield* failure(403, "missing_capability");
         let range: typeof interval.Type | null = null;
         if (req.receivedRange) {
           const start = canonicalUtc(req.receivedRange.start),
@@ -213,6 +215,7 @@ export const listMessages = (token: string, input: unknown) =>
         const binding = JSON.stringify([
           actor.tenant_id,
           actor.principal_id,
+          ...(actor.credentialDigest ? [actor.credentialDigest] : []),
           requested ?? null,
           range,
           selectedThread ?? null,

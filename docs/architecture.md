@@ -40,7 +40,11 @@ Proposed limits for the new app credentials are 60 data calls and 4 MiB of seria
 
 Account-mode changes should repeat the existing sign-in proof and check the verified session inside the grant transaction. The legacy dashboard should verify its configured workspace owner. Bind each approval to the displayed account ID and sharing version. Reject stale edits, paused or private collections, and delegation beyond the owner's readable scope.
 
+Disabling an account should retire its app credentials in the same transaction. Re-enabling sign-in must not restore them. The native smoke test should exercise separate REST and SDK principals on the same redacted fixture, with optional Hermes discovery and tool calls in an isolated temporary profile. No real mailbox, agent conversation or model account is needed for this check.
+
 For an indexed mailbox, keep a validated provider link encrypted separately from the searchable projection. Bind it to the message revision and disclose it only on an audited, authorized redacted message read through REST or MCP. Reconcile older messages on their next provider update without changing the content revision or invalidating reports. A missing or invalid link leaves the message readable without a link. Search, listings and reads stay local. Exercise two independent clients, including rotation, expiry, scope changes, revocation during inference and mixed-access conversations.
+
+The mailbox CLI should describe the explicit local index option and the owner-only keyword path for raw history. Application credentials must never convert that history into model input.
 
 ### Application responsibilities
 

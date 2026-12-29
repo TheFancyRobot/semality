@@ -10,6 +10,7 @@ import {
 } from "../mailbox-sync.ts";
 import { reviewPrincipal, rotateReviewCredential } from "../review-grant.ts";
 import { endpoint, type DeliveryRequest } from "./webhooks.ts";
+import { applicationGrants } from "./applications.ts";
 
 // The personal scope. `token` is the disclosed owner bearer and exists only for
 // the explicit legacy HTTP gate; account mode never depends on it. The owner
@@ -140,6 +141,7 @@ export const workspaceState = (o: Owner) =>
     return {
       profile,
       mailboxes,
+      applications: yield* applicationGrants(o.tenant),
       tasks,
       runs,
       deliveries,

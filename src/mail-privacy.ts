@@ -49,6 +49,7 @@ function maskKnown(text: string, names: readonly string[]) {
     )
     .replace(/(?:\b(?:https?|ftp):\/\/|\bwww\.)[^\s<>"']+/gi, "[URL]")
     .replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/g, "[SECRET]")
+    .replace(/\b(?:app|review)_[a-f0-9]{64}\b/gi, "[SECRET]")
     .replace(
       /\b(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-)[\w-]{12,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
       "[SECRET]",

@@ -187,6 +187,7 @@ export async function openDashboardDemo(
       o,
       task,
       port: portOf(app.server),
+      gatewayPort: portOf(api.server),
       close: async () => {
         clearInterval(timer);
         await active;

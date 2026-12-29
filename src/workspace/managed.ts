@@ -41,6 +41,7 @@ import {
 import { createWebOAuth, oauthRoutes, type WebOAuth } from "../identity/web-oauth.ts";
 import { reviewPrincipal } from "../review-grant.ts";
 import * as store from "./store.ts";
+import { changeApplication } from "./applications.ts";
 import {
   previewReportTask,
   queueReportRun,
@@ -299,6 +300,20 @@ export function createManagedDashboard(opts: ManagedOptions) {
         extra: opts.extraActions,
       });
       const signal = AbortSignal.any([disconnected.signal, stop.signal]);
+      const handleApplication = async () => {
+        const { currentPassword, ...input } = body;
+        const stepped = await routes.stepUp(req, res, currentPassword);
+        if (!stepped) return;
+        const digest = sessionDigest(req, config);
+        if (!digest || stepped.principal.id !== principal.id) throw failure(401, "account_session_required");
+        const authorize = Effect.gen(function* () {
+          const db = yield* SqlClient.SqlClient;
+          yield* db`SELECT id FROM user_accounts WHERE id=${principal.id} FOR SHARE`;
+          if (!(yield* identity.verifiedSessionRole(digest, principal.id, stepped.stored)))
+            return yield* failure(401, "invalid_credentials");
+        });
+        return run(scoped(changeApplication(o, input, authorize), scope), signal);
+      };
       const handleReport = () => {
         if (!reportPilotEnabled()) throw failure(404, "report_tasks_unavailable");
         const id = () => store.identifier(body.id);
@@ -322,11 +337,14 @@ export function createManagedDashboard(opts: ManagedOptions) {
             throw failure(400, "unknown_action");
         }
       };
-      const data = await (typeof body.action === "string" && body.action.startsWith("report.")
+      const data = await (body.action === "application.save" || body.action === "application.revoke"
+        ? handleApplication()
+        : typeof body.action === "string" && body.action.startsWith("report.")
         ? handleReport()
         : body.action === "review.protect-history"
           ? run(protectReviewHistory(o,mapping.review_principal,sessionDigest(req,config)!,body.cursor,body.confirmations),signal)
           : dispatch(body, signal));
+      if (res.writableEnded) return;
       // Role loss or revocation during slow work releases nothing.
       const digest = sessionDigest(req, config);
       if (!digest || !(await run(identity.sessionAlive(digest))))

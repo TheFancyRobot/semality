@@ -702,6 +702,7 @@ export const mailboxStatus = Effect.gen(function* () {
     sync_state: "syncing" | "pending" | "idle" | "awaiting_key";
     lease_expires_at: string | null;
     last_sync_error: string | null;
+    share_scope_version: string;
     synced_at: string | null;
     history_since: string | null;
     storage: "private" | "indexed";
@@ -710,7 +711,7 @@ export const mailboxStatus = Effect.gen(function* () {
     classified: number;
     unavailable: number;
   }>`
-    SELECT c.provider,c.account_id,c.folder_selection_box,c.last_sync_error,to_char(a.history_since,'YYYY-MM-DD') AS history_since,a.synced_at::text,
+    SELECT c.provider,c.account_id,c.share_scope_version::text,c.folder_selection_box,c.last_sync_error,to_char(a.history_since,'YYYY-MM-DD') AS history_since,a.synced_at::text,
       CASE WHEN c.lease_until > now() THEN c.lease_until::text END AS lease_expires_at,
       CASE WHEN a.review_principal IS NOT NULL AND NOT EXISTS (SELECT FROM review_keys k WHERE k.tenant_id=c.tenant_id
              AND k.principal_id=a.review_principal) THEN 'awaiting_key'

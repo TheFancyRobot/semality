@@ -225,7 +225,8 @@ test(
     const other = await readAllowed("sextant", hotmail);
     const source = () => runtime.runPromise(getMessage(token, { accountId: gmail, messageId: original }));
     const cited = await source();
-    assert.deepEqual(cited, { ...cited, citation: { provider: "gmail", url: "https://mail.google.com/mail/#all/provider-1" } });
+    assert.ok("citation" in cited);
+    assert.deepEqual(cited.citation, { provider: "gmail", url: "https://mail.google.com/mail/#all/provider-1" });
     assert.equal("citation" in await runtime.runPromise(getMessage(token, { accountId: hotmail, messageId: other })), false);
     assert.notEqual(other, original);
     assert.deepEqual((await query("tripod")).hits, []);

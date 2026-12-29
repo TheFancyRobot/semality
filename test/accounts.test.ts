@@ -12,6 +12,7 @@ import { decrypt, encrypt } from "../src/privacy.ts";
 import { reviewPrincipal } from "../src/review-grant.ts";
 import { ensureOwner } from "../src/mailbox-sync.ts";
 import { MailboxOwner } from "../src/workspace/owner.ts";
+import { changeApplication } from "../src/workspace/applications.ts";
 import * as identity from "../src/identity/store.ts";
 import { parseIdentityConfig } from "../src/identity/auth.ts";
 import { accountProofs } from "./fixtures/account-proofs.ts";
@@ -952,6 +953,13 @@ test("an existing local installation is adopted without losing any data", async 
       }),
     );
   const before = await snapshot();
+  const access = { action: "application.save", name: "Fixture", days: 7, readMessages: true,
+    accounts: [{ id: account, version: "1" }] };
+  const legacy = await demo.run(Effect.provideService(
+    changeApplication({ tenant, key: demo.storageKey, token: ownerToken }, access, Effect.void),
+    MailboxOwner, { tenant, principalId: null, key: demo.storageKey, hash: identity.tokenHex(ownerToken) },
+  ));
+  assert.ok(legacy.credential);
   // The claim link verifies the configured owner token against the stored owner.
   const invite = await demo.mintLegacy("existing.owner", tenant);
   const premature = await demo.call("POST", "/api/account/signup", {
@@ -1021,6 +1029,7 @@ test("an existing local installation is adopted without losing any data", async 
     await demo.call("GET", "/api/workspace/state", undefined, demo.cookieOf(signup))
   ).json();
   assert.equal(state.profile.name, "Existing workspace");
+  assert.deepEqual(state.applications, []);
   assert.equal(state.tasks.length, 1);
   assert.ok(!JSON.stringify(state).includes(revealed), "no bearer in state");
 
@@ -1033,6 +1042,7 @@ test("an existing local installation is adopted without losing any data", async 
       body: JSON.stringify(query),
     });
   assert.equal((await rawSearch(`Bearer ${ownerToken}`)).status, 401);
+  assert.equal((await rawSearch(`Bearer ${legacy.credential}`)).status, 401);
   assert.equal((await rawSearch(`Bearer ${revealed}`)).status, 401);
   assert.equal((await demo.call("POST", "/v1/search", query)).status, 401);
   assert.equal((await demo.call("POST", "/v1/search", query, cookie, {
@@ -1050,13 +1060,10 @@ test("an existing local installation is adopted without losing any data", async 
   assert.deepEqual(hybridResult.hits, []);
   assert.equal(hybridResult.coverage[0].effectiveMode, "keyword");
 
-  const appToken = randomBytes(32).toString("hex");
-  const app = randomUUID();
-  await demo.run(Effect.gen(function* () {
-    const db = yield* SqlClient.SqlClient;
-    yield* db`INSERT INTO principals VALUES (${tenant},${app},${identity.tokenHex(appToken)})`;
-    yield* db`INSERT INTO access_grants VALUES (${tenant},${app},${account},${collection},true)`;
-  }));
+  const save = (session: string) => demo.call("POST", "/api/workspace/actions", { ...access, currentPassword: PASSWORD }, session);
+  const issued = await save(cookie);
+  assert.equal(issued.status, 200);
+  const { credential: appToken } = await issued.json();
   const appSearch = await rawSearch(`Bearer ${appToken}`);
   assert.equal(appSearch.status, 200);
   assert.deepEqual((await appSearch.json()).hits, []);
@@ -1069,6 +1076,7 @@ test("an existing local installation is adopted without losing any data", async 
   });
   assert.equal(neighbor.status, 201);
   const otherCookie = demo.cookieOf(neighbor);
+  assert.equal((await save(otherCookie)).status, 409);
   const unscoped = await demo.call("POST", "/v1/search", query, otherCookie);
   assert.equal(unscoped.status, 200);
   assert.deepEqual((await unscoped.json()).hits, []);
@@ -1077,4 +1085,10 @@ test("an existing local installation is adopted without losing any data", async 
   await demo.call("POST", "/api/account/logout", {}, cookie);
   assert.equal((await demo.call("POST", "/v1/search", query, cookie)).status, 401);
   assert.equal((await rawSearch(`SemalitySession ${token(cookie)}`)).status, 401);
+  assert.equal((await rawSearch(`Bearer ${appToken}`)).status, 200);
+  const admin = (await root.json()).user.id;
+  for (const disabled of [true, false]) {
+    await demo.run(identity.setStatus(created.user.id, admin, disabled));
+    assert.equal((await rawSearch(`Bearer ${appToken}`)).status, 401);
+  }
 });

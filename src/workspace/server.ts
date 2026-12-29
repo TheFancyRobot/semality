@@ -44,6 +44,7 @@ import {
 } from "../mailbox-sync.ts";
 import { type Provider } from "../providers/oauth.ts";
 import * as store from "./store.ts";
+import { changeApplication } from "./applications.ts";
 import { attachWebOAuth } from "./managed.ts";
 import { webClientAvailable } from "../providers/oauth.ts";
 import { deliver, type DeliveryRequest } from "./webhooks.ts";
@@ -333,6 +334,9 @@ export function createWorkspace(
         return run(sendTrainingExample(o, collector, f));
       case "review.grant":
         return run(store.grantReview(o, f.providers));
+      case "application.save":
+      case "application.revoke":
+        return run(changeApplication(o, f, Effect.void), signal);
       case "mailbox.connect":
         return connect(provider());
       case "mailbox.sync.start":

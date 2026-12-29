@@ -159,4 +159,8 @@ SELECT NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='pu
 \if :needs_indexed_citations
 \i /docker-entrypoint-initdb.d/044-indexed-citations.sql
 \endif
+SELECT to_regclass('public.application_clients') IS NULL AS needs_application_grants \gset
+\if :needs_application_grants
+\i /docker-entrypoint-initdb.d/045-application-grants.sql
+\endif
 SELECT pg_advisory_unlock(861275413);

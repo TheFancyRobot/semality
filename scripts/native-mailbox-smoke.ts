@@ -1,7 +1,7 @@
 // From repository root (Node 26+, Docker and a local Presidio analyzer):
 //   node scripts/native-mailbox-smoke.ts
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { get } from "node:http";
@@ -24,6 +24,7 @@ import {
 } from "jose";
 import { configureReviewGrant } from "../src/review-grant.ts";
 import { ownerConfig } from "../src/workspace/server.ts";
+import { changeApplication } from "../src/workspace/applications.ts";
 import {
   claimDelivery,
   initialize,
@@ -670,7 +671,7 @@ gateway_writer = pool_size=2
       },
     );
     assert.match(cliStatus, /Private reviews use redaction/);
-    assert.match(cliStatus, /Indexed mailboxes have redaction disabled/);
+    assert.match(cliStatus, /Indexed mailboxes have redaction disabled.*signed-in owners.*redacted reimport/);
     assert.match(cliStatus, /sync_state/);
     assert.match(cliStatus, /classified/);
     assert.doesNotMatch(
@@ -681,6 +682,60 @@ gateway_writer = pool_size=2
     assert.equal(hits.length, 1);
     const [gmail] = hits;
     assert.notEqual(gmail.accountId, unredactedAccount);
+    const owner = ownerConfig();
+    await writer.runPromise(initialize(owner));
+    const [scope] = await writer.runPromise(mailboxStatus);
+    const issue = async (name: string) => {
+      const result = await writer.runPromise(changeApplication(owner, {
+        action: "application.save", name, days: 1, readMessages: true,
+        accounts: [{ id: gmail.accountId, version: scope.share_scope_version }],
+      }, Effect.void));
+      assert.ok(result.credential);
+      return result.credential;
+    };
+    const independent = { ...headers, authorization: "Bearer " + await issue("REST") };
+    const spec = await (await realFetch(base + "/openapi.json", { headers: independent })).json();
+    assert.ok(spec.paths["/v1/search"].post);
+    const query = { mode: "keyword" as const, query: label };
+    const page = await restSearch(query, independent);
+    assert.deepEqual(page.hits, [gmail]);
+    assert.deepEqual(page.coverage.map(c => c.accountId), [gmail.accountId]);
+    const message = await (await realFetch(base + "/v1/accounts/" + gmail.accountId + "/messages/" + gmail.messageId,
+      { headers: independent })).json();
+    assert.equal(message.citation.url, "https://mail.google.com/mail/#all/old-gmail");
+    const concurrent = await Promise.all(Array.from({ length: 62 }, async () => {
+      const response = await realFetch(base + "/v1/categories", { headers: independent });
+      await response.arrayBuffer();
+      return response.status;
+    }));
+    assert.equal(concurrent.filter(s => s === 200).length, 58);
+    assert.equal(concurrent.filter(s => s === 429).length, 4);
+    const sdk = new Client({ name: "independent", version: "1" });
+    try {
+      await sdk.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp"), {
+        requestInit: { headers: { authorization: "Bearer " + await issue("SDK") } }, fetch: realFetch,
+      }));
+      assert.deepEqual((await sdk.callTool({ name: "search_emails", arguments: query })).structuredContent, page);
+      assert.deepEqual((await sdk.callTool({ name: "get_email", arguments: {
+        accountId: gmail.accountId, messageId: gmail.messageId,
+      } })).structuredContent, message);
+    } finally { await sdk.close(); }
+    if (process.argv.includes("--hermes")) {
+      const root = process.env.HERMES_AGENT_DIR;
+      assert.ok(root, "Set HERMES_AGENT_DIR to the Hermes Agent checkout with its venv");
+      const home = mkdtempSync(join(tmpdir(), "semality-hermes-"));
+      try {
+        const credential = await issue("Hermes");
+        const version = await new Promise<string>((resolve, reject) => {
+          const child = execFile(process.env.HERMES_PYTHON ?? join(root, "venv/bin/python"), ["-B", fileURLToPath(new URL("./hermes-smoke.py", import.meta.url))],
+            { timeout: 45000, cwd: home, env: { HOME: home, HERMES_HOME: home, PYTHONPATH: root, PATH: process.env.PATH } },
+            (error, stdout, stderr) => error ? reject(Error(stderr.replaceAll(credential, "[redacted]") || "Hermes check timed out")) : resolve(stdout.trim()));
+          child.stdin!.end(JSON.stringify({ url: base + "/mcp", credential, query, page, message }));
+        });
+        assert.match(version, /^[\d.]+$/);
+        console.log("Hermes " + version + " matched independent REST and MCP SDK search, scope and citation.");
+      } finally { rmSync(home, { recursive: true, force: true }); }
+    }
     const raw = { accountId: unredactedAccount, messageId: unredactedMessage };
     assert.equal((await realFetch(base + `/v1/accounts/${raw.accountId}/messages/${raw.messageId}`, { headers })).status, 404);
     assert.equal((await realFetch(base + "/v1/classify", {
@@ -836,12 +891,11 @@ gateway_writer = pool_size=2
       );
     }
     const recovery = process.argv.includes("--recovery");
+    assert.equal((await postSearch(query, independent)).status, 401);
     const retained = reimported.find((h) => h.accountId === unredactedAccount)!;
     const removed = gmail;
     let pendingDelivery: string | undefined;
     if (recovery) {
-      const owner = ownerConfig();
-      await writer.runPromise(initialize(owner));
       const task = await writer.runPromise(
         saveTask(owner, {
           name: "Fixture count",
@@ -905,7 +959,7 @@ gateway_writer = pool_size=2
         "-d",
         "semality",
         "-c",
-        "SELECT id FROM principals",
+        "SELECT owner_id FROM workspaces",
       ]);
       await verifyFixtureRecovery(
         snapshot,

@@ -70,7 +70,7 @@ export const SearchResult = Schema.Struct({
 export function authenticate(token: string, allowReview = false) {
   return Effect.gen(function* () {
     if (
-      !/^[a-f0-9]{64}$/.test(token) &&
+      !/^(?:app_)?[a-f0-9]{64}$/.test(token) &&
       !(allowReview && /^review_[a-f0-9]{64}$/.test(token))
     )
       return yield* failure(401, "unauthorized");
@@ -81,9 +81,28 @@ export function authenticate(token: string, allowReview = false) {
       principal_id: string;
     }>`SELECT * FROM authenticate(${hash}) WHERE current_user = 'gateway_api'`;
     if (!principal) return yield* failure(401, "unauthorized");
-    return principal;
+    return { ...principal, ...(token.startsWith("app_") && { credentialDigest: hash }) };
   });
 }
+
+// Reserve one data call before inference and revalidate the grant before releasing its result.
+export const applicationRequest = <A, E, R>(token: string, operation: Effect.Effect<A, E, R>) => {
+  if (!token.startsWith("app_")) return operation;
+  return Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    const hash = createHash("sha256").update(token).digest("hex");
+    const charge = (expected: number | null, bytes: number) => Effect.gen(function* () {
+      const [row] = yield* db<{ version: number }>`SELECT charge_application(${hash},${expected},${bytes}) AS version`;
+      if (row.version < 0) return yield* failure(401, "unauthorized");
+      if (!row.version) return yield* failure(429, "application_limit_exceeded");
+      return row.version;
+    });
+    const version = yield* charge(null, 0);
+    const result = yield* operation;
+    yield* charge(version, Buffer.byteLength(JSON.stringify(result)));
+    return result;
+  });
+};
 
 export const search = (token: string, input: unknown) =>
   scopedSearch(authenticate(token), input);

@@ -216,6 +216,10 @@ function syncFailureNotice(provider, err) {
   notice.querySelector("button").onclick = () => notice.replaceChildren();
 }
 const messages = {
+  invalid_application: "Enter an app name, select a mailbox and choose 1 to 365 days.",
+  application_name_taken: "An app already uses that name. Choose another name.",
+  application_scope_changed: "Mailbox access changed. Reopen the form to review the current mailboxes.",
+  application_changed: "This app changed. Refresh Integrations before trying again.",
   invalid_webhook_url:
     "Enter a public HTTPS endpoint with no username, password, or fragment.",
   invalid_timezone: "Enter a valid time zone, such as America/Chicago.",
@@ -540,6 +544,23 @@ function syncPill(m) {
         : "",
   );
 }
+const eligibleMailboxes = () => state.mailboxes.filter(m => m.storage === "indexed" && m.sync_state !== "paused");
+function applicationAccess() {
+  const eligible = eligibleMailboxes();
+  return `<section class="card vspace app-access"><div class="card-head"><h2>App access</h2>
+    ${eligible.length ? button("app-new", "Add app") : ""}</div>
+    <p>${eligible.length
+      ? "Give each REST or MCP client its own credential. Changing folders or history removes that mailbox from all apps."
+      : "Apps need an active, locally indexed mailbox. Private reviews stay private."}</p>
+    ${state.applications.map(app => {
+      const mailboxes = eligible.filter(m => app.accounts.includes(m.account_id)).map(m => providers[m.provider]);
+      const permission = app.read_messages ? "Search and read" : "Search only";
+      const expiry = new Date(app.expires_at).toLocaleDateString(undefined, { dateStyle: "medium", timeZone: state.profile.timezone });
+      return row(round("key-round"), app.name,
+        [mailboxes.join(", ") || "No mailboxes", ...(mailboxes.length ? [permission] : []), (app.expired ? "Expired " : "Expires ") + expiry].join(" · "),
+        `<div class="actions">${eligible.length ? button("app-edit", "Edit access", app.id) : ""}${button("app-revoke", "Revoke", app.id, "btn quiet")}</div>`);
+    }).join("")}</section>`;
+}
 function integrations() {
   return (
     heading(
@@ -580,7 +601,7 @@ function integrations() {
           </div>${error}${m.last_sync_error
             ? `<p class="error">Previous sync failed. ${escape(syncFailureDetail({code:m.last_sync_error}))} ${syncSettingsLink(m.last_sync_error)}</p>` : ""}</article>`;
       })
-      .join("")}</div>`
+      .join("")}</div>` + applicationAccess()
   );
 }
 function runResult(r) {
@@ -1721,10 +1742,44 @@ function editTask(t, org = null) {
   if (org) passwordForm(t ? "Edit task" : "Create task", html, method, label);
   else modalForm(t ? "Edit task" : "Create task", html, method, label);
 }
-function showSecret(secret) {
+function editApplication(app, revoke = false) {
+  const mailboxes = eligibleMailboxes();
+  const form = accounts ? passwordForm : modalForm;
+  const save = async f => {
+    const action = revoke ? "application.revoke" : "application.save";
+    const fields = app ? { client: { id: app.id, version: app.version } } : {};
+    if (!revoke) {
+      const selected = mailboxes.filter(m => f.getAll("mailbox").includes(m.account_id));
+      if (!selected.length) throw Error("Choose at least one mailbox.");
+      Object.assign(fields, {
+        name: f.get("name"), days: Number(f.get("days")), readMessages: f.has("read"),
+        accounts: selected.map(m => ({ id: m.account_id, version: m.share_scope_version })),
+      });
+    }
+    const result = accounts
+      ? await accountCall("/api/workspace/actions", { action, ...fields, currentPassword: f.get("current") })
+      : await act(action, fields);
+    if (revoke) return "App access revoked.";
+    if ($("modal").open && dialogSubmit === save && state)
+      showSecret(result.credential, "App credential", "Use this bearer token with REST or MCP. Copy it now. You can replace it later, but you can’t view it again.");
+  };
+  if (revoke) return form("Revoke access?", `<p>${escape(app.name)} will lose access immediately. Copies it already received stay with the app.</p>`, save, "Revoke access", true);
+  form(app ? "Edit app access" : "Add app", `
+    <label>App name<input name="name" required maxlength="80" value="${escape(app?.name)}" placeholder="Hermes"></label>
+    <fieldset><legend>Indexed mailboxes</legend>
+      ${mailboxes.map(m => check("mailbox", m.account_id, providers[m.provider] +
+        (m.history_since ? " · Since " + m.history_since : " · All history"), app?.accounts.includes(m.account_id))).join("")}
+    </fieldset>
+    <p class="hint">The app can list messages and search redacted excerpts in the configured folders, including new mail.</p>
+    ${check("read", "yes", "Also read and classify full redacted messages and get source links", app?.read_messages)}
+    <label>Access in days<input name="days" type="number" min="1" max="365" required value="30"></label>
+    ${app ? '<p class="hint">Saving replaces the current credential immediately and starts a new access period.</p>' : ""}`,
+    save, app ? "Replace credential" : "Create credential");
+}
+function showSecret(secret, title = "Webhook signing secret", help = "Copy this secret into your receiving application. It is shown once.") {
   modal(
-    "Webhook signing secret",
-    `<p class="dialog-help">Copy this secret into your receiving application. It is shown once.</p>
+    title,
+    `<p class="dialog-help">${escape(help)}</p>
     <code id="signing-secret" class="secret">${escape(secret)}</code><div class="actions dialog-actions">${button("copy-secret", "Copy secret")}${button("dismiss", "Done", "", "btn primary")}</div>`,
   );
 }
@@ -2797,8 +2852,16 @@ async function perform(name, id) {
       return;
     case "copy-secret":
       await navigator.clipboard.writeText($("signing-secret").textContent);
-      tell("Signing secret copied.");
+      tell("Secret copied.");
       return;
+    case "app-new":
+      return editApplication();
+    case "app-edit":
+    case "app-revoke": {
+      const app = state.applications.find(a => a.id === id);
+      if (app) editApplication(app, name === "app-revoke");
+      return;
+    }
     case "training-example": {
       const setting = state.training;
       if (!setting?.consent) return;
@@ -3039,6 +3102,8 @@ async function reloadContext() {
   if (page === "security") return load("recovery", securityStatus, true);
 }
 function handleError(err) {
+  if (state && ["application_scope_changed", "application_changed"].includes(err.code))
+    void refresh(true).catch(handleError);
   if (accounts && state && (err.status === 401 || err.code === "account_session_required")) {
     loseSession("Your session ended. Sign in again.");
     return;
@@ -3477,6 +3542,7 @@ $("account-signin").addEventListener("submit", async (event) => {
   }
 });
 addEventListener("pagehide", () => {
+  if ($("signing-secret")) $("modal").close();
   for (const input of document.querySelectorAll(
     '#gate input[type="password"], #gate input[data-bwignore], #gate textarea, #gate input[name="code"], #editor input[type="password"], #editor textarea',
   ))

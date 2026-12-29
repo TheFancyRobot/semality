@@ -45,7 +45,7 @@ const redactionNotice = mailboxRedactionEnabled.pipe(
   Effect.map((enabled) =>
     enabled
       ? "Private reviews use redaction. Redaction is also enabled for local indexed mailboxes."
-      : "Private reviews use redaction. Indexed mailboxes have redaction disabled and may send source text to configured inference services.",
+      : "Private reviews use redaction. Indexed mailboxes have redaction disabled. Only signed-in owners can search raw mail by keyword. Apps and model workers require a redacted reimport.",
   ),
 );
 const [command, provider, ...options] = process.argv.slice(2);
@@ -372,7 +372,7 @@ const program = ({
       );
     } else {
       console.error(
-        "Usage: npm run mailbox -- connect <gmail|hotmail> [--all | --none | --folder ID ...] [--since YYYY-MM-DD | --days N | --all-history] | history <gmail|hotmail> [--show | --edit | --since YYYY-MM-DD | --days N | --all-history] | folders <gmail|hotmail> [--list | --all | --none | --folder ID ...] | sync <gmail|hotmail> | status | watch | rescan <gmail|hotmail> --rebuild-local | disconnect <gmail|hotmail> --purge-local",
+        "Usage: npm run mailbox -- connect <gmail|hotmail> [--local-index] [--all | --none | --folder ID ...] [--since YYYY-MM-DD | --days N | --all-history] | history <gmail|hotmail> [--show | --edit | --since YYYY-MM-DD | --days N | --all-history] | folders <gmail|hotmail> [--list | --all | --none | --folder ID ...] | sync <gmail|hotmail> | status | watch | rescan <gmail|hotmail> --rebuild-local | disconnect <gmail|hotmail> --purge-local",
       );
       process.exitCode = 2;
     }

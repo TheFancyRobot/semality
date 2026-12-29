@@ -1743,3 +1743,78 @@ test("password-first accounts can reopen hybrid reviews with a linked passkey or
   await reader.getByRole("heading",{name:"Conversations"}).waitFor();
   assert.equal(await check(), "Original hybrid message");
 });
+
+test("an owner confirms each app grant and can replace or revoke the one-time credential", { timeout: 60000 }, async t => {
+  const demo = await openAccountsDemo({ mail: { provider: "gmail", messages: [] } });
+  t.after(demo.close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  const username = "app.owner";
+  await page.goto(demo.origin);
+  const { user } = await page.evaluate(async ({ username, password, inviteToken }) => {
+    const sdk = await import(String("/dashboard/account.js"));
+    const { phrase, phraseDigest, resetCodeDigest } = await sdk.recoveryKitFor(username);
+    return sdk.accountSignup({ username, password, inviteToken, phraseDigest, resetCodeDigest }, phrase);
+  }, { username, password: PASSWORD, inviteToken: (await demo.mintBootstrap(username)).token });
+  const mapping = await demo.seedMailbox(user.id, "gmail", { indexed: true });
+  await demo.seedMailbox(user.id, "hotmail", { sync: false });
+  await page.goto(demo.origin + "/dashboard/integrations");
+  const dialog = page.getByRole("dialog");
+  const add = page.getByRole("button", { name: "Add app" });
+  const save = dialog.getByRole("button", { name: "Create credential" });
+  const edit = page.getByRole("button", { name: "Edit access" });
+  const fill = async () => {
+    await add.click();
+    await dialog.getByLabel("App name").fill("Studio <reader>");
+    await dialog.getByLabel(/Gmail/).check();
+    assert.equal(await dialog.getByLabel(/Outlook/).count(), 0);
+    assert.equal(await dialog.getByLabel(/Also read/).isChecked(), false);
+    await dialog.getByLabel("Sign-in password").fill(PASSWORD);
+  };
+  const path = demo.origin + "/api/workspace/actions";
+  const headers = { origin: demo.origin, "x-semality-workspace": "1" };
+  const missing = await page.request.post(path, { headers, data: { action: "application.save" } });
+  assert.equal(missing.status(), 401);
+  await fill();
+  // Another tab changes the collection after the user opens the consent form.
+  await demo.writer(Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient;
+    yield* db`UPDATE mailbox_connections SET share_scope_version=share_scope_version+1
+      WHERE tenant_id=${mapping.tenant} AND provider='gmail'`;
+  }));
+  await save.click();
+  await dialog.getByText(/Mailbox access changed/).waitFor();
+  await page.reload();
+  await fill();
+  const posted = page.waitForRequest(path);
+  await save.click();
+  const request = await posted;
+  assert.equal(typeof request.postDataJSON().currentPassword, "object");
+  assert.ok(!request.postData()!.includes(PASSWORD));
+  const reveal = async () => {
+    const token = await dialog.locator("code").innerText();
+    assert.match(token, /^app_[a-f0-9]{64}$/);
+    assert.ok(!await page.evaluate(t => JSON.stringify([localStorage,sessionStorage,history.state,location.href]).includes(t), token));
+    await dialog.getByRole("button", { name: "Done" }).click();
+    await dialog.locator("code").waitFor({ state: "detached" });
+    return token;
+  };
+  const first = await reveal();
+  await page.getByText("Studio <reader>", { exact: true }).waitFor();
+  await page.setViewportSize({ width: 375, height: 812 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await edit.click();
+  await dialog.getByLabel(/Also read/).check();
+  await dialog.getByLabel("Sign-in password").fill(PASSWORD);
+  await dialog.getByRole("button", { name: "Replace credential" }).click();
+  const replacement = await reveal();
+  assert.notEqual(replacement, first);
+  await page.getByText(/Gmail · Search and read/).waitFor();
+  await page.getByRole("button", { name: "Revoke", exact: true }).click();
+  await dialog.getByLabel("Sign-in password").fill(PASSWORD);
+  await dialog.getByRole("button", { name: "Revoke access" }).click();
+  await edit.waitFor({ state: "detached" });
+  assert.equal((await (await page.request.get(demo.origin + "/api/workspace/state")).json()).applications.length, 0);
+});
