@@ -51,6 +51,8 @@
     "mailbox:migrate": "node scripts/mailbox-migrate.mjs",
     "mailbox:rotate-refresh-key": "node --env-file=.secrets/mailbox/worker.env --env-file=.secrets/mailbox/operator.env --env-file-if-exists=.secrets/mailbox/next-refresh.env scripts/rotate-refresh-key.ts",
     "eval:categories": "node scripts/evaluate-categories.ts",
+    "eval:quality": "node scripts/evaluate-quality.ts",
+    "eval:mailbox": "node scripts/evaluate-mailbox.ts",
     "eval:attention": "node scripts/evaluate-attention.ts",
     "eval:queue": "node scripts/evaluate-queue.ts",
     "eval:summaries": "node scripts/evaluate-summaries.ts",

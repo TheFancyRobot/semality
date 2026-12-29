@@ -262,6 +262,29 @@ The self-hosted candidate adds [a second category evaluation](classification.md#
 
 Combined mode missed an invoice labeled as a copy and a conversational question without a reply prefix. It added correspondence to a patient portal notice. Rules alone also missed a credit embedded in a longer sentence. This synthetic set was used to improve the rules. It has no release pass threshold. The separate 24-message regression keeps its existing checks.
 
+### Checking release criteria
+
+Before seeing predictions, have the reviewers select a fresh, independently judged test set and agree on precision, recall and minimum counts of positives, negatives and predictions for each of the 15 topics and for attention. The candidate has an offline check for those decisions. It provides no default thresholds.
+
+```sh
+npm run --silent eval:quality -- --template > thresholds.json
+npm run --silent eval:mailbox -- --reference > reference.json
+# Fill in the plan and replace the sample judgments for a release test.
+npm run --silent eval:quality -- thresholds.json reference.json > preflight.json
+```
+
+Use JSON arrays of unique positive integer case numbers with just `case`, `provider` (`gmail` or `hotmail`), `categories` (every applicable label, once each) and `attention` (`attention`, `information` or `uncertain`). Keep mail, account IDs and provider references out of both files. Preserve the preflight result with the signed plan and fixture provenance. Check the case counts and the support for each label before running inference.
+
+For a development rehearsal only, keep the bundled reference and run `npm run --silent eval:mailbox -- --predict > predictions.json`. This sends the fixed fictional messages through the configured sanitizer and inference endpoints in a disposable database. Use local services and the same model settings as the candidate. The runner rejects fallback and incomplete model results. For an independent set, supply predictions for those cases separately.
+
+```sh
+npm run --silent eval:quality -- thresholds.json reference.json predictions.json > score.json
+```
+
+Compare the reference and threshold digests with preflight. The scorer does no inference. It fails on missing cases, missing providers, invalid inputs or unmet overall criteria. Check each provider separately in the output. Uncertain answers count as unsurfaced, so an uncertain answer to a request costs recall.
+
+In a rehearsal with 27 simulated messages per provider, local redaction, `gemma2:2b` and the two local attention models, all 54 cases returned predictions. We found 54 of 58 expected topics with two extra labels and eight empty topic lists. The queue surfaced eight of ten requests with three false alerts. Ten decisions were uncertain. A dry run requiring perfect precision and recall failed on invoices, travel, security, correspondence and attention. Those deliberately strict settings only tested the check. Release targets and fresh judgments remain open.
+
 ### Interrupted imports
 
 Run `npm run test:mailbox-native -- --benchmark` with the local mailbox test stack. Two tenants import 5,000 synthetic records each, in pages of 50, while independent clients search and read the initial hits over HTTP. Interrupt one import after 25 pages. Verify the saved cursor on restart, final counts, partial coverage during import and the tenant-specific body on every successful read. The fixture replays provider and sanitizer responses. It enqueues embedding work without consuming it.

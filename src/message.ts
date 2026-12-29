@@ -53,6 +53,7 @@ export const ReviewSource = Schema.Struct({
     ]),
     model: Schema.optionalKey(Schema.String),
     assessmentPending: Schema.optionalKey(Schema.Literal(true)),
+    missingVerdict: Schema.optionalKey(Schema.Literal(true)),
     headline: Schema.optionalKey(Schema.String),
     condition: Schema.optionalKey(Schema.String),
     copyFingerprint: Schema.optionalKey(Schema.String),

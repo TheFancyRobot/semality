@@ -188,11 +188,14 @@ test("local review credentials rotate, revoke and disclose only explicitly redac
   assert.equal(await runtime.runPromise(processIndexedAttention.pipe(
     Effect.provideService(Attention, mail => {
       reread = mail.body.includes("Please review the replacement.");
-      return Effect.succeed(card.review);
+      return Effect.succeed({ ...deferredReview("The second reader did not return a verdict."), missingVerdict: true as const });
     }),
   )), "classified");
   assert.ok(reread);
   await db.exec("RESET ROLE; SET ROLE gateway_api");
+  const [incomplete] = await (await cards(current)).json();
+  assert.equal(incomplete.review.kind, "uncertain");
+  assert.equal(incomplete.review.missingVerdict, true);
   await rewrite(true, first.body, true);
   const inPromotions = await (await grant(current)).json();
   assert.equal(inPromotions.providerPromotion, true);
