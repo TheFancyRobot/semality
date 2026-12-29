@@ -134,6 +134,10 @@ Use a writer-only cleanup routine scoped to a locked mailbox. Remove expired mem
 
 ## Operations and deployment
 
+### Planned HTTPS acceptance test
+
+Use the existing managed dashboard with synthetic credentials and a disposable local database. Terminate TLS at a test-only reverse proxy on a random loopback port for a dedicated test hostname. Preserve the accepted Host and the browser's Origin, overwrite the client address and leave the API and database on loopback. Trust a short-lived test certificate for this client only. Require certificate and name verification, a secure host-only session, authenticated dashboard and search access, rejection of a foreign origin and session revocation. Where Docker Desktop can reach the host loopback proxy, exercise the same endpoint from a separate network namespace without publishing a port. This checks the proxy contract without editing DNS, a trust store, the running dashboard or the owner's tailnet.
+
 Before a restored database can serve clients, treat named application credentials as untrusted. Provide an explicit recovery script for the offline restore only. Require all three runtime roles to have login disabled, remove app grants, advance the client versions and record revocation in the same transaction. Leave owner and private review grants intact. A second execution should make no further change. The synthetic drill must restore a grant revoked after the snapshot, prove the verifier would otherwise work and prove it fails after quarantine. Retain separate deletion replay, address session and provider revocations separately and require fresh owner approval for every replacement app.
 
 ### Planned provider credential rotation

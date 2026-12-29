@@ -21,6 +21,7 @@ jobs:
       - run: npm run check
       - run: npm run eval:categories -- --regex
       - run: npm test
+      - run: npm run test:https
       - run: npx playwright install --with-deps chromium
       - run: npm run test:review-ui
       - run: npm run test:dashboard-ui

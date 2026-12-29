@@ -46,6 +46,12 @@ Run `node --test test/mailbox-history.test.ts`, `npm run test:review-ui`, `npm r
 
 The tests verified the inclusive UTC boundary, rejection of stale edits and pre-upgrade workers, independent peer access, search and read denial before cleanup, and idempotent removal of indexed records, membership, jobs and folder mappings. Chromium cleared an open message and draft when its deadline passed. The native test checked private ciphertext removal and a saved report bounded by a checked source. Its snapshot and encrypted contents disappeared while the occurrence remained. No provider account was modified. Timing under sustained load and physical backup retention still require deployment evidence.
 
+## HTTPS dashboard candidate
+
+Run `npm run test:https` with Node 26 and an OpenSSL executable supporting `req -addext`. The test creates a private temporary key and a certificate for `mailbox.test`. It starts the managed account dashboard behind a loopback TLS proxy. Only the synthetic client trusts the test certificate. The test removes the temporary files on exit.
+
+On Docker Desktop with the mailbox analyzer image already available, run `HTTPS_DOCKER_CLIENT=1 npm run test:https` to repeat the authenticated search from another network namespace using the image's Python standard library and `host.docker.internal`. No container port is published. Both clients retrieved one permitted fixture message. The Node checks rejected an untrusted certificate, a mismatched hostname, an unexpected Host and a foreign Origin. They verified the secure host-only session cookie and rejected the logged-out session. This exercise covers the dashboard proxy. It does not qualify a public endpoint, a particular operator's certificate management, a phone, or a hosted deployment. Direct app REST and MCP remain on loopback.
+
 ## Owner dashboard
 
 The owner dashboard regressions cover session and grant revocation, gateway role separation, cross-workspace writes, concurrent scheduling, expired delivery leases, failure fencing, retries, and content-free signed events. The Chromium test exercises profile persistence, mailbox configuration, creating and pausing a task, webhook tests and signing-secret rotation, opening the original, locking private reviews, keeping drafts while navigating, and mobile navigation. The browser fixture simulates both mail providers and delivers signed events to a local receiver. Run `npm test` and `npm run test:dashboard-ui`.
