@@ -25,6 +25,11 @@ GRANT INSERT ON application_events TO gateway_writer;
 CREATE FUNCTION withdraw_application_scope() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
 BEGIN
   IF TG_OP = 'UPDATE' AND NEW.share_scope_version = OLD.share_scope_version THEN RETURN NULL; END IF;
+  -- Owner edits take the client lock before replacing their grant rows.
+  PERFORM c.id FROM application_clients c JOIN access_grants g
+    ON (c.tenant_id,c.id)=(g.tenant_id,g.principal_id)
+    WHERE (g.tenant_id,g.account_id)=(OLD.tenant_id,OLD.account_id)
+    ORDER BY c.id FOR UPDATE OF c;
   WITH removed AS (
     DELETE FROM access_grants g USING application_clients c
     WHERE (g.tenant_id,g.principal_id)=(c.tenant_id,c.id)
@@ -52,6 +57,7 @@ BEGIN
   ELSE
     tenant:=NEW.tenant_id;
   END IF;
+  PERFORM id FROM application_clients WHERE tenant_id=tenant AND revoked_at IS NULL ORDER BY id FOR UPDATE;
   DELETE FROM access_grants g USING application_clients c WHERE g.tenant_id=tenant
     AND (g.tenant_id,g.principal_id)=(c.tenant_id,c.id);
   WITH changed AS (
