@@ -7,6 +7,8 @@ export function conversationKey(ref) {
 const replyDate = /^\s*On\s+(?:\d{1,4}|today|yesterday|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs?(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\.?\s+\d{1,2})\b/i;
 // Initials, titles, a.m./p.m. and abbreviated dates can contain periods.
 const sentenceEnd = /[!?](?=\s|$)|(?<!\b(?:[a-z]|dr|mr|mrs|ms|prof|mon|tues?|wed|thu(?:rs?)?|fri|sat|sun|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec))\.(?=\s|$)/i;
+// A name suffix can also end an authored sentence. Only exempt it at the end of the sender.
+const senderSuffix = /\b(?:jr|sr|esq)\.(?:\s+(?:<[^<>\s]+>|\[EMAIL\]|[^<>\s@]+@[^<>\s@]+))?\s*$/i;
 
 // Preserve inline answers between quote runs. Attribution headers sometimes wrap the sender onto a second line.
 export function messageSections(text) {
@@ -34,7 +36,7 @@ export function messageSections(text) {
       if (marker) {
         const prefix = lines.slice(i, end).join("") + lines[end].slice(0, marker.index);
         const inline = lines[end].slice(marker.index + marker[0].length).trim();
-        if ((inline && !replyDate.test(prefix)) || sentenceEnd.test(prefix)) {
+        if ((inline && !replyDate.test(prefix)) || sentenceEnd.test(prefix.replace(senderSuffix, ""))) {
           append(false, line);
           continue;
         }

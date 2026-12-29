@@ -561,10 +561,14 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   await assessed.clock.setFixedTime(reviewTime);
   let condition = "Before the first printing.";
   let secondPassage = "Check the paper stock.";
+  let previewUnavailable = true;
   await assessed.route("**/review/session", route => route.fulfill({json:{workspace:true,credential:token}}));
   await assessed.route("**/api/workspace/actions", route => {
     const body = route.request().postDataJSON();
-    if (body.action === "message.preview") return route.fulfill({json:{subject:primary.subject,text:primary.body}});
+    if (body.action === "message.preview") {
+      if (previewUnavailable) return route.fulfill({status:503,json:{}});
+      return route.fulfill({json:{subject:primary.subject, sender:"Studio", text:"A\n> B\n".repeat(10_000) + "C"}});
+    }
     assert.equal(body.action,"thread.reviews");
     const requests = [
       {kind:"decision", headline:"Approve the cover", messageId:fixture.receipt, condition, field:"Message", passage:primary.body},
@@ -577,6 +581,14 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   await assessed.goto(base + "/review/");
   const assessedRows = assessed.locator('#rows[aria-busy="false"]');
   await assessedRows.getByRole("button",{name:/Approve the cover/}).click();
+  const preview = assessed.getByRole("region",{name:"Original message preview"});
+  await preview.getByText("The original is temporarily unavailable.").waitFor({timeout:5000});
+  previewUnavailable = false;
+  await preview.getByRole("button",{name:"Retry preview"}).click();
+  await preview.getByText(/too complex to preview/).waitFor({timeout:5000});
+  await preview.getByText(primary.body,{exact:true}).waitFor({timeout:5000});
+  assert.equal(await preview.getByRole("button",{name:"Retry preview"}).count(),0);
+  await assessed.getByText("From Studio",{exact:true}).waitFor({timeout:5000});
   const applies = assessed.locator("#reader .ask-condition dd");
   await applies.filter({hasText:condition}).waitFor({timeout:5000});
   const assessedDraft = assessed.getByLabel("Reply draft");
@@ -768,6 +780,30 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   assert.equal(await pinnedDraft.inputValue(),"Cross-tab draft.");
   assert.ok(await pinnedEditor!.evaluate(node => node.isConnected));
   await secondTab.getByRole("button",{name:"Reviewed 1"}).click();
+  // This time the conversation itself discovers a changed source. Keep the
+  // saved disposition, but never show the previous version's text or draft.
+  const sourcePattern = "**/messages/" + fixture.receipt + "?*";
+  const withoutCacheKey = async (route: import("playwright").Route) => {
+    if (!route.request().postDataJSON().thread) return route.fallback();
+    const response = await route.fetch(), list = await response.json();
+    for (const ref of list.messages) if (ref.messageId === fixture.receipt) delete ref.cacheKey;
+    await route.fulfill({ response, json: list });
+  };
+  await secondTab.getByLabel("Reply draft").fill("Old version only");
+  await secondTab.getByRole("button",{name:"Full message"}).click();
+  await secondTab.getByRole("button",{name:"Hide message"}).waitFor();
+  await secondTab.route(listPattern, withoutCacheKey);
+  const revisedSubject = "A replacement cover";
+  await secondTab.route(sourcePattern, async route => {
+    const response = await route.fetch();
+    await route.fulfill({response,json:{...await response.json(),sourceVersion:"replacement",subject:revisedSubject}});
+  });
+  await secondTab.getByRole("button",{name:"Refresh",exact:true}).click();
+  const changed = secondTab.getByRole("region",{name:"Conversation",exact:true});
+  await changed.getByRole("button",{name:/A replacement cover.*Completed/}).waitFor({timeout:5000});
+  await secondTab.getByRole("heading",{name:revisedSubject,exact:true}).waitFor({timeout:5000});
+  assert.notEqual(await secondTab.getByLabel("Reply draft").inputValue(),"Old version only");
+  assert.equal(await secondTab.getByRole("button",{name:"Hide message"}).count(),0);
   await secondTab.getByRole("button",{name:"Reopen",exact:true}).click();
   await secondTab.getByText("Item reopened.",{exact:true}).waitFor();
   await secondTab.close();
@@ -797,7 +833,6 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   assert.doesNotMatch(await page.locator("#reader").innerText(), /Archived print reference|blue ink/);
 
   const pending = Promise.withResolvers<void>(), releaseOpening = Promise.withResolvers<void>();
-  const sourcePattern = "**/messages/" + fixture.receipt + "?*";
   let holdOpening = true;
   await page.route(sourcePattern,async route => {
     if (holdOpening) {
@@ -882,12 +917,6 @@ test("Action Items exercises real paged reads, drafts, mobile navigation and los
   await selected();
   // Hold a real conversation response across a source replacement and a new label edit.
   const oldRead = Promise.withResolvers<void>(), deliver = Promise.withResolvers<void>();
-  const withoutCacheKey = async (route: import("playwright").Route) => {
-    if (!route.request().postDataJSON().thread) return route.fallback();
-    const response = await route.fetch(), list = await response.json();
-    for (const ref of list.messages) if (ref.messageId === fixture.receipt) delete ref.cacheKey;
-    await route.fulfill({ response, json: list });
-  };
   let captured = false;
   await page.route(listPattern, withoutCacheKey);
   await page.route(sourcePattern, async route => {

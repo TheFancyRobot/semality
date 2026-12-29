@@ -126,6 +126,11 @@ export function mountReview(root) {
     const heading = el("h3","section-label","Message preview");
     section.append(heading, body);
     body.textContent = "Loading original message…";
+    function showSavedPassage(reason) {
+      heading.textContent = "Saved passage";
+      body.replaceChildren(el("p","saved-passage",item.passage || "No saved passage."),
+        el("p","hint",reason));
+    }
     originalPreview(item).then(preview => {
       if (!section.isConnected || ui.selected !== item.key) return;
       subject.textContent = preview.subject || "(No subject)";
@@ -140,9 +145,9 @@ export function mountReview(root) {
           if (!existing) { link.append(icon("external-link",true)); actions.prepend(link); }
         }
       }
-      body.replaceChildren();
       const sections = messageSections(preview.text || "");
-      if (!sections) throw Error("Message too complex");
+      if (!sections) return showSavedPassage("This message is too complex to preview here. Open the original in your mailbox.");
+      body.replaceChildren();
       if (preview.formatted?.length && (preview.formatted.some(containsQuote) || !sections.some(s => s.quoted))) {
         const host = el("div","mail-document");
         const root = host.attachShadow({mode:"open"});
@@ -164,14 +169,12 @@ export function mountReview(root) {
     }).catch(error => {
       if (!section.isConnected || ui.selected !== item.key) return;
       sender.textContent = "Sender unavailable";
-      heading.textContent = "Saved passage";
       const reason = error.status === 401 ? "Sign in to the dashboard to load the original." :
         error.code === "reauthorize" ? "Reconnect this mailbox in Integrations to load the original." :
         error.code === "not_found" ? "The original is unavailable in the connected folders." :
         error.code === "rate_limited" ? "The provider is receiving too many requests. Try again shortly." :
         "The original is temporarily unavailable.";
-      body.replaceChildren(el("p","saved-passage",item.passage || "No saved passage."),
-        el("p","hint",reason));
+      showSavedPassage(reason);
       body.append(button("Retry preview",null,"link-button",() => {
         selectedPreview = null;
         section.replaceWith(mailPreview(item,subject,sender,actions));
@@ -977,6 +980,21 @@ export function mountReview(root) {
       actions,
     );
   }
+  function replaceChangedSource(ref, source) {
+    const key = keyOf(ref);
+    const updated = accept(ref, source, ui.items.has(key) ? ui.items : conversation?.extra);
+    paintQueue();
+    if (ui.selected === key) {
+      // Invalidate pending actions and edits for the previous version.
+      ui.interaction++;
+      ui.fullText = null;
+      if ($("details").querySelector(".review-labels")) $("details").close();
+      chooseDefault();
+      if (ui.selected === key) paintReader();
+      toast("The source changed. Review the updated passage.");
+    }
+    return updated;
+  }
   async function verified(item, work, isTarget = () => ui.selected === item.key) {
     const turn = ++ui.interaction,
       token = ui.token;
@@ -989,12 +1007,7 @@ export function mountReview(root) {
       const source = await sourceFor(item.ref, token, ui.loading?.signal);
       if (!current()) return false;
       if (source.sourceVersion !== item.version) {
-        accept(item.ref, source, ui.items.has(item.key) ? ui.items : conversation?.extra);
-        ui.fullText = null;
-        paintQueue();
-        chooseDefault();
-        paintReader();
-        toast("The source changed. Review the updated passage.");
+        replaceChangedSource(item.ref, source);
         return false;
       }
       trackSource(item.ref, source);
@@ -2135,6 +2148,8 @@ export function mountReview(root) {
                 }
                 ref = accepted.ref;
                 subject = accepted.subject;
+              } else if (known && known.version !== source.sourceVersion) {
+                subject = replaceChangedSource(ref, source).subject;
               } else {
                 trackSource(ref, source);
                 subject = source.subject || "(No subject)";
@@ -2373,6 +2388,8 @@ export function mountReview(root) {
   function hideMail() {
     clearMessageContext();
     ui.loading?.abort();
+    ui.busy = false;
+    $("rows").removeAttribute("aria-busy");
     ui.interaction++;
     clearToast();
     ui.items.clear();

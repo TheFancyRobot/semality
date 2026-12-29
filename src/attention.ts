@@ -136,7 +136,7 @@ export const previousAttentionPolicy = createHash("sha256")
   .update(JSON.stringify(["whole-message-v1", wholeMessageContexts, ...attentionSettings]))
   .digest("hex");
 export const attentionPolicy = createHash("sha256")
-  .update(JSON.stringify(["whole-message-v4-ownership-timing", wholeMessageContexts, ...attentionSettings, answerFormat, directRequest.source,
+  .update(JSON.stringify(["whole-message-v5-reply-attribution", wholeMessageContexts, ...attentionSettings, answerFormat, directRequest.source,
     contextRules.map(({ when, unless, guidance }) => [String(when), String(unless), guidance])]))
   .digest("hex");
 

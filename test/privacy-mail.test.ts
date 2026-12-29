@@ -160,6 +160,8 @@ test("new inline answers are redacted and separated before inference while histo
   const authored = "On Friday we close the books.\nPlease send the signed form.\nAs the note said, they wrote: it is urgent.";
   const mixed = await project(url, "", authored + "\nOn Friday, Someone wrote: OldMarker");
   assert.equal(mixed.body, authored);
+  const reply = await project(url, "", "Done.\nOn Tuesday, Alex Jr. <alex@example.org> wrote:\nPlease send OldMarker.");
+  assert.equal(reply.body, "Done.");
   for (const tag of ['blockquote', 'div class="gmail_quote other"', 'div class="yahoo_quoted"']) {
     const html = '<p>Paid.</p><' + tag + '>OldMarker</' + tag.split(" ")[0] + '><p>' + inline + '</p>';
     const projected = await project(url, "Receipt", visibleMailText(html));

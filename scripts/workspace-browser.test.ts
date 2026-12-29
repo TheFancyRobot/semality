@@ -4,6 +4,51 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chromium } from "playwright";
 import { openDashboardDemo } from "./dashboard-demo.ts";
 
+test("Action Items resumes its periodic refresh after expiry interrupts a hidden panel", {timeout:45_000}, async t => {
+  const demo = await openDashboardDemo(0, {fixtureAttention:true});
+  t.after(demo.close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  const now = Date.now();
+  await page.clock.install({time:now});
+  await page.goto("http://127.0.0.1:" + demo.port + "/dashboard/");
+  const go = (name:string) => page.getByRole("navigation").getByRole("link",{name,exact:true}).click();
+  await go("Action Items");
+  const review = page.locator("#review-pane");
+  const pass = randomBytes(24).toString("base64url");
+  await review.getByLabel("Review passphrase",{exact:true}).fill(pass);
+  await review.getByLabel("Confirm passphrase").fill(pass);
+  await review.getByRole("button",{name:"Create encryption key"}).click();
+  const cover = review.locator("#rows").getByRole("button",{name:/Field guide cover approval/});
+  await cover.waitFor();
+  await review.locator('#rows[aria-busy="false"]').waitFor();
+  // Only the selected source expires. Keep the next chronological page pending.
+  await page.route("**/v1/review/items/**", async route => {
+    const response = await route.fetch();
+    await route.fulfill({response,json:{...await response.json(),retentionDeadline:new Date(now + 60_000).toISOString()}});
+  }, {times:1});
+  await cover.click();
+  await review.getByLabel("Reply draft").fill("Temporary edit");
+  const release = Promise.withResolvers<void>();
+  await page.route("**/v1/messages/list", async route => {
+    if (route.request().postDataJSON().receivedRange) await release.promise;
+    await route.continue();
+  });
+  try {
+    await review.getByRole("button",{name:"Refresh",exact:true}).click();
+    await review.locator('#rows[aria-busy="true"]').waitFor();
+    await go("Custom tasks");
+    await page.clock.fastForward(61_000);
+    await review.locator("#reply-draft").waitFor({state:"detached"});
+  } finally { release.resolve(); }
+  await go("Action Items");
+  await page.clock.fastForward(120_000);
+  await cover.waitFor();
+  await review.locator('#rows[aria-busy="false"]').waitFor();
+});
+
 test(
   "an owner can review fictional mail, manage accounts, configure tasks and receive signed events from the dashboard",
   { timeout: 90000 },

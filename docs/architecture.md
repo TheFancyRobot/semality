@@ -4,7 +4,7 @@ The account dashboard resolves personal workspace access, deployment administrat
 
 ## Planned reply attribution and receipt boundaries
 
-Use the shared conversation parser for the Action Items queue, summaries and private mail processing. A flattened “On … wrote:” attribution must begin with a recognizable date and stay within one sentence. Preserve wrapped reply headers, quoted history and inline answers. Test a current request between the opening “On” and a later reference to what someone wrote.
+Use the shared conversation parser for the Action Items queue, summaries and private mail processing. A flattened “On … wrote:” attribution must begin with a recognizable date and stay within one sentence. Allow periods in sender names such as “Alex Jr.” while preserving wrapped reply headers, quoted history and inline answers. Test a current request between the opening “On” and a later reference to what someone wrote. Advance the attention input policy when attribution changes.
 
 Check financial conditions in the matched statement. Skip leading punctuation and whitespace in an event match before looking back for a qualifier. Treat each line ending recognized by the multiline rules as a boundary, including carriage returns. A previous line mentioning May or a future shipment must leave a confirmed payment on the next line intact, including an indented receipt. Keep same-clause conditions and zero amounts ineligible for payment evidence. Advance the built-in rule revision.
 
@@ -28,7 +28,9 @@ Use the same HTTP check for background and on-demand classification and for docu
 
 If a settings update already holds the row, defer a worker job without charging a live attempt. Return HTTP 409 to an on-demand caller. If the check fails to run, return a service error and suppress automatic fallback. Document both errors. Keep the API read-only on the source and verify the same MCP call with expired and renewed credentials.
 
-Treat source versions as opaque. If the tab accepts a newer version while a conversation lookup is pending, retain the accepted subject and edits and discard the stale response. Distinguish an offer to supply a duplicate on request from an invoice copy that has already been sent. Preserve line breaks when identifying which quoted request has an assignee. Check both decisions against fixed evidence and version the affected readers.
+Treat source versions as opaque. If the tab accepts a newer version while a conversation lookup is pending, retain the accepted subject and edits and discard the stale response. When the lookup itself discovers a change, replace the item in its existing collection, refresh its subject and restore its saved completion or dismissal. Discard edits tied to the old version. When retention expiry interrupts a load in a hidden dashboard panel, clear the busy state so the next visible recheck can refill the queue.
+
+Distinguish an offer to supply a duplicate on request from an invoice copy that has already been sent. Preserve line breaks when identifying which quoted request has an assignee. Check both decisions against fixed evidence and version the affected readers.
 
 ## Planned retry accounting for unavailable checks
 
@@ -128,7 +130,7 @@ Reuse the conversation reader's distinction between quoted text and new inline r
 
 At ingress remove quoted history and recognized signatures before local detection. Separate surviving authored runs with an empty quote marker, without keeping attribution or prior words. In HTML, omit blockquotes, provider attribution text and Gmail or Yahoo history wrappers that have no visible blockquote. A wrapper containing separate blockquotes can also hold a new answer. Walk its visible children and preserve that answer between history boundaries. The formatted preview should collapse the quoted passages independently. Maintain the byte and node limits and avoid rescanning nested wrappers. Apply all masks and detector checks to the remaining inline answers. Preserve the source line endings within individual attention citations and keep preview-only history independent. The upgrade cannot recover text that was never stored in a prior redacted projection.
 
-Bound a plain-text parse at 20,000 alternating authored and quoted sections, consistent with the HTML node budget. Reject over-complex projections through the existing size-limit path before sending the body to a detector. Mark oversized attention inputs and summaries incomplete. A browser preview can fall back to the saved passage. Use source offsets so the parser need not retain a second copy of every line.
+Bound a plain-text parse at 20,000 alternating authored and quoted sections, consistent with the HTML node budget. Reject over-complex projections through the existing size-limit path before sending the body to a detector. Mark oversized attention inputs and summaries incomplete. For a preview over the section limit, show the saved passage, explain the limit and direct the reader to the original without offering a retry. Use source offsets so the parser need not retain a second copy of every line.
 
 Compare selecting numeric citations with assigning a role to each available passage and allowing omission. Validate the complete response before displaying any selected passage. Keep only roles and bounded source references in the model response, and copy the displayed words from the source. Keep the public response and on-demand behavior stable. Reject an approach that increases unsafe claims on the baseline.
 
