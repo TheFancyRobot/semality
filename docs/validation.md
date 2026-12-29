@@ -8,6 +8,8 @@ The native smoke test imports 2011 Gmail and Hotmail fixtures through loopback O
 
 The self-hosted candidate passed a fresh installation on 29 December 2026 with Node 26.13.1 and Docker Desktop. A separate checkout and Compose project ran `npm ci`, setup, startup, migration, status and manual expiry. A synthetic owner enrolled in Chromium, viewed both connection actions and signed out. After an encrypted dump, refresh-key rotation with no connections and an idempotent retry, the same owner could sign in again. The drill included the empty-installation fix. It made no provider connection. On a 2 GiB Docker VM the initial startup with a second analyzer stack and other database tests running hit a statement timeout. The isolated run succeeded.
 
+The install audit on 29 December flagged [a Lambda adapter advisory](https://github.com/advisories/GHSA-fchq-xxfc-3c5m) in Hono 4.13.23, installed through the Node MCP server. The candidate keeps the server and its declared dependency range and locks Hono 4.13.28. After `npm ci`, `npm audit` reported zero advisories. The isolated transport checks and HTTPS client passed again. Repeat the audit before distribution.
+
 For H9, perform `npm ci` first. From a clean checkout without local settings, mount just the source and installed dependencies. The example uses the tested Linux Node image.
 
 ```sh

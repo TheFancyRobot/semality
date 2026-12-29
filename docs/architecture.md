@@ -134,6 +134,8 @@ Sync normalizes Gmail's `UNREAD` label and Graph's `isRead` flag, including read
 
 ## Processes and dependencies
 
+For the self-hosted release check, update the lockfile for the MCP server's transitive Hono dependency within its existing 4.x range. Semality uses the Node transport. Keep the same public interfaces and verify a clean install, the dependency audit, HTTPS and isolated REST and MCP access. The [upstream advisory](https://github.com/advisories/GHSA-fchq-xxfc-3c5m) concerns Lambda adapters.
+
 One TypeScript application image provides API, worker, and admin CLI entry points. Compose runs the API and worker with distinct database roles against PostgreSQL with pgvector. Only the API exposes a consumer port. A single host can run all roles. Operators can scale the workers separately and reserve connection-pool capacity for interactive queries. Classification and embeddings have independent provider adapters and default to a local OpenAI-compatible server. A superadmin can configure one external inference provider for the entire deployment. The dashboard uses the Effect AI client for the selected protocol to fetch the model catalog. Workers use the saved model IDs when they run chat and embedding requests. Review coverage records whether a single-message assessment reached a limit during text preparation or at the provider. [Inference settings](inference.md) · [Action Items size notices](action-items-training.md#understand-size-notices-in-action-items)
 
 | Boundary | Owns |
