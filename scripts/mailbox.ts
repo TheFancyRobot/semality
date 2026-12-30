@@ -107,7 +107,7 @@ const program = ({
     } else if (command === "status" && !provider) {
       console.log(yield* redactionNotice);
       const accounts = yield* mailboxStatus;
-      if (accounts.length) console.table(accounts);
+      if (accounts.length) console.table(accounts.map(({ name, ...status }) => status));
       else console.log("No mailboxes connected.");
     } else if (command === "watch" && !provider) {
       if (!accountsMode) yield* ensureOwner;
