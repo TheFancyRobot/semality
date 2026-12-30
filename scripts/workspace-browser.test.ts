@@ -51,6 +51,17 @@ test("two Gmail cards keep their names and grants separate on desktop and mobile
   await page.getByRole("button", {name: "Save mailbox access"}).click();
   await dialog.getByRole("button", { name: "Update access" }).click();
   await page.getByText("Mailbox access updated.").waitFor();
+  await page.getByRole("navigation").getByRole("link", { name: "Action Items" }).click();
+  const review = page.locator("#review-pane"), scope = review.locator("#scope");
+  const pass = randomBytes(24).toString("base64url");
+  await review.getByLabel("Review passphrase", { exact: true }).fill(pass);
+  await review.getByLabel("Confirm passphrase").fill(pass);
+  await review.getByRole("button", { name: "Create encryption key" }).click();
+  await scope.selectOption({ label });
+  assert.deepEqual(new Set(await scope.locator("option").allTextContents()), new Set(["All mailboxes", "Gmail", label]));
+  await page.setViewportSize({ width: 320, height: 812 });
+  assert.ok(await scope.evaluate(el => el.getBoundingClientRect().right <= el.closest(".queue-head")!.getBoundingClientRect().right));
+  await page.setViewportSize({ width: 1280, height: 812 });
   await page.getByRole("link", { name: "Integrations" }).click();
   await card(label).getByRole("button", {name: "Disconnect"}).click();
   await dialog.getByRole("button", { name: "Disconnect mailbox" }).click();
