@@ -166,6 +166,10 @@ export const unpackSelection = (
       );
 
 const defaultNames = { gmail: "Gmail", hotmail: "Outlook (personal)", microsoft365: "Outlook (work or school)" };
+// The unique index cannot see default labels on unnamed legacy connections.
+const lockConnectionNames = (db: SqlClient.SqlClient, tenant: string) =>
+  db`SELECT pg_advisory_xact_lock(hashtextextended('semality/mailbox-name/v1/' || ${tenant}::uuid::text, 914528731))`;
+
 export const checkConnection = (provider: Provider, name?: string, except?: string) =>
   Effect.gen(function* () {
     const db = yield* SqlClient.SqlClient, op = yield* owner;
@@ -254,6 +258,7 @@ export const connectMailbox = (
       Effect.gen(function* () {
         yield* confirm;
         const key = yield* refreshKey(op.key, true);
+        yield* lockConnectionNames(db, op.tenant);
         yield* checkConnection(provider, name);
         if (backfill)
           yield* db`UPDATE mailbox_connections SET source_key=${backfill.digest} WHERE tenant_id=${op.tenant}
@@ -473,12 +478,13 @@ const saveScope = (
     const where = db`tenant_id=${op.tenant} AND account_id=${account}`;
     return yield* db.withTransaction(
       Effect.gen(function* () {
+        const renamed = name !== undefined && name !== settings.name;
+        if (renamed) yield* lockConnectionNames(db, op.tenant);
         const [held] =
           yield* db`SELECT 1 FROM mailbox_connections WHERE ${where} AND folder_version=${version}
             AND name_box IS NOT DISTINCT FROM ${settings.nameBox}::text FOR UPDATE`;
         if (!held)
           return yield* failure(409, "folder_selection_changed");
-        const renamed = name !== undefined && name !== settings.name;
         if (renamed) {
           yield* checkConnection(settings.provider, name, account);
           yield* db`UPDATE mailbox_connections SET name_box=${nameBox(op.key, op.tenant, account, name)},

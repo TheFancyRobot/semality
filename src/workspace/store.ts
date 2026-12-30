@@ -191,10 +191,11 @@ export const saveTask = (
       id = f.id === undefined ? randomUUID() : identifier(f.id);
     if (authorize) yield* authorize;
     const name = label(f.name),
-      provider = choice(f.provider, ["any", "gmail", "hotmail"]),
+      provider = scope.kind === "personal" && f.id !== undefined && f.provider === undefined
+        ? null : choice(f.provider, ["any", "gmail", "hotmail"]),
       read = choice(f.read, ["any", "read", "unread"]);
     let account: string | null = null;
-    if (scope.kind === "personal" && provider !== "any") {
+    if (scope.kind === "personal" && provider && provider !== "any") {
       const selected = f.accountId === undefined ? null : identifier(f.accountId);
       const matches = yield* db<{ account_id: string }>`SELECT account_id FROM mailbox_connections
         WHERE tenant_id=${scope.id} AND provider=${provider}
@@ -232,7 +233,8 @@ export const saveTask = (
       VALUES (${scope.id},${id},${name},${provider},${account},${read},${days},${cadence},${active},${due}::timestamptz)`;
     } else {
       const rows =
-        yield* db`UPDATE workspace_tasks SET name=${name},provider=${provider},account_id=${account},read_filter=${read},days=${days},
+        yield* db`UPDATE workspace_tasks SET name=${name},
+      ${provider ? db`provider=${provider},account_id=${account},` : db``}read_filter=${read},days=${days},
       next_at=CASE WHEN cadence=${cadence} AND enabled=${active} THEN next_at ELSE ${due}::timestamptz END,
       cadence=${cadence},enabled=${active},scope_version=scope_version+1
       WHERE tenant_id=${scope.id} AND id=${id} RETURNING id`;

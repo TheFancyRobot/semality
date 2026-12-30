@@ -34,7 +34,7 @@ import { MailboxOwner } from "../src/workspace/owner.ts";
 import * as store from "../src/workspace/store.ts";
 import * as identity from "../src/identity/store.ts";
 import * as org from "../src/identity/organizations.ts";
-import { connectMailbox, ensureOwner, MailSource, syncMailbox, workspaceMailboxScope } from "../src/mailbox-sync.ts";
+import { connectMailbox, ensureOwner, MailSource, syncMailbox, updateMailboxScope, workspaceMailboxScope } from "../src/mailbox-sync.ts";
 import { changeApplication } from "../src/workspace/applications.ts";
 import { sendTrainingExample, trainingConsent, trainingStatus } from "../src/workspace/training.ts";
 import { Attention } from "../src/attention.ts";
@@ -767,6 +767,38 @@ test(
         await rejected;
       }
       assert.equal(await runA(identity.connectionExists(legacy.tenant, "hotmail")), false);
+    });
+
+    await t.test("a rename racing an unnamed connection cannot claim the same display name", async () => {
+      const { tenant, owner, key, account } = await seedWorkspace(runA, runApi);
+      const scope = { tenant, principalId: owner, key, hash: null };
+      const local = <A, E>(effect: Effect.Effect<A, E, Sql | MailSource | MailboxOwner>) => effect.pipe(
+        Effect.provideService(MailboxOwner, scope),
+        Effect.provideService(MailSource, {
+          authorize: () => Effect.die("unexpected sign-in"),
+          refresh: () => Effect.die("unexpected refresh"),
+          listFolders: () => Effect.succeed([{ id: "inbox", name: "Inbox" }]),
+          readPage: () => Effect.die("unexpected sync"),
+          sanitize: () => Effect.die("unexpected import"),
+        }),
+      );
+      const lock = hold(runBlocker, db =>
+        db`SELECT pg_advisory_xact_lock(hashtextextended('semality/mailbox-name/v1/' || ${tenant}::uuid::text, 914528731))`);
+      await lock.entered;
+      const race = watched<unknown>([
+        runA(local(updateMailboxScope("gmail", null, null, account + "/0", null, "Outlook (personal)"))),
+        runB(local(connectMailbox("hotmail", "inbox", undefined, undefined, "private", undefined,
+          { accessToken: "fictional", refreshToken: "fictional", confirm: Effect.void }))),
+      ]);
+      try {
+        await blockedAt(runObserver, /pg_advisory_xact_lock.*mailbox-name/, 2);
+      } finally {
+        lock.release();
+        await lock.done;
+      }
+      const { ok, failed } = tally(await race);
+      assert.equal(ok, 1);
+      assert.ok(refused(failed[0], 409, "connection_name_taken"));
     });
 
     await t.test("Microsoft 365 pauses on withdrawal and keeps private work mail out of secondary uses", async () => {

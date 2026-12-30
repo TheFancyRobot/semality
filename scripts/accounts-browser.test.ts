@@ -1067,8 +1067,27 @@ test("the indexed Tasks editor previews a weekly report and opens it after brows
   assert.equal(await page.getByLabel("Gmail labels", { exact: true }).inputValue(), "");
   assert.equal(await page.getByLabel(/Allow this task to search/).isChecked(), false);
   await page.getByLabel("Step 1 · Find bills").fill("Find bills from {{ run.week.monday }} to {{ run.week.sunday }}");
-  await page.getByRole("button", { name: "Preview", exact: true }).click();
   const preview = page.locator("[data-report-preview]");
+  const previewReady = Promise.withResolvers<void>(), releasePreview = Promise.withResolvers<void>();
+  await page.route("**/api/workspace/actions", async route => {
+    const response = await route.fetch();
+    previewReady.resolve();
+    await releasePreview.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await page.getByLabel("Gmail labels", { exact: true }).fill("INBOX");
+  const previewButton = page.getByRole("button", { name: "Preview", exact: true });
+  await previewButton.click();
+  await previewReady.promise;
+  try {
+    await mailbox.selectOption({ label: "Studio" });
+    await mailbox.selectOption({ label: "Gmail" });
+  } finally {
+    releasePreview.resolve();
+  }
+  await page.locator('[data-act="report-preview"]:enabled').waitFor();
+  assert.equal(await preview.innerText(), "");
+  await previewButton.click();
   await preview.getByText("Report period").waitFor();
   await preview.getByText("Next scheduled run", { exact: true }).waitFor();
   assert.match(await preview.innerText(), /Find bills from \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}/);

@@ -293,6 +293,10 @@ test("manual sync and personal counts stay on the selected Gmail account after a
   assert.equal((await result())?.matches, total);
   await run(disconnectMailbox(first));
   assert.equal((await result())?.coverage, "no_mailbox");
+  const sameScope = { ...fields, provider: undefined, id: task.id, name: "Old inbox" };
+  await run(store.saveTask(o, sameScope));
+  assert.equal((await result())?.coverage, "no_mailbox");
+  await assert.rejects(run(store.saveTask(o, { ...sameScope, accountId: second.accountId })), { code: "invalid_option" });
   await assert.rejects(run(store.saveTask(o, { ...fields, ...first, id: task.id })), { code: "choose_mailbox" });
   await run(store.saveTask(o, { ...fields, ...second, id: task.id }));
   assert.equal((await result())?.matches, total);
@@ -312,6 +316,10 @@ test("count tasks respect mailbox grants, folder pauses, read evidence and the l
       enabled: true,
     }),
   );
+  await run(store.saveTask(o, { id: task.id, name: "Still waiting", read: "unread", days: 7, cadence: "manual", enabled: true }));
+  const pending = (await run(store.workspaceState(o))).tasks.find(row => row.id === task.id);
+  assert.equal(pending?.provider, "hotmail");
+  assert.equal(pending?.account_id, null);
   const result = () => run(store.runTask(o, task.id));
   assert.equal((await result())?.coverage, "no_mailbox");
   const account = await run(

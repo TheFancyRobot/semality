@@ -142,7 +142,11 @@ export function mountReview(root, connectionName) {
           const existing = actions.querySelector(".open-original");
           const link = existing ?? el("a","button outline open-original","Open original");
           link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer";
-          if (!existing) { link.append(icon("external-link",true)); actions.prepend(link); }
+          if (!existing) {
+            labelMailbox(link, item.ref.accountId);
+            link.append(icon("external-link",true));
+            actions.prepend(link);
+          }
         }
       }
       const sections = messageSections(preview.text || "");
@@ -474,6 +478,19 @@ export function mountReview(root, connectionName) {
     const name = providerName(a.provider);
     const same = ui.accounts.filter((b) => b.provider === a.provider);
     return same.length > 1 ? name + " " + (same.indexOf(a) + 1) : name;
+  }
+  function labelMailbox(node, id) {
+    node.dataset.mailbox = id;
+    if (node.tagName === "A")
+      node.title = ui.sample
+        ? "Open this fictional email in the sample mailbox (new tab)"
+        : "Open the email in " + accountName(id) + " (new tab)";
+    else setText(node, accountName(id));
+    return node;
+  }
+  function refreshMailboxNames() {
+    updateScope();
+    for (const node of root.querySelectorAll("[data-mailbox]")) labelMailbox(node, node.dataset.mailbox);
   }
   function queueAssessment(source) {
     const saved = source.review;
@@ -822,7 +839,7 @@ export function mountReview(root, connectionName) {
       received = el("time", "", moment(item.ref.receivedAt));
     received.dateTime = item.ref.receivedAt;
     meta.append(
-      el("span", "", accountName(item.ref.accountId)),
+      labelMailbox(el("span"), item.ref.accountId),
       received,
       el("span", "read-state", readLabels[item.ref.readState]),
     );
@@ -832,9 +849,7 @@ export function mountReview(root, connectionName) {
       original.href = item.original;
       original.target = "_blank";
       original.rel = "noopener noreferrer";
-      original.title = ui.sample
-        ? "Open this fictional email in the sample mailbox (new tab)"
-        : "Open the email in " + accountName(item.ref.accountId) + " (new tab)";
+      labelMailbox(original, item.ref.accountId);
       original.append(icon("external-link", true));
       messageActions.append(original);
     }
@@ -2239,7 +2254,7 @@ export function mountReview(root, connectionName) {
     for (const a of ui.coverage) {
       const box = el("div", "account-line");
       box.append(
-        el("h3", "", accountName(a.accountId)),
+        labelMailbox(el("h3"), a.accountId),
         el(
           "p",
           "",
@@ -2751,6 +2766,7 @@ export function mountReview(root, connectionName) {
   boot();
   return {
     setTraining,
+    refreshMailboxNames,
     closeDialog: () => $("details").close(),
     dispose() {
       lifetime.abort();

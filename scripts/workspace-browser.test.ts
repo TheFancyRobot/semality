@@ -63,11 +63,32 @@ test("two Gmail cards keep their names and grants separate on desktop and mobile
   assert.ok(await scope.evaluate(el => el.getBoundingClientRect().right <= el.closest(".queue-head")!.getBoundingClientRect().right));
   await page.setViewportSize({ width: 1280, height: 812 });
   await page.getByRole("link", { name: "Integrations" }).click();
-  await card(label).getByRole("button", {name: "Disconnect"}).click();
+  await card(label).getByRole("button", {name: "Configure"}).click();
+  await dialog.getByLabel("Connection name").fill("Household");
+  await dialog.getByRole("button", {name: "Save mailbox scope"}).click();
+  await card("Household").waitFor();
+  await page.getByRole("navigation").getByRole("link", { name: "Action Items" }).click();
+  assert.equal(await scope.locator("option:checked").innerText(), "Household");
+  await page.getByRole("link", { name: "Custom tasks" }).click();
+  await page.getByRole("button", { name: "Create task" }).click();
+  await dialog.getByLabel("Task name").fill("Household count");
+  await dialog.getByRole("combobox", {name: "Mailbox", exact: true}).selectOption({label: "Household"});
+  await dialog.getByRole("button", {name: "Create task"}).click();
+  await page.getByText("Household count", {exact: true}).waitFor();
+  await page.getByRole("link", { name: "Integrations" }).click();
+  await card("Household").getByRole("button", {name: "Disconnect"}).click();
   await dialog.getByRole("button", { name: "Disconnect mailbox" }).click();
-  await card(label).waitFor({ state: "detached" });
+  await card("Household").waitFor({ state: "detached" });
   await card("Gmail").waitFor();
   await add.waitFor();
+  await page.getByRole("link", { name: "Custom tasks" }).click();
+  await page.locator(".row").filter({hasText: "Household count"}).getByRole("button", {name: "Edit"}).click();
+  await dialog.getByLabel("Task name").fill("Old household count");
+  await dialog.getByLabel("Task enabled").uncheck();
+  await dialog.getByRole("button", {name: "Save task"}).click();
+  const changed = page.locator(".row").filter({hasText: "Old household count"});
+  await changed.getByText("Paused").waitFor();
+  await changed.getByText(/Disconnected mailbox/).waitFor();
 });
 
 test("Action Items resumes its periodic refresh after expiry interrupts a hidden panel", {timeout:45_000}, async t => {
@@ -255,8 +276,14 @@ test(
       .filter({ hasText: "Unread studio messages" })
       .getByText(/^3 matches/)
       .waitFor();
+    await go("Integrations");
+    await page.getByRole("article", { name: "Gmail", exact: true }).getByRole("button", {name: "Configure"}).click();
+    await dlg.getByLabel("Connection name").fill("Editorial");
+    await dlg.getByRole("button", {name: "Save mailbox scope"}).click();
+    await page.getByRole("article", { name: "Editorial" }).waitFor();
     await go("Action Items");
     assert.equal(await draft.inputValue(), "A fictional reply draft.");
+    assert.equal(await reader.locator(".reader-meta [data-mailbox]").innerText(), "Editorial");
     await review
       .getByRole("button", { name: "Lock Action Items", exact: true })
       .click();

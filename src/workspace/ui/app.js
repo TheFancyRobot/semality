@@ -757,13 +757,17 @@ function editReportTask(task, weekly) {
       return "Report task saved.";
     }, "Save task");
   const editor = $("editor");
+  editor.oninput = event => {
+    if (["accountId", "folders"].includes(event.target.name)) {
+      editor.elements.authorized.checked = false;
+      editor.querySelector("[data-report-preview]").replaceChildren();
+    }
+  };
   editor.onchange = (event) => {
     const input = event.target;
     if (input.name === "accountId") {
       editor.elements.folders.value = "";
       editor.elements.folders.placeholder = mailboxes.find(m => m.id === input.value)?.folders?.join(", ") || "All eligible labels";
-      editor.elements.authorized.checked = false;
-      editor.querySelector("[data-report-preview]").replaceChildren();
     }
     if (input.name === "repeat")
       editor.querySelector("[data-report-schedule]").hidden = input.value !== "weekly";
@@ -1671,6 +1675,7 @@ async function refresh(force = false) {
     if (JSON.stringify(state?.training) !== JSON.stringify(next.training))
       reviewInstance?.setTraining(next.training);
     state = next;
+    reviewInstance?.refreshMailboxNames();
     sample = state.sample;
     if (accounts && state.account && session?.user) {
       // Roles are read live on every request; a change applies to the next
@@ -1787,7 +1792,8 @@ function editTask(t, org = null) {
         currentPassword: f.get("current"),
       });
     else {
-      if (fields.provider !== "any") {
+      if (t && fields.provider === selected) delete fields.provider;
+      else if (fields.provider !== "any") {
         const mailbox = mailboxById(fields.provider);
         if (!mailbox) throw Error(messages.choose_mailbox);
         Object.assign(fields, mailboxTarget(mailbox));
@@ -3045,9 +3051,11 @@ async function perform(name, id) {
     case "report-preview": {
       const editor = $("editor");
       if (!editor.reportValidity()) return;
-      const fields = reportFormFields(new FormData(editor));
+      const form = new FormData(editor);
+      const fields = reportFormFields(form);
       const preview = await act("report.preview", fields);
-      if (!editor.isConnected || editor.elements.accountId.value !== fields.definition.accountId) return;
+      if (!editor.isConnected || editor.elements.accountId.value !== fields.definition.accountId ||
+          editor.elements.folders.value !== form.get("folders")) return;
       const { week, received, timezone } = preview.calendar;
       editor.querySelector("[data-report-preview]").innerHTML =
         `<section class="card"><h3>Preview</h3><dl class="meta">
