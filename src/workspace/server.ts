@@ -35,6 +35,7 @@ import { readBody } from "../http.ts";
 import {
   MailSource, mailboxPreview,
   connectMailbox,
+  connectionName,
   convertToPrivateReview,
   disconnectMailbox,
   mailboxSyncJobs,
@@ -256,9 +257,9 @@ export function createWorkspace(
       );
     }, 2000);
   };
-  async function connect(provider: Provider) {
+  async function connect(provider: Provider, name?: string) {
     const existing = connects.get(provider);
-    if (existing?.active && existing.url) return { url: existing.url };
+    if (!name && existing?.active && existing.url) return { url: existing.url };
     if ([...connects.values()].some((c) => c.active))
       throw failure(409, "connection_in_progress");
     const first = Promise.withResolvers<void>(),
@@ -277,6 +278,8 @@ export function createWorkspace(
           attempt.url = url;
           first.resolve();
         },
+        undefined,
+        name,
       ),
       stop.signal,
     )
@@ -300,6 +303,8 @@ export function createWorkspace(
   async function action(f: store.Fields, signal: AbortSignal) {
     const provider = () =>
       store.choice(f.provider, ["gmail", "hotmail"] as const);
+    const mailbox = () => f.accountId === undefined ? provider() :
+      { provider: provider(), accountId: store.identifier(f.accountId) };
     const id = () => store.identifier(f.id);
     switch (f.action) {
       case "account.save":
@@ -324,22 +329,22 @@ export function createWorkspace(
       case "training.send":
         return run(sendTrainingExample(o, collector, f));
       case "review.grant":
-        return run(store.grantReview(o, f.providers));
+        return run(store.grantReview(o, f.providers, f.accountIds));
       case "application.save":
       case "application.revoke":
         return run(changeApplication(o, f, Effect.void), signal);
       case "mailbox.connect":
-        return connect(provider());
+        return connect(provider(), f.name === undefined ? undefined : connectionName(f.name));
       case "mailbox.sync.start":
-        return syncJobs.start(provider(), effect => run(effect, stop.signal));
+        return syncJobs.start(mailbox(), effect => run(effect, stop.signal));
       case "mailbox.sync":
-        return run(syncMailbox(provider()));
+        return run(syncMailbox(mailbox()));
       case "mailbox.disconnect":
-        return run(disconnectMailbox(provider()));
+        return run(disconnectMailbox(mailbox()));
       case "mailbox.private":
-        return run(convertToPrivateReview(provider()));
+        return run(convertToPrivateReview(mailbox()));
       case "mailbox.scope":
-        return run(workspaceMailboxScope(provider()));
+        return run(workspaceMailboxScope(mailbox()));
       case "mailbox.scope.save": {
         if (
           (f.selection !== null &&
@@ -351,11 +356,12 @@ export function createWorkspace(
           throw failure(400, "invalid_mailbox_scope");
         return run(
           updateMailboxScope(
-            provider(),
+            mailbox(),
             f.selection as string[] | null,
             f.since,
             f.version,
             f.retentionDays,
+            f.name === undefined ? undefined : connectionName(f.name),
           ),
         );
       }

@@ -8,6 +8,22 @@ import {
   connectMailbox, convertToPrivateReview, disconnectMailbox, editMailboxFolders, mailboxStatus, syncMailbox,
 } from "../src/mailbox-sync.ts";
 import { createWorkspace, listen, portOf } from "../src/workspace/server.ts";
+import { changeApplication, applicationGrants } from "../src/workspace/applications.ts";
+
+test("an app can select three indexed inboxes without granting access to a later sibling", async t => {
+  const { run, o, close } = await openDashboardDemo(0, { background: false });
+  t.after(close);
+  await run(disconnectMailbox("gmail"));
+  const add = (name: string) => run(connectMailbox("gmail", "inbox", undefined, undefined, "indexed", undefined, undefined, name));
+  for (const name of ["First", "Second", "Third"]) await add(name);
+  const accounts = (await run(mailboxStatus)).map(m => ({ id: m.account_id, version: m.share_scope_version }));
+  await run(changeApplication(o, { action: "application.save", name: "Example", days: 7, readMessages: false, accounts }, Effect.void));
+  await add("Fourth");
+  const granted = async () => (await run(applicationGrants(o.tenant)))[0].accounts;
+  assert.deepEqual(await granted(), accounts.map(m => m.id));
+  await run(disconnectMailbox({ provider: "gmail", accountId: accounts[1].id }));
+  assert.deepEqual(await granted(), [accounts[0].id, accounts[2].id]);
+});
 
 test("independent REST and MCP clients enforce consent, expiry, rotation and shared budgets", async (t) => {
   const { run, db, o, gatewayPort, close } = await openDashboardDemo(0, { background: false, fixtureAttention: true });

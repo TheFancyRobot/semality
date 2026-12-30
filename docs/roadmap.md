@@ -43,12 +43,19 @@ Semality is an open-source, self-hostable gateway that gives applications and LL
 | Step | Acceptance criteria |
 |---|---|
 | Register one organization | The operator registers a single-tenant Web app, verifies the exact HTTPS callback and configures its directory ID, client ID and secret privately. The organization approves the chosen deployment, inference destination, retention and consent policy. |
-| Connect the owner | The dashboard distinguishes Microsoft 365 from personal Outlook. Consent requests delegated read-only mail and ongoing access. A denied, stale or mismatched attempt creates no connection. A changed registration cannot reuse a saved refresh token. |
+| Connect the owner | The Outlook setup asks for Personal or Work or school and routes the choice to the matching registration. Consent requests delegated read-only mail and ongoing access. A denied, stale or mismatched attempt creates no connection. A changed registration cannot reuse a saved refresh token. |
 | Review selected mail | Start with the localized Inbox. Verify folder selection, limited history, background refresh, moves, removals and recovery after an interrupted delta page. Require explicit review access and confirm that only the owner can unlock the saved review and open its work original. |
 | Withdraw access | Exercise grant withdrawal, organizational revocation, disconnect, deletion and reconnect. Confirm personal mail still works and existing tasks, webhooks, organization members, external apps and training collections receive no work mail. |
 | Qualify the pilot | Run the above on an approved build with a real consenting owner under the organization's sign-in policies. Record content-free outcomes, time to first useful review, sync freshness, failures and recovery. Require maintainer review before release. |
 
-The first pilot covers one work mailbox per owner in one configured directory on the global Microsoft cloud. Shared mailboxes, other clouds, cross-directory enrollment, app-only access, sending, provider writes and work-mail indexing require separate decisions.
+The pilot covers owner-authorized work mailboxes in one configured directory on the global Microsoft cloud. Shared mailboxes, other clouds, cross-directory enrollment, app-only access, sending, provider writes and work-mail indexing require separate decisions.
+
+### 1b. Multiple mailboxes and desktop Gmail recovery
+
+**Candidate under review.** The owner can add multiple Gmail or Outlook accounts, identify them by name, and choose folders, history and Action Items access for each one. Outlook uses one setup form with personal and work or school options. An installation with a Google desktop registration can reconnect Gmail on the computer running Semality.
+
+- **Tested in isolation.** Upgrade with existing data, add a second account, reject duplicate consent, sync, rename, pause, restrict or disconnect one mailbox, and verify the other. Check desktop Gmail through an HTTPS dashboard and an encrypted review. [Validation record](validation.md#managed-browser-onboarding)
+- **Pending.** Review and merge the candidate, upgrade the installation and confirm live read-only consent, refresh, import and a cited Action Item with the mailbox owner. Qualify distinct live accounts on each provider before release.
 
 ### 2. Inbox integrations and paid pilot
 

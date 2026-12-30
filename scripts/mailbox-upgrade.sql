@@ -196,4 +196,9 @@ SELECT NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.mailbox_conn
 \if :needs_microsoft365
 \i /docker-entrypoint-initdb.d/053-microsoft365.sql
 \endif
+SELECT NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public'
+  AND table_name='mailbox_connections' AND column_name='source_key') AS needs_mailbox_connections \gset
+\if :needs_mailbox_connections
+\i /docker-entrypoint-initdb.d/054-mailbox-connections.sql
+\endif
 SELECT pg_advisory_unlock(861275413);

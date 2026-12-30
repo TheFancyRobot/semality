@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -70,7 +70,7 @@ async function signIn(page: Page, username: string, password: string) {
 const storageEmpty = (page: Page) =>
   page.evaluate(() => localStorage.length + sessionStorage.length);
 
-test("dashboard login and review gates work behind an HTTPS reverse proxy", { timeout: 60000 }, async (t) => {
+async function httpsProxy(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "semality-https-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const keyPath = join(directory, "key.pem"), certPath = join(directory, "cert.pem");
@@ -100,12 +100,16 @@ test("dashboard login and review gates work behind an HTTPS reverse proxy", { ti
   });
   const address = proxy.address();
   assert.ok(address && typeof address !== "string");
-  const origin = `https://127.0.0.1:${address.port}`;
+  return { origin: `https://127.0.0.1:${address.port}`, forwardTo: (port: number) => { dashboardPort = port; } };
+}
+
+test("dashboard login and review gates work behind an HTTPS reverse proxy", { timeout: 60000 }, async (t) => {
+  const { origin, forwardTo } = await httpsProxy(t);
   const demo = await openAccountsDemo({
     env: { DASHBOARD_ORIGIN: origin, DASHBOARD_TRUST_PROXY: "true" },
     mail: { provider: "gmail", messages: [{ id: "https-review", subject: SUBJECT, body: BODY, hours: 3 }] },
   });
-  dashboardPort = demo.port;
+  forwardTo(demo.port);
   t.after(demo.close);
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -1047,11 +1051,21 @@ test("the indexed Tasks editor previews a weekly report and opens it after brows
   const user = await demo.run(identity.lookupAccount("report.admin"));
   assert.ok(user);
   const mapping = await demo.seedMailbox(user.id, "gmail", { indexed: true });
+  await demo.seedMailbox(user.id, "gmail", { indexed: true, name: "Studio", sync: false });
   const profile = await (await page.request.get(demo.origin + "/api/account/recovery/review-key")).json();
   assert.ok(profile.key?.keyId);
   await page.goto(demo.origin + "/dashboard/tasks");
   await page.getByRole("button", { name: "New task", exact: true }).click();
   await page.getByRole("button", { name: "Weekly bills", exact: true }).click();
+  const mailbox = page.getByLabel("Indexed Gmail mailbox");
+  assert.equal(await mailbox.inputValue(), "");
+  await mailbox.selectOption({ label: "Studio" });
+  await page.getByLabel("Gmail labels", { exact: true }).fill("INBOX");
+  await page.getByLabel(/Allow this task to search/).check();
+  await mailbox.selectOption({ label: "Gmail" });
+  const selected = await mailbox.inputValue();
+  assert.equal(await page.getByLabel("Gmail labels", { exact: true }).inputValue(), "");
+  assert.equal(await page.getByLabel(/Allow this task to search/).isChecked(), false);
   await page.getByLabel("Step 1 · Find bills").fill("Find bills from {{ run.week.monday }} to {{ run.week.sunday }}");
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   const preview = page.locator("[data-report-preview]");
@@ -1068,6 +1082,7 @@ test("the indexed Tasks editor previews a weekly report and opens it after brows
     const [job] = yield* db<{ id: string; calendar: { received: { start: string; end: string } }; account_id: string }>`
       SELECT r.id,r.calendar,t.account_id FROM report_runs r JOIN report_tasks t
         ON (r.tenant_id,r.task_id)=(t.tenant_id,t.id) WHERE r.tenant_id=${mapping.tenant}`;
+    assert.equal(job.account_id, selected);
     const recipient = yield* activeRecipient(mapping.tenant, profile.recipient, profile.key.keyId, profile.key.publicKey);
     assert.ok(recipient.hybrid, "the new account has a hybrid recipient before the report is written");
     assert.equal(recipient.hybrid.id, profile.hybrid.keyId);
@@ -1819,13 +1834,15 @@ test("an owner confirms each app grant and can replace or revoke the one-time cr
   assert.equal((await (await page.request.get(demo.origin + "/api/workspace/state")).json()).applications.length, 0);
 });
 
-for (const providerName of ["Gmail", "Microsoft 365"])
+for (const providerName of ["Gmail", "Gmail desktop", "Outlook.com", "Microsoft 365"])
 test(providerName + " managed onboarding from browser consent through the first cited Action Item", { timeout: 90_000 }, async t => {
-  const work = providerName === "Microsoft 365";
-  const directory = randomUUID(), client = randomUUID();
+  const work = providerName === "Microsoft 365", desktop = providerName === "Gmail desktop";
+  const personal = providerName === "Outlook.com", outlook = personal || work;
+  const proxy = desktop ? await httpsProxy(t) : null;
+  const directory = work ? randomUUID() : "consumers", client = randomUUID();
   const authority = "https://login.microsoftonline.com/" + directory + "/oauth2/v2.0/";
-  const webLink = "https://outlook.office365.com/owa/?ItemID=fictional&viewmodel=ReadMessageItem";
-  const scope = work ? "https://graph.microsoft.com/Mail.Read offline_access" : "https://www.googleapis.com/auth/gmail.readonly";
+  const webLink = "https://" + (work ? "outlook.office365.com" : "outlook.live.com") + "/owa/?ItemID=fictional&viewmodel=ReadMessageItem";
+  const scope = outlook ? "https://graph.microsoft.com/Mail.Read offline_access" : "https://www.googleapis.com/auth/gmail.readonly";
   let analyzed = 0;
   const detector = createHttpServer((req, res) => {
     assert.equal(req.url, "/analyze");
@@ -1840,18 +1857,24 @@ test(providerName + " managed onboarding from browser consent through the first 
   const demo = await openAccountsDemo({
     env: work ? { MICROSOFT365_TENANT_ID: directory, MICROSOFT365_WEB_CLIENT_ID: client,
       MICROSOFT365_WEB_CLIENT_SECRET: "synthetic-work", PRESIDIO_URL: "http://127.0.0.1:" + endpoint.port + "/analyze" }
+      : personal ? { HOTMAIL_WEB_CLIENT_ID: client, HOTMAIL_WEB_CLIENT_SECRET: "synthetic-personal",
+        PRESIDIO_URL: "http://127.0.0.1:" + endpoint.port + "/analyze" }
+      : proxy ? { GMAIL_CLIENT_ID: "synthetic-desktop", GMAIL_CLIENT_SECRET: "synthetic-secret",
+        DASHBOARD_ORIGIN: proxy.origin, DASHBOARD_TRUST_PROXY: "true" }
       : { GMAIL_WEB_CLIENT_ID: "synthetic-google", GMAIL_WEB_CLIENT_SECRET: "synthetic-secret" },
-    mail: work ? undefined : { provider: "gmail", messages: [{ id: "18a0000123456789", subject: SUBJECT, body: BODY, hours: 3 }] },
+    mail: outlook ? undefined : { provider: "gmail", messages: [{ id: "18a0000123456789", subject: SUBJECT, body: BODY, hours: 3 }] },
     embedded: { fixtureAttention: true },
   });
   t.after(demo.close);
+  proxy?.forwardTo(demo.port);
+  const origin = proxy?.origin ?? demo.origin;
   const real = fetch;
   let exchanges = 0, refreshes = 0;
   const receivedDateTime = new Date(Date.now() - 3 * 3600_000).toISOString();
   t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
     const url = new URL(input);
     if (url.hostname === "127.0.0.1") return real(input, init);
-    if (work && url.origin === "https://graph.microsoft.com") {
+    if (outlook && url.origin === "https://graph.microsoft.com") {
       assert.equal(init?.method, "GET");
       assert.equal(new Headers(init.headers).get("authorization"), "Bearer synthetic-access");
       const inbox = { id: "box", displayName: "Posteingang", isHidden: false };
@@ -1872,9 +1895,10 @@ test(providerName + " managed onboarding from browser consent through the first 
       return Response.json({ ...message, conversationId: "thread", isRead: false, webLink,
         subject: SUBJECT, body: { contentType: "text", content: BODY } });
     }
-    assert.equal(url.href, work ? authority + "token" : "https://oauth2.googleapis.com/token");
+    assert.equal(url.href, outlook ? authority + "token" : "https://oauth2.googleapis.com/token");
     const params = new URLSearchParams(String(init?.body));
-    if (work && params.get("grant_type") === "refresh_token") {
+    if (desktop) assert.equal(params.get("client_id"), "synthetic-desktop");
+    if (outlook && params.get("grant_type") === "refresh_token") {
       assert.equal(params.get("refresh_token"), "synthetic-refresh");
       refreshes++;
     } else {
@@ -1888,19 +1912,28 @@ test(providerName + " managed onboarding from browser consent through the first 
   });
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const context = await browser.newContext();
+  const context = await browser.newContext({ ignoreHTTPSErrors: desktop });
   context.setDefaultTimeout(12_000);
   const errors: string[] = [];
   context.on("page", p => p.on("pageerror", error => errors.push(error.message)));
   await context.route("**/*", async route => {
-    const url = new URL(route.request().url());
-    if (url.origin === demo.origin) return route.continue();
-    if (work ? url.origin + url.pathname !== authority + "authorize" : url.origin !== "https://accounts.google.com") {
+    let url = new URL(route.request().url());
+    if (url.origin === origin) return route.continue();
+    if (desktop && url.hostname === "127.0.0.1") {
+      if (url.pathname === "/") return route.continue();
+      assert.match(url.pathname, /^\/start\/[\w-]{43}$/);
+      // Exercise the actual start redirect but serve consent locally.
+      const start = await route.fetch({ maxRedirects: 0 });
+      assert.equal(start.status(), 303);
+      url = new URL(start.headers().location);
+    }
+    if (outlook ? url.origin + url.pathname !== authority + "authorize" : url.origin !== "https://accounts.google.com") {
       errors.push("Unexpected browser request");
       return route.abort();
     }
     const redirect = new URL(url.searchParams.get("redirect_uri")!);
-    assert.equal(redirect.href, demo.origin + "/api/account/oauth/" + (work ? "microsoft365" : "gmail") + "/callback");
+    if (desktop) assert.match(redirect.href, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+    else assert.equal(redirect.href, demo.origin + "/api/account/oauth/" + (work ? "microsoft365" : personal ? "hotmail" : "gmail") + "/callback");
     assert.equal(url.searchParams.get("scope"), scope);
     const state = url.searchParams.get("state")!;
     assert.match(state, /^[A-Za-z0-9_-]{43}$/);
@@ -1913,7 +1946,7 @@ test(providerName + " managed onboarding from browser consent through the first 
   const invite = await demo.mintBootstrap("consent.owner");
   const page = await context.newPage();
   const start = performance.now();
-  await page.goto(demo.origin + "/dashboard/#invite=" + invite.token);
+  await page.goto(origin + "/dashboard/#invite=" + invite.token);
   const signup = gate(page);
   await signup.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await signup.getByLabel("Confirm password").fill(PASSWORD);
@@ -1924,33 +1957,33 @@ test(providerName + " managed onboarding from browser consent through the first 
   const link = (name: string) => page.getByRole("link", { name, exact: true }).click();
   const button = (name: string) => page.getByRole("button", { name, exact: true }).click();
   await page.getByRole("link", { name: /Connect a mailbox/ }).click();
-  const workButton = page.getByRole("button", { name: "Connect Microsoft 365" });
-  await workButton.waitFor();
-  assert.equal(await workButton.isEnabled(), work);
-  if (work) {
-    await page.setViewportSize({ width: 375, height: 812 });
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await page.getByRole("button", { name: "Connect Outlook.com" }).waitFor();
-  }
+  const add = page.getByRole("button", { name: "Add connection", exact: true });
+  await add.waitFor();
+  assert.equal(await page.getByRole("article").count(), 0);
+  if (work) await page.setViewportSize({ width: 375, height: 812 });
   const enrolled = performance.now();
   const consent = async (decision: "Approve" | "Deny") => {
-    await button("Connect " + providerName);
+    await add.click();
     const modal = page.getByRole("dialog");
+    assert.equal(await modal.getByRole("radio", { name: "Outlook", exact: true }).count(), 1);
+    await modal.getByRole("radio", { name: "Outlook" }).check();
+    await modal.getByRole("radio", { name: "Work or school" }).check();
+    assert.equal(await modal.getByRole("button", { name: "Continue with Microsoft" }).isEnabled(), work);
+    if (personal) await modal.getByRole("radio", { name: "Personal" }).check();
+    if (!outlook) await modal.getByRole("radio", { name: "Gmail" }).check();
+    if (desktop) await modal.getByText(/computer running Semality/).waitFor();
+    await modal.getByLabel("Connection name").fill(providerName);
     await modal.getByText(/last 30 days of your Inbox/).waitFor();
     if (work) await modal.getByText(/organization approves/).waitFor();
-    const popup = context.waitForEvent("page");
-    await modal.getByRole("link", { name: "Continue to " + providerName }).click();
-    const provider = await popup;
-    const approve = provider.getByRole("link", { name: decision });
+    assert.ok(await modal.evaluate(element => element.scrollWidth <= element.clientWidth));
+    await modal.getByRole("button", { name: outlook ? "Continue with Microsoft" : "Continue with Google" }).click();
+    const approve = page.getByRole("link", { name: decision });
     await approve.waitFor();
     const submitted = performance.now();
     await approve.click();
-    if (decision === "Deny") await provider.locator("#notice").filter({ hasText: /could not be completed/ }).waitFor();
-    else await provider.getByRole("button", { name: "Configure", exact: true }).waitFor();
-    assert.equal(provider.url(), demo.origin + "/dashboard/integrations");
-    await provider.close();
-    await page.bringToFront();
-    await modal.waitFor({ state: "hidden" });
+    if (decision === "Deny") await page.locator("#notice").filter({ hasText: /could not be completed/ }).waitFor();
+    else await page.getByRole("button", { name: "Configure", exact: true }).waitFor();
+    assert.equal(page.url(), origin + "/dashboard/integrations");
     return submitted;
   };
   await consent("Deny");
@@ -1958,7 +1991,7 @@ test(providerName + " managed onboarding from browser consent through the first 
   assert.equal(exchanges, 0);
   const retry = performance.now();
   const approved = await consent("Approve");
-  await page.getByText("Private review storage", { exact: true }).waitFor();
+  await page.getByText(/Private reviews/).waitFor();
   assert.equal(exchanges, 1);
   const sync = async () => {
     await button("Sync now");
@@ -1971,7 +2004,7 @@ test(providerName + " managed onboarding from browser consent through the first 
     await page.setViewportSize({ width: 1280, height: 900 });
   } else {
     await sync();
-    await link("Workspace settings");
+    await link("Set up Action Items");
   }
   await page.getByRole("checkbox", { name: providerName, exact: true }).check();
   await button("Save mailbox access");
@@ -1986,16 +2019,16 @@ test(providerName + " managed onboarding from browser consent through the first 
   const review = page.locator("#review-pane");
   await review.locator("#rows .row").filter({ hasText: SUBJECT }).click();
   await review.locator("blockquote.evidence").filter({ hasText: BODY }).waitFor();
-  if (work) await review.locator(".mail-preview .full-body").filter({ hasText: BODY }).waitFor();
+  if (outlook) await review.locator(".mail-preview .full-body").filter({ hasText: BODY }).waitFor();
   const source = await review.getByRole("link", { name: "Open original" }).getAttribute("href");
-  assert.equal(source, work ? webLink : "https://mail.google.com/mail/#all/18a0000123456789");
-  if (work) {
+  assert.equal(source, outlook ? webLink : "https://mail.google.com/mail/#all/18a0000123456789");
+  if (outlook) {
     assert.equal(refreshes, 2, "one sync and one owner-requested preview");
     assert.equal(analyzed, 2);
   }
   const cited = performance.now();
   assert.deepEqual(errors, []);
-  t.diagnostic(JSON.stringify({ chromium: browser.version(), messages: 1, simulatedProvider: true,
+  t.diagnostic(JSON.stringify({ engine: browser.browserType().name(), version: browser.version(), messages: 1, simulatedProvider: true,
     enrollmentMs: Math.round(enrolled - start), retryToEvidenceMs: Math.round(cited - retry),
     consentToEvidenceMs: Math.round(cited - approved), includingDenialMs: Math.round(cited - start) }));
 });

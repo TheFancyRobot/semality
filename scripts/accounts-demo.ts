@@ -82,10 +82,11 @@ export async function openAccountsDemo(
   const mail = options.mail;
   const syntheticSource = mail
     ? Layer.succeed(MailSource, {
-        authorize: () => Effect.succeed("synthetic-refresh"),
-        refresh: () =>
+        authorize: () => Effect.succeed("synthetic-refresh-" + randomUUID()),
+        gmailAddress: token => Effect.succeed(token + "@example.test"),
+        refresh: (_, token) =>
           Effect.succeed({
-            accessToken: "synthetic-access",
+            accessToken: token + "-access",
             refreshToken: undefined,
           }),
         listFolders: (_provider, _token, inboxOnly) =>
@@ -205,7 +206,7 @@ export async function openAccountsDemo(
     seedMailbox: async (
       userId: string,
       provider: Provider,
-      opts: { privateReview?: boolean; sync?: boolean; indexed?: boolean } = {},
+      opts: { privateReview?: boolean; sync?: boolean; indexed?: boolean; name?: string } = {},
     ) => {
       const scopeFor = async (id: string) => {
         const mapping = await run(identity.workspaceMapping(id));
@@ -216,7 +217,7 @@ export async function openAccountsDemo(
         mapping: { tenant: string; owner: string },
         effect: Effect.Effect<A, E, R | MailboxOwner>,
       ) =>
-        run(
+        run<A, E>(
           Effect.provideService(effect as Effect.Effect<A, E, R>, MailboxOwner, {
             tenant: mapping.tenant,
             principalId: mapping.owner,
@@ -225,22 +226,23 @@ export async function openAccountsDemo(
           }) as never,
         );
       const mapping = await scopeFor(userId);
-      await scoped(
+      const accountId = await scoped(
         mapping,
         connectMailbox(
           provider,
-          undefined,
-          ["INBOX"] as FolderSelection,
+          opts.name ? "inbox" : undefined,
+          opts.name ? undefined : ["INBOX"] as FolderSelection,
           undefined,
           opts.indexed ? "indexed" : "private",
+          undefined, undefined, opts.name,
         ),
       );
       // A private mailbox needs its review key before the first sync, so the
       // caller decides when to import.
       if (opts.sync !== false) {
-        await scoped(mapping, syncMailbox(provider));
+        await scoped(mapping, syncMailbox({ provider, accountId }));
         if (opts.privateReview)
-          await scoped(mapping, convertToPrivateReview(provider));
+          await scoped(mapping, convertToPrivateReview({ provider, accountId }));
       }
       return mapping;
     },

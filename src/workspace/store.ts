@@ -82,27 +82,31 @@ export const reviewAccess = (o: Owner) =>
       review_box: string | null;
       owner_id: string;
     }>`SELECT review_box,owner_id FROM workspaces WHERE tenant_id=${o.tenant}`;
-    if (!w?.review_box) return { providers: [] as string[], credential: null };
+    if (!w?.review_box) return { providers: [] as string[], accounts: [] as string[], credential: null };
     const credential = unpack(o, "review", w.review_box);
     const grants = yield* db<{
       provider: string;
-    }>`SELECT DISTINCT c.provider FROM principals p
+      account_id: string;
+    }>`SELECT DISTINCT c.provider,c.account_id FROM principals p
     JOIN access_grants g ON (p.tenant_id,p.id)=(g.tenant_id,g.principal_id)
     JOIN mailbox_connections c ON (c.tenant_id,c.account_id,c.collection_id)=(g.tenant_id,g.account_id,g.collection_id)
     WHERE p.tenant_id=${o.tenant} AND p.id=${reviewPrincipal(o.tenant, w.owner_id)} AND g.read_messages
-    AND p.token_hash=${createHash("sha256").update(credential).digest("hex")} ORDER BY c.provider`;
+    AND p.token_hash=${createHash("sha256").update(credential).digest("hex")} ORDER BY c.provider,c.account_id`;
     return {
-      providers: grants.map((g) => g.provider),
+      providers: [...new Set(grants.map((g) => g.provider))],
+      accounts: grants.map((g) => g.account_id),
       credential: grants.length ? credential : null,
     };
   });
-export const grantReview = (o: Owner, providers: unknown) =>
+export const grantReview = (
+  o: Owner, providers: unknown, accountIds?: unknown, supported: readonly string[] = ["gmail", "hotmail"],
+) =>
   Effect.gen(function* () {
-    if (!Array.isArray(providers) || providers.length > 2)
+    const byAccount = accountIds !== undefined;
+    const selection = byAccount ? accountIds : providers;
+    if (!Array.isArray(selection) || (byAccount ? providers !== undefined : selection.length > supported.length))
       return yield* failure(400, "invalid_option");
-    const chosen = providers.map((p) =>
-      choice(p, ["gmail", "hotmail"] as const),
-    );
+    const chosen = byAccount ? selection.map(identifier) : selection.map(p => choice(p, supported));
     const db = yield* SqlClient.SqlClient;
     return yield* db.withTransaction(
       Effect.gen(function* () {
@@ -112,6 +116,7 @@ export const grantReview = (o: Owner, providers: unknown) =>
           owner,
           chosen.length ? "issue" : "revoke",
           chosen,
+          byAccount,
         );
         yield* db`UPDATE workspaces SET review_box=${credential ? pack(o, "review", credential) : null} WHERE tenant_id=${o.tenant}`;
       }),
@@ -124,7 +129,7 @@ export const workspaceState = (o: Owner) =>
       yield* db`SELECT name,display_name,timezone FROM workspaces WHERE tenant_id=${o.tenant}`;
     const mailboxes = yield* mailboxStatus;
     const tasks =
-      yield* db`SELECT id,name,provider,read_filter,days,cadence,enabled,next_at::text FROM workspace_tasks WHERE tenant_id=${o.tenant} ORDER BY created_at,id`;
+      yield* db`SELECT id,name,provider,account_id,read_filter,days,cadence,enabled,next_at::text FROM workspace_tasks WHERE tenant_id=${o.tenant} ORDER BY created_at,id`;
     const runs =
       yield* db`SELECT id,task_id,task_name,trigger,matches,coverage,created_at::text FROM workspace_runs WHERE tenant_id=${o.tenant} ORDER BY created_at DESC,id DESC LIMIT 50`;
     const hooks = yield* db<{
@@ -146,6 +151,7 @@ export const workspaceState = (o: Owner) =>
       runs,
       deliveries,
       reviewProviders: review.providers,
+      reviewAccounts: review.accounts,
       hooks: hooks.map(({ endpoint_box, ...h }) => ({
         ...h,
         host: new URL(unpack(o, h.id + "/url", endpoint_box)).host,
@@ -187,6 +193,15 @@ export const saveTask = (
     const name = label(f.name),
       provider = choice(f.provider, ["any", "gmail", "hotmail"]),
       read = choice(f.read, ["any", "read", "unread"]);
+    let account: string | null = null;
+    if (scope.kind === "personal" && provider !== "any") {
+      const selected = f.accountId === undefined ? null : identifier(f.accountId);
+      const matches = yield* db<{ account_id: string }>`SELECT account_id FROM mailbox_connections
+        WHERE tenant_id=${scope.id} AND provider=${provider}
+          ${selected ? db`AND account_id=${selected}` : db``} LIMIT 2`;
+      if (matches.length > 1 || (selected && !matches.length)) return yield* failure(409, "choose_mailbox");
+      account = matches[0]?.account_id ?? null;
+    } else if (f.accountId !== undefined) return yield* failure(400, "invalid_option");
     const days = f.days,
       cadence = choice(f.cadence, ["manual", "hourly", "daily"]),
       active = enabled(f.enabled);
@@ -213,11 +228,11 @@ export const saveTask = (
             Date.now() + (cadence === "daily" ? 86400 : 3600) * 1000,
           ).toISOString();
     if (f.id === undefined) {
-      yield* db`INSERT INTO workspace_tasks (tenant_id,id,name,provider,read_filter,days,cadence,enabled,next_at)
-      VALUES (${scope.id},${id},${name},${provider},${read},${days},${cadence},${active},${due}::timestamptz)`;
+      yield* db`INSERT INTO workspace_tasks (tenant_id,id,name,provider,account_id,read_filter,days,cadence,enabled,next_at)
+      VALUES (${scope.id},${id},${name},${provider},${account},${read},${days},${cadence},${active},${due}::timestamptz)`;
     } else {
       const rows =
-        yield* db`UPDATE workspace_tasks SET name=${name},provider=${provider},read_filter=${read},days=${days},
+        yield* db`UPDATE workspace_tasks SET name=${name},provider=${provider},account_id=${account},read_filter=${read},days=${days},
       next_at=CASE WHEN cadence=${cadence} AND enabled=${active} THEN next_at ELSE ${due}::timestamptz END,
       cadence=${cadence},enabled=${active},scope_version=scope_version+1
       WHERE tenant_id=${scope.id} AND id=${id} RETURNING id`;
@@ -247,6 +262,7 @@ type Task = {
   id: string;
   name: string;
   provider: string;
+  account_id?: string | null;
   read_filter: string;
   days: number;
   enabled: boolean;
@@ -261,7 +277,7 @@ export const countTaskMatches = (
   key: Buffer,
   tenant: string,
   task: Task,
-  accountId?: string,
+  accountId = task.account_id,
 ) =>
   Effect.gen(function* () {
     const db = yield* SqlClient.SqlClient;
@@ -277,7 +293,7 @@ export const countTaskMatches = (
     }>`SELECT c.account_id,c.folder_selection_box FROM mailbox_connections c
 JOIN workspaces w ON w.tenant_id=c.tenant_id WHERE c.tenant_id=${tenant} AND c.provider IN ('gmail','hotmail')
 AND (${task.provider}='any' OR c.provider=${task.provider})
-AND ${accountId ? db`c.account_id=${accountId}` : db`true`}
+AND ${accountId ? db`c.account_id=${accountId}` : db`${task.provider}='any'`}
 AND EXISTS (SELECT FROM access_grants g WHERE (g.tenant_id,g.account_id,g.collection_id)=(c.tenant_id,c.account_id,c.collection_id)
 AND g.principal_id=w.owner_id AND g.read_messages) FOR SHARE OF c`;
     const accounts = scopes

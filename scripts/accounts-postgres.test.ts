@@ -581,6 +581,8 @@ test(
           ),
           "1",
         );
+        assert.equal(psql(`SELECT count(*) FROM workspace_tasks t JOIN mailbox_connections c
+          USING (tenant_id,account_id,provider) WHERE t.tenant_id='${legacy.tenant}'`), "1");
         // Still unmanaged after the upgrade: nothing is refused yet.
         assert.equal(await managedByApi(), false);
         assert.equal(await legacyOwner(), legacy.owner);
@@ -785,7 +787,7 @@ test(
           if (challenge) return failure(409, "work_sign_in_required");
           return revoked ? failure(401, "oauth_grant_invalid") : Effect.succeed({ accessToken: "test", refreshToken: undefined });
         },
-        listFolders: () => Effect.succeed([{ id: "box", name: "Posteingang" }]),
+        listFolders: (_, token) => Effect.succeed([{ id: token === "second-work" ? "box2" : "box", name: "Posteingang" }]),
         readPage: () => Effect.promise(async () => {
           if (++reads === 1) await grant("gmail");
           return { complete: true, cursor: "synthetic-delta", changes: [{
@@ -849,9 +851,13 @@ test(
       assert.equal(await runB(identity.connectionExists(tenant, work)), true);
       assert.deepEqual(await saved(), [review]);
       challenge = false;
+      const second = await run(connectMailbox(work, "inbox", undefined, undefined, "private", undefined,
+        { ...web, accessToken: "second-work", refreshToken: "second-refresh" }, "Operations"));
+      await runB(rotateReviewCredential(tenant, owner, "issue", [id, second], true));
       revoked = true;
-      await assert.rejects(run(workspaceMailboxScope(work)), e => refused(e, 401, "oauth_grant_invalid"));
-      assert.equal(await runB(identity.connectionExists(tenant, work)), false);
+      await assert.rejects(run(workspaceMailboxScope({ provider: work, accountId: id })), e => refused(e, 401, "oauth_grant_invalid"));
+      const remaining = (await runWriter(identity.accountConnections())).filter(c => c.tenant === tenant && c.provider === work);
+      assert.deepEqual(remaining.map(c => c.accountId), [second]);
       assert.equal((await saved()).length, 0);
       assert.equal(await runB(identity.connectionExists(tenant, "gmail")), true);
     });

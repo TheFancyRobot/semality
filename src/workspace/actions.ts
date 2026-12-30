@@ -3,6 +3,7 @@ import { SqlClient } from "effect/sql";
 import { failure } from "../errors.ts";
 import { Content } from "../services.ts";
 import {
+  connectionName,
   convertToPrivateReview,
   disconnectMailbox,
   MailSource,
@@ -12,7 +13,7 @@ import {
   updateMailboxScope,
   workspaceMailboxScope,
 } from "../mailbox-sync.ts";
-import { reviewPrincipal, rotateReviewCredential } from "../review-grant.ts";
+import { reviewPrincipal } from "../review-grant.ts";
 import { mailboxProviders } from "../providers/oauth.ts";
 import { readThreadReviews, readThreadForMessage } from "./thread-reviews.ts";
 import { runMailboxSummary } from "./summaries.ts";
@@ -52,6 +53,8 @@ export function personalActions(deps: {
   ) => run(scoped(effect, owner), signal);
   return async function action(f: store.Fields, request: AbortSignal) {
     const provider = () => store.choice(f.provider, mailboxProviders);
+    const mailbox = () => f.accountId === undefined ? provider() :
+      { provider: provider(), accountId: store.identifier(f.accountId) };
     const id = () => store.identifier(f.id);
     const account = () => store.identifier(f.accountId);
     const message = () => store.identifier(f.messageId);
@@ -86,23 +89,19 @@ export function personalActions(deps: {
         return run(messageReceipt(o, collector, f));
       case "training.send":
         return run(sendTrainingExample(o, collector, f));
-      case "review.grant": {
-        const providers = f.providers;
-        if (!Array.isArray(providers) || providers.length > mailboxProviders.length)
-          throw failure(400, "invalid_option");
-        const chosen = providers.map((p) => store.choice(p, mailboxProviders));
-        return own(grantReviewFor(o, owner.principalId, chosen));
-      }
+      case "review.grant":
+        await own(store.grantReview(o, f.providers, f.accountIds, mailboxProviders));
+        return { granted: f.accountIds ?? f.providers };
       case "mailbox.sync.start":
-        return deps.syncJobs.start(provider(), own);
+        return deps.syncJobs.start(mailbox(), own);
       case "mailbox.sync":
-        return own(syncMailbox(provider()));
+        return own(syncMailbox(mailbox()));
       case "mailbox.disconnect":
-        return own(disconnectMailbox(provider()));
+        return own(disconnectMailbox(mailbox()));
       case "mailbox.private":
-        return own(convertToPrivateReview(provider()));
+        return own(convertToPrivateReview(mailbox()));
       case "mailbox.scope":
-        return own(workspaceMailboxScope(provider()));
+        return own(workspaceMailboxScope(mailbox()));
       case "mailbox.scope.save": {
         if (
           (f.selection !== null &&
@@ -114,11 +113,12 @@ export function personalActions(deps: {
           throw failure(400, "invalid_mailbox_scope");
         return own(
           updateMailboxScope(
-            provider(),
+            mailbox(),
             f.selection as string[] | null,
             f.since,
             f.version,
             f.retentionDays,
+            f.name === undefined ? undefined : connectionName(f.name),
           ),
         );
       }
@@ -146,31 +146,6 @@ export function personalActions(deps: {
     }
   };
 }
-// The personal review bearer for one owner scope, stored in the existing
-// workspace box with the same encryption context.
-const grantReviewFor = (
-  o: store.Owner,
-  owner: string | null,
-  providers: readonly string[],
-) =>
-  Effect.gen(function* () {
-    const db = yield* SqlClient.SqlClient;
-    const principal = owner ?? (yield* store.ownerPrincipal(db, o.tenant));
-    return yield* db.withTransaction(
-      Effect.gen(function* () {
-        const credential = yield* rotateReviewCredential(
-          o.tenant,
-          principal,
-          providers.length ? "issue" : "revoke",
-          providers,
-        );
-        yield* db`UPDATE workspaces SET review_box=${
-          credential ? store.pack(o, "review", credential) : null
-        } WHERE tenant_id=${o.tenant}`;
-        return credential ? { granted: providers } : { granted: [] };
-      }),
-    );
-  });
 export { reviewPrincipal };
 // Shared job pass: bounded task and delivery work for one personal scope.
 export async function personalTick(deps: {

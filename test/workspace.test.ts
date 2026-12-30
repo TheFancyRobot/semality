@@ -5,7 +5,7 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { openDashboardDemo } from "../scripts/dashboard-demo.ts";
 import { configureReviewGrant } from "../src/review-grant.ts";
-import { connectMailbox, editMailboxFolders } from "../src/mailbox-sync.ts";
+import { connectMailbox, disconnectMailbox, editMailboxFolders, mailboxStatus, syncMailbox } from "../src/mailbox-sync.ts";
 import { createWorkspace, listen, portOf } from "../src/workspace/server.ts";
 import * as store from "../src/workspace/store.ts";
 import {
@@ -261,6 +261,41 @@ test("workspace owner sessions, review grants, scheduler, and durable delivery r
     401,
   );
   assert.equal((await session()).credential, null);
+});
+
+test("manual sync and personal counts stay on the selected Gmail account after adding and removing a sibling", async t => {
+  const demo = await openDashboardDemo(0, { background: false, fixtureAttention: true });
+  t.after(demo.close);
+  const { run, o } = demo;
+  await run(disconnectMailbox("gmail"));
+  const connect = async (name: string) => ({
+    provider: "gmail" as const,
+    accountId: await run(connectMailbox("gmail", "inbox", undefined, undefined, "indexed", undefined, undefined, name)),
+  });
+  const first = await connect("Personal");
+  const fields = { name: "Inbox", provider: "gmail", read: "any", days: 30, cadence: "manual", enabled: true };
+  const task = await run(store.saveTask(o, fields));
+  const second = await connect("Billing");
+  const result = () => run(store.runTask(o, task.id));
+  await assert.rejects(run(store.saveTask(o, fields)), { code: "choose_mailbox" });
+  await assert.rejects(run(syncMailbox("gmail")), { code: "choose_mailbox" });
+  await run(syncMailbox(second));
+  const rows = await run(mailboxStatus);
+  assert.equal(rows.find(m => m.account_id === first.accountId)?.messages, 0);
+  const total = rows.find(m => m.account_id === second.accountId)!.messages;
+  assert.ok(total > 0);
+  const unbound = await run(store.countTaskMatches(o.key, o.tenant, {
+    ...fields, id: task.id, read_filter: "any", account_id: null,
+  }));
+  assert.equal(unbound.coverage, "no_mailbox");
+  assert.equal((await result())?.matches, 0);
+  await run(syncMailbox(first));
+  assert.equal((await result())?.matches, total);
+  await run(disconnectMailbox(first));
+  assert.equal((await result())?.coverage, "no_mailbox");
+  await assert.rejects(run(store.saveTask(o, { ...fields, ...first, id: task.id })), { code: "choose_mailbox" });
+  await run(store.saveTask(o, { ...fields, ...second, id: task.id }));
+  assert.equal((await result())?.matches, total);
 });
 
 test("count tasks respect mailbox grants, folder pauses, read evidence and the last completed sync", async (t) => {

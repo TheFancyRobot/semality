@@ -5,7 +5,7 @@ This guide covers the release candidate pending review. It uses the self-hosted 
 ## Grant the minimum access
 
 1. Follow [personal mailbox setup](personal-mail.md). For an unclaimed installation, select local indexing at connection time, for example `npm run mailbox -- connect gmail --local-index --folder INBOX --days 7`. This retains a searchable copy. New dashboard connections use private storage. A managed account can grant app access to an indexed mailbox it already owns, including one [claimed from a local installation](personal-mail.md#use-the-personal-dashboard).
-2. In **Integrations**, check each mailbox's configured folders and history. Under **App access**, choose **Add app**, name the client, select one or both active indexed mailboxes, and set an access period of 1–365 days. New mail in those folders is included.
+2. In **Integrations**, check each mailbox's configured folders and history. Under **App access**, choose **Add app**, name the client, select the active indexed mailboxes the client needs, and set an access period of 1–365 days. New mail in those folders is included.
 3. Search access includes redacted excerpts, chronological references, categories and coverage. Enable full reads only if the application needs redacted subjects and bodies, source links or classification. Classification may use the deployment's selected inference service. Private reviews, recovery keys, provider credentials and raw imports stay outside the grant.
 4. Confirm with the sign-in password in account mode. Copy the credential once into the client's private secret store. Use a different credential per client. Keep owner and review credentials out of client configuration.
 

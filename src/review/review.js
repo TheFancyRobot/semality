@@ -14,7 +14,7 @@ import {
   starterDraft,
 } from "./triage.js";
 
-export function mountReview(root) {
+export function mountReview(root, connectionName) {
   const lifetime = new AbortController();
   root.addEventListener("paste", pasteRecoveryPhrase, { signal: lifetime.signal });
   const embedded = root !== document || document.body.classList.contains("embedded-review");
@@ -469,6 +469,8 @@ export function mountReview(root) {
   function accountName(accountId) {
     const a = ui.accounts.find((a) => a.accountId === accountId);
     if (!a) return "Mailbox";
+    const label = connectionName?.(accountId);
+    if (label) return label;
     const name = providerName(a.provider);
     const same = ui.accounts.filter((b) => b.provider === a.provider);
     return same.length > 1 ? name + " " + (same.indexOf(a) + 1) : name;

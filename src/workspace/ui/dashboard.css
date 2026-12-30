@@ -586,24 +586,142 @@ h3 {
 }
 .provider-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr));
-  align-items: start;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 23rem), 1fr));
   gap: 16px;
+}
+.add-connection {
+  min-height: 44px;
+  white-space: nowrap;
+}
+.add-connection span {
+  font-size: 21px;
+  font-weight: 400;
+  line-height: 1;
+}
+.card.mailbox-empty {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  border-color: var(--line);
+  padding-block: clamp(44px, 7vw, 90px);
+}
+.mailbox-empty .hero-art {
+  --hero: var(--surface);
+  display: block;
+  width: 155px;
+  color: var(--action);
+  height: 96px;
+  margin: 0 0 18px;
+  opacity: 1;
+}
+.mailbox-empty .hero-art i:first-child { opacity: .45; }
+.mailbox-empty .hero-art i:nth-child(2) { opacity: .8; }
+.mailbox-empty h2 { font-size: clamp(31px, 3vw, 38px); }
+.mailbox-empty p {
+  max-width: 48ch;
+  margin: 10px 0 22px;
+  text-wrap: balance;
+}
+.connection-choices > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 6px;
+}
+.connection-choices label {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 9px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--control-border);
+  cursor: pointer;
+  text-align: center;
+}
+.connection-choices label:hover { background: var(--hover); }
+.connection-choices label:has(:checked) {
+  background: var(--selection);
+  border-color: var(--action);
+  box-shadow: inset 0 0 0 1px var(--action);
+}
+.connection-choices input[type="radio"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.connection-choices label:has(:focus-visible) {
+  outline: 2px solid var(--action);
+  outline-offset: 3px;
+}
+.connection-choices .provider-mark { width: 32px; height: 32px; }
+.connection-help {
+  color: var(--muted);
+  font-size: 13px;
+}
+#connection-note:not(:empty) {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--selection);
+  color: var(--ink);
+}
+#editor:has(.connection-choices) .btn { min-height: 44px; }
+#editor:has(.connection-choices) button:disabled { cursor: not-allowed; }
+@media (max-width: 420px) {
+  .connection-choices label { gap: 6px; }
+  #editor:has(.connection-choices) .dialog-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: 6px;
+  }
+}
+@media (max-height: 720px) {
+  dialog:has(.connection-choices) {
+    max-height: calc(100dvh - 20px);
+    padding: 16px;
+  }
+  dialog:has(.connection-choices) .dialog-head { margin-bottom: 8px; }
+  #editor:has(.connection-choices) .form-grid { gap: 10px; }
+  #editor:has(.connection-choices) .dialog-actions { margin-top: 12px; }
 }
 .mailbox-card {
   container-type: inline-size;
   display: grid;
+  align-content: space-between;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   border-color: var(--line);
+}
+.mailbox-header h2,
+#dialog-title,
+.check {
+  overflow-wrap: anywhere;
 }
 .mailbox-header {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 6px 12px;
+  gap: 3px 12px;
+}
+.mailbox-header .provider-mark {
+  grid-row: 1 / 3;
 }
 .mailbox-header p {
-  margin-top: 3px;
+  grid-column: 2 / -1;
+}
+.setup-review {
+  display: block;
+  width: fit-content;
+  line-height: 1.8;
+  color: var(--action);
+  text-underline-offset: 3px;
 }
 .mailbox-header .pill {
   font-size: 12px;
@@ -662,9 +780,13 @@ h3 {
   }
 }
 @container (max-width: 22rem) {
-  .mailbox-header .pill { grid-column: 2 / -1; justify-self: start; }
-  .mailbox-header > div { grid-column: 2 / -1; }
   .mailbox-facts + .actions .btn { min-inline-size: 0; padding-inline: 6px; }
+}
+@container (max-width: 18rem) {
+  .mailbox-header h2 { grid-column: 2 / -1; }
+  .mailbox-header .pill { grid-area: 3 / 2 / 4 / -1; justify-self: start; margin-top: 4px; }
+  .mailbox-facts { grid-template-columns: 1fr; }
+  .mailbox-facts + .actions .btn { flex: 1 1 auto; }
 }
 .meta {
   margin: 17px 0;
@@ -1038,7 +1160,7 @@ dialog::backdrop {
     width: 71px;
     opacity: 0.6;
   }
-  .hero-art i {
+  .hero .hero-art i {
     width: 56px;
     height: 40px;
   }

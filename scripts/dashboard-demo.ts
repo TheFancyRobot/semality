@@ -73,10 +73,11 @@ export async function openDashboardDemo(
         return Effect.fail(new MailboxError({code:"not_found"}));
       return Effect.succeed({subject:row.subject,text:row.body,sender:"Sample sender",formatted:null,original:null});
     }),
-    authorize: () => Effect.succeed("fictional-refresh"),
-    refresh: () =>
+    authorize: () => Effect.succeed(randomUUID()),
+    gmailAddress: token => Effect.succeed(token + "@example.test"),
+    refresh: (_, token) =>
       Effect.succeed({
-        accessToken: "fictional-access",
+        accessToken: token,
         refreshToken: undefined,
       }),
     listFolders: (_provider, _token, inboxOnly) =>
@@ -162,7 +163,7 @@ export async function openDashboardDemo(
             );
         if (account.sync_state === "pending") {
           // The embedded runner wraps each invocation in one transaction. Pause between runs so page one is visible.
-          const sync = syncMailbox(account.provider);
+          const sync = syncMailbox({ provider: account.provider, accountId: account.account_id });
           const result = await run(sync.pipe(Effect.catchIf(error => error === paused, () => Effect.succeed(null))));
           if (!result) {
             await options.resumeImport;

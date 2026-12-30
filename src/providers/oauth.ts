@@ -105,7 +105,8 @@ const webClientConfig = (provider: Provider) =>
     }
     return { clientId: id, secret: Redacted.make(secret), endpoints: personal[provider], binding: "" };
   });
-export const microsoft365Configured = Effect.isSuccess(webClientConfig("microsoft365"));
+export const webClientAvailable = (provider: Provider) => Effect.isSuccess(webClientConfig(provider));
+export const microsoft365Configured = webClientAvailable("microsoft365");
 
 const clientConfig = (provider: Provider, kind: ClientKind = "native") =>
   Effect.gen(function* () {
@@ -276,7 +277,7 @@ export const refresh = (
     return yield* exchange(provider, client, params);
   });
 
-function answer(res: ServerResponse, status: number, message: string) {
+function answer(res: ServerResponse, status: number, message: string, location?: string) {
   res.writeHead(status, {
     "content-type": "text/plain; charset=utf-8",
     "cache-control": "no-store",
@@ -284,58 +285,48 @@ function answer(res: ServerResponse, status: number, message: string) {
     "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
     "x-content-type-options": "nosniff",
     connection: "close",
+    ...(location && { location }),
   });
   res.end(message);
 }
 
-// Account mode redirects the user's own browser, so the callback is a dashboard
-// route rather than a loopback listener. The same fixed endpoints, read-only
-// scopes and PKCE S256 rules apply; pending state lives in the dashboard process.
+// Both dashboard flows finish at the registered origin with the browser binding.
 export const webRedirectUri = (provider: Provider, origin: URL) =>
   origin.origin + "/api/account/oauth/" + provider + "/callback";
-export const webAuthorizeUrl = (
-  provider: Provider,
-  opts: { redirectUri: string; state: string; verifier: string },
-) =>
+type Client = Effect.Success<ReturnType<typeof clientConfig>>;
+type Authorization = { redirectUri: string; state: string; verifier: string };
+
+function authorizationUrl(provider: Provider, { clientId, endpoints }: Client, opts: Authorization) {
+  const url = new URL(endpoints.authorize);
+  url.search = new URLSearchParams({
+    client_id: clientId,
+    response_type: "code",
+    redirect_uri: opts.redirectUri,
+    scope: endpoints.scope,
+    state: opts.state,
+    code_challenge_method: "S256",
+    code_challenge: createHash("sha256")
+      .update(opts.verifier)
+      .digest("base64url"),
+  }).toString();
+  if (provider === "gmail") {
+    url.searchParams.set("access_type", "offline");
+    url.searchParams.set("prompt", "select_account consent");
+  } else {
+    url.searchParams.set("prompt", "select_account");
+    url.searchParams.set("response_mode", "query");
+  }
+  return url.href;
+}
+export const webAuthorizeUrl = (provider: Provider, opts: Authorization) =>
+  Effect.map(webClientConfig(provider), client => ({
+    url: authorizationUrl(provider, client, opts), binding: client.binding,
+  }));
+
+type Exchange = { code: string; redirectUri: string; verifier: string };
+const redeem = (provider: Provider, client: Client, opts: Exchange) =>
   Effect.gen(function* () {
-    const { clientId, endpoints, binding } = yield* webClientConfig(provider);
-    const url = new URL(endpoints.authorize);
-    url.search = new URLSearchParams({
-      client_id: clientId,
-      response_type: "code",
-      redirect_uri: opts.redirectUri,
-      scope: endpoints.scope,
-      state: opts.state,
-      code_challenge_method: "S256",
-      code_challenge: createHash("sha256")
-        .update(opts.verifier)
-        .digest("base64url"),
-    }).toString();
-    if (provider === "gmail") {
-      url.searchParams.set("access_type", "offline");
-      url.searchParams.set("prompt", "consent");
-    } else {
-      url.searchParams.set("prompt", "select_account");
-      url.searchParams.set("response_mode", "query");
-    }
-    return { url: url.href, binding };
-  });
-// The initial web grant must yield a refresh token under the checked read-only
-// scope, exactly as the native flow requires.
-export const webExchange = (
-  provider: Provider,
-  opts: {
-    code: string;
-    redirectUri: string;
-    verifier: string;
-    binding: string;
-  },
-) =>
-  Effect.gen(function* () {
-    const client = yield* webClientConfig(provider);
     const { clientId, secret } = client;
-    if (opts.binding !== client.binding)
-      return yield* failure(409, "oauth_registration_changed");
     const params = new URLSearchParams({
       grant_type: "authorization_code",
       client_id: clientId,
@@ -350,6 +341,92 @@ export const webExchange = (
     return { accessToken: reply.accessToken, refreshToken: reply.refreshToken };
   });
 
+export const webExchange = (provider: Provider, opts: Exchange & { binding: string }) =>
+  Effect.gen(function* () {
+    const client = yield* webClientConfig(provider);
+    if (opts.binding !== client.binding)
+      return yield* failure(409, "oauth_registration_changed");
+    return yield* redeem(provider, client, opts);
+  });
+
+// A dashboard may explicitly offer a locally configured Google desktop app
+// only in the absence of both web settings. Never downgrade a broken web setup.
+const desktopClient = Effect.gen(function* () {
+  const web = yield* Effect.result(webClientConfig("gmail"));
+  const id = (yield* Config.String("GMAIL_CLIENT_ID").pipe(Config.withDefault(""))).trim();
+  if (web._tag !== "Failure" || web.failure.code !== "provider_web_client_unavailable" ||
+      !Schema.is(PublicClientId)(id)) return yield* failure(503, "gmail_desktop_unavailable");
+  return yield* clientConfig("gmail");
+});
+export const gmailDesktopConfigured = Effect.isSuccess(desktopClient);
+export const gmailDesktopExchange = (opts: Exchange & { binding: string }) =>
+  Effect.gen(function* () {
+    const client = yield* desktopClient;
+    if (opts.binding !== client.clientId) return yield* failure(409, "oauth_registration_changed");
+    return yield* redeem("gmail", client, opts);
+  });
+
+const loopback = (
+  provider: Provider, client: Client, port: number, state: string, verifier: string,
+  received: (code: string | null) => string | void, localStart = false,
+) => Effect.gen(function* () {
+  const path = provider === "gmail" ? "/" : "/callback";
+  const host = provider === "gmail" ? "127.0.0.1" : "localhost";
+  const start = "/start/" + randomBytes(32).toString("base64url");
+  let redirect: URL, consent: string;
+  let started = !localStart, consumed = false;
+  const server = createServer({
+    maxHeaderSize: 16384, requestTimeout: 10000, headersTimeout: 10000,
+  }, (req, res) => {
+    if (!redirect || req.method !== "GET" || req.headers.host !== redirect.host)
+      return answer(res, 404, "Unknown callback.");
+    if (!started && req.url === start) {
+      started = true;
+      return answer(res, 303, "", consent);
+    }
+    if (!started || !req.url?.startsWith(path + "?"))
+      return answer(res, 404, "Unknown callback.");
+    const params = new URLSearchParams(req.url.slice(path.length + 1));
+    const codes = params.getAll("code"), errors = params.getAll("error");
+    if (consumed || params.getAll("state").length !== 1 || params.get("state") !== state ||
+        (errors.length ? errors.length !== 1 || codes.length : codes.length !== 1 || !codes[0] || codes[0].length > 8192))
+      return answer(res, 400, "Invalid or expired sign-in.");
+    consumed = true;
+    const location = received(codes[0] ?? null);
+    server.close();
+    if (location) return answer(res, 303, "", location);
+    if (errors.length) return answer(res, 400, "Sign-in was declined. Return to Semality.");
+    answer(res, 200, "The sign-in response was received. Return to Semality.");
+  });
+  server.maxConnections = 12;
+  const close = () => {
+    server.close();
+    server.closeAllConnections();
+  };
+  yield* Effect.tryPromise({
+    try: (signal) => new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen({ port, host: "127.0.0.1", signal }, () => {
+        server.off("error", reject);
+        resolve();
+      });
+    }),
+    catch: () => failure(409, "oauth_loopback_unavailable"),
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    close();
+    return yield* failure(500, "oauth_loopback_unavailable");
+  }
+  redirect = new URL("http://" + host + ":" + address.port + path);
+  consent = authorizationUrl(provider, client, { redirectUri: redirect.href, state, verifier });
+  return { url: localStart ? redirect.origin + start : consent, redirectUri: redirect.href,
+    binding: client.clientId, close };
+});
+
+export const gmailDesktopStart = (state: string, verifier: string, received: (code: string | null) => string) =>
+  Effect.flatMap(desktopClient, client => loopback("gmail", client, 0, state, verifier, received, true));
+
 /** Local operator flow. The prompt receives only the provider's authorization URL. */
 export const authorize = (
   provider: Provider,
@@ -358,7 +435,6 @@ export const authorize = (
   Effect.scoped(
     Effect.gen(function* () {
       const client = yield* clientConfig(provider);
-      const { clientId, secret, endpoints } = client;
       const state = randomBytes(32).toString("base64url");
       const verifier = randomBytes(32).toString("base64url");
       const port = yield* Config.Int("OAUTH_CALLBACK_PORT").pipe(
@@ -367,108 +443,12 @@ export const authorize = (
       );
       if (port < 0 || port > 65535)
         return yield* failure(400, "invalid_callback_port");
-      // Google desktop clients use the loopback root. Microsoft mobile/desktop
-      // applications can register HTTP localhost directly in the Entra portal.
-      const host = provider === "gmail" ? "127.0.0.1" : "localhost";
-      const path = provider === "gmail" ? "/" : "/callback";
       const callback = Promise.withResolvers<string | null>();
-      let redirect: URL;
-      let consumed = false;
-      const server = yield* Effect.acquireRelease(
-        Effect.sync(() =>
-          createServer(
-            {
-              maxHeaderSize: 16384,
-              requestTimeout: 10000,
-              headersTimeout: 10000,
-            },
-            (req, res) => {
-              if (
-                !redirect ||
-                req.method !== "GET" ||
-                req.headers.host !== redirect.host ||
-                !req.url?.startsWith(path + "?")
-              ) {
-                return answer(res, 404, "Unknown callback.");
-              }
-              const params = new URLSearchParams(
-                req.url.slice(path.length + 1),
-              );
-              if (
-                consumed ||
-                params.getAll("state").length !== 1 ||
-                params.get("state") !== state
-              ) {
-                return answer(res, 400, "Invalid or expired sign-in.");
-              }
-              if (params.has("error")) {
-                consumed = true;
-                answer(res, 400, "Sign-in was declined. Return to Semality.");
-                callback.resolve(null);
-                return;
-              }
-              const code = params.get("code");
-              if (
-                !code ||
-                code.length > 8192 ||
-                params.getAll("code").length !== 1
-              )
-                return answer(res, 400, "Invalid callback.");
-              consumed = true;
-              answer(
-                res,
-                200,
-                "The sign-in response was received. Return to Semality.",
-              );
-              callback.resolve(code);
-            },
-          ),
-        ),
-        (server) =>
-          Effect.promise(
-            () =>
-              new Promise<void>((resolve) => {
-                server.close(() => resolve());
-                server.closeAllConnections();
-              }),
-          ),
+      const local = yield* Effect.acquireRelease(
+        loopback(provider, client, port, state, verifier, callback.resolve),
+        ({ close }) => Effect.sync(close),
       );
-      server.maxConnections = 12;
-      yield* Effect.tryPromise({
-        try: (signal) =>
-          new Promise<void>((resolve, reject) => {
-            server.once("error", reject);
-            server.listen({ port, host: "127.0.0.1", signal }, () => {
-              server.off("error", reject);
-              resolve();
-            });
-          }),
-        catch: () => failure(409, "oauth_loopback_unavailable"),
-      });
-      const address = server.address();
-      if (!address || typeof address === "string")
-        return yield* failure(500, "oauth_loopback_unavailable");
-      redirect = new URL("http://" + host + ":" + address.port + path);
-      const url = new URL(endpoints.authorize);
-      url.search = new URLSearchParams({
-        client_id: clientId,
-        response_type: "code",
-        redirect_uri: redirect.href,
-        scope: endpoints.scope,
-        state,
-        code_challenge_method: "S256",
-        code_challenge: createHash("sha256")
-          .update(verifier)
-          .digest("base64url"),
-      }).toString();
-      if (provider === "gmail") {
-        url.searchParams.set("access_type", "offline");
-        url.searchParams.set("prompt", "consent");
-      } else {
-        url.searchParams.set("prompt", "select_account");
-        url.searchParams.set("response_mode", "query");
-      }
-      yield* Effect.sync(() => prompt(url.href));
+      yield* Effect.sync(() => prompt(local.url));
       const code = yield* Effect.promise(() => callback.promise).pipe(
         Effect.timeoutOrElse({
           duration: "5 minutes",
@@ -476,17 +456,7 @@ export const authorize = (
         }),
       );
       if (!code) return yield* failure(403, "oauth_consent_denied");
-      const params = new URLSearchParams({
-        grant_type: "authorization_code",
-        client_id: clientId,
-        code,
-        redirect_uri: redirect.href,
-        code_verifier: verifier,
-      });
-      if (secret) params.set("client_secret", Redacted.value(secret));
-      const reply = yield* exchange(provider, client, params);
-      if (!reply.refreshToken)
-        return yield* failure(403, "offline_consent_required");
+      const reply = yield* redeem(provider, client, { code, redirectUri: local.redirectUri, verifier });
       return reply.refreshToken;
     }),
   );
