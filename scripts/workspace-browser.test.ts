@@ -1,12 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import { SqlClient } from "effect/sql";
 import { chromium } from "playwright";
 import { openDashboardDemo } from "./dashboard-demo.ts";
 
 test("two Gmail cards keep their names and grants separate on desktop and mobile", { timeout: 30_000 }, async t => {
   const demo = await openDashboardDemo(0, { background: false, fixtureAttention: true });
   t.after(demo.close);
+  // Simulate a count task whose previous mailbox was absent at upgrade.
+  await demo.run(SqlClient.SqlClient.use(db => db`UPDATE workspace_tasks SET account_id=NULL WHERE id=${demo.task.id}`));
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ colorScheme: "dark" });
@@ -70,6 +73,14 @@ test("two Gmail cards keep their names and grants separate on desktop and mobile
   await page.getByRole("navigation").getByRole("link", { name: "Action Items" }).click();
   assert.equal(await scope.locator("option:checked").innerText(), "Household");
   await page.getByRole("link", { name: "Custom tasks" }).click();
+  const previous = page.locator(".row").filter({ hasText: "Unread this week" });
+  await previous.getByText(/Gmail · Choose a mailbox/).waitFor();
+  await previous.getByRole("button", {name: "Edit"}).click();
+  const mailbox = dialog.getByRole("combobox", {name: "Mailbox", exact: true});
+  assert.equal(await mailbox.inputValue(), "gmail");
+  await mailbox.selectOption({label: "Gmail"});
+  await dialog.getByRole("button", {name: "Save task"}).click();
+  await previous.getByText(/Gmail · Last 7 days/).waitFor();
   await page.getByRole("button", { name: "Create task" }).click();
   await dialog.getByLabel("Task name").fill("Household count");
   await dialog.getByRole("combobox", {name: "Mailbox", exact: true}).selectOption({label: "Household"});
@@ -463,7 +474,6 @@ for (const mode of ["shared", "personal"]) test(mode + " collector accepts an ap
   const { grantReview } = await import("../src/workspace/store.ts");
   const { Content } = await import("../src/services.ts");
   const { encrypt } = await import("../src/privacy.ts");
-  const { SqlClient } = await import("effect/sql");
   const provider = mode === "personal" ? "gmail" : "hotmail";
   if (mode === "personal") await demo.run(disconnectMailbox("gmail"));
   await demo.run(connectMailbox(provider, undefined, ["INBOX"], undefined, "indexed"));

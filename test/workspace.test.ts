@@ -296,6 +296,11 @@ test("manual sync and personal counts stay on the selected Gmail account after a
   const sameScope = { ...fields, provider: undefined, id: task.id, name: "Old inbox" };
   await run(store.saveTask(o, sameScope));
   assert.equal((await result())?.coverage, "no_mailbox");
+  await run(store.saveTask(o, { ...fields, id: task.id }));
+  assert.equal((await result())?.coverage, "no_mailbox");
+  await assert.rejects(run(store.saveTask(o, { ...fields, id: task.id, name: "Wrong", provider: "hotmail" })), { code: "choose_mailbox" });
+  assert.equal((await run(store.workspaceState(o))).tasks.find(row => row.id === task.id)?.name, fields.name);
+  await assert.rejects(run(store.saveTask(o, { ...fields, id: randomUUID() })), { code: "task_missing" });
   await assert.rejects(run(store.saveTask(o, { ...sameScope, accountId: second.accountId })), { code: "invalid_option" });
   await assert.rejects(run(store.saveTask(o, { ...fields, ...first, id: task.id })), { code: "choose_mailbox" });
   await run(store.saveTask(o, { ...fields, ...second, id: task.id }));
@@ -320,11 +325,15 @@ test("count tasks respect mailbox grants, folder pauses, read evidence and the l
   const pending = (await run(store.workspaceState(o))).tasks.find(row => row.id === task.id);
   assert.equal(pending?.provider, "hotmail");
   assert.equal(pending?.account_id, null);
+  assert.equal(pending?.bind_on_connect, true);
   const result = () => run(store.runTask(o, task.id));
   assert.equal((await result())?.coverage, "no_mailbox");
   const account = await run(
     connectMailbox("hotmail", undefined, null, null, "indexed"),
   );
+  const bound = (await run(store.workspaceState(o))).tasks.find(row => row.id === task.id);
+  assert.equal(bound?.account_id, account);
+  assert.equal(bound?.bind_on_connect, false);
   const hiddenCollection = randomUUID(),
     allowedId = randomUUID(),
     unreadOutside = randomUUID(),

@@ -5,6 +5,7 @@ import { failure } from "../errors.ts";
 import { decrypt, encrypt } from "../privacy.ts";
 import {
   ensureOwner,
+  lockMailboxConnections,
   mailboxStatus,
   unpackSelection,
 } from "../mailbox-sync.ts";
@@ -129,7 +130,7 @@ export const workspaceState = (o: Owner) =>
       yield* db`SELECT name,display_name,timezone FROM workspaces WHERE tenant_id=${o.tenant}`;
     const mailboxes = yield* mailboxStatus;
     const tasks =
-      yield* db`SELECT id,name,provider,account_id,read_filter,days,cadence,enabled,next_at::text FROM workspace_tasks WHERE tenant_id=${o.tenant} ORDER BY created_at,id`;
+      yield* db`SELECT id,name,provider,account_id,bind_on_connect,read_filter,days,cadence,enabled,next_at::text FROM workspace_tasks WHERE tenant_id=${o.tenant} ORDER BY created_at,id`;
     const runs =
       yield* db`SELECT id,task_id,task_name,trigger,matches,coverage,created_at::text FROM workspace_runs WHERE tenant_id=${o.tenant} ORDER BY created_at DESC,id DESC LIMIT 50`;
     const hooks = yield* db<{
@@ -186,17 +187,21 @@ export const saveTask = (
   // it commits or rolls back with the mutation.
   authorize?: Effect.Effect<unknown, unknown, SqlClient.SqlClient>,
 ) =>
-  Effect.gen(function* () {
-    const scope = scopeOf(o), db = yield* SqlClient.SqlClient,
+  SqlClient.SqlClient.use(db => db.withTransaction(Effect.gen(function* () {
+    const scope = scopeOf(o),
       id = f.id === undefined ? randomUUID() : identifier(f.id);
     if (authorize) yield* authorize;
     const name = label(f.name),
       provider = scope.kind === "personal" && f.id !== undefined && f.provider === undefined
         ? null : choice(f.provider, ["any", "gmail", "hotmail"]),
       read = choice(f.read, ["any", "read", "unread"]);
+    const singleMailbox = scope.kind === "personal" && provider !== null && provider !== "any";
+    // Older clients repeat the provider on edit. That does not select another account.
+    const providerOnlyEdit = singleMailbox && f.id !== undefined && f.accountId === undefined;
     let account: string | null = null;
-    if (scope.kind === "personal" && provider && provider !== "any") {
+    if (singleMailbox && !providerOnlyEdit) {
       const selected = f.accountId === undefined ? null : identifier(f.accountId);
+      if (!selected) yield* lockMailboxConnections(db, scope.id);
       const matches = yield* db<{ account_id: string }>`SELECT account_id FROM mailbox_connections
         WHERE tenant_id=${scope.id} AND provider=${provider}
           ${selected ? db`AND account_id=${selected}` : db``} LIMIT 2`;
@@ -229,16 +234,17 @@ export const saveTask = (
             Date.now() + (cadence === "daily" ? 86400 : 3600) * 1000,
           ).toISOString();
     if (f.id === undefined) {
-      yield* db`INSERT INTO workspace_tasks (tenant_id,id,name,provider,account_id,read_filter,days,cadence,enabled,next_at)
-      VALUES (${scope.id},${id},${name},${provider},${account},${read},${days},${cadence},${active},${due}::timestamptz)`;
+      yield* db`INSERT INTO workspace_tasks (tenant_id,id,name,provider,account_id,bind_on_connect,read_filter,days,cadence,enabled,next_at)
+      VALUES (${scope.id},${id},${name},${provider},${account},${singleMailbox && !account},${read},${days},${cadence},${active},${due}::timestamptz)`;
     } else {
-      const rows =
-        yield* db`UPDATE workspace_tasks SET name=${name},
-      ${provider ? db`provider=${provider},account_id=${account},` : db``}read_filter=${read},days=${days},
+      const [updated] = yield* db<{ provider: string }>`UPDATE workspace_tasks SET name=${name},
+      ${provider && !providerOnlyEdit ? db`provider=${provider},account_id=${account},bind_on_connect=false,` : db``}
+      read_filter=${read},days=${days},
       next_at=CASE WHEN cadence=${cadence} AND enabled=${active} THEN next_at ELSE ${due}::timestamptz END,
       cadence=${cadence},enabled=${active},scope_version=scope_version+1
-      WHERE tenant_id=${scope.id} AND id=${id} RETURNING id`;
-      if (!rows.length) return yield* failure(404, "task_missing");
+      WHERE tenant_id=${scope.id} AND id=${id} RETURNING provider`;
+      if (!updated) return yield* failure(404, "task_missing");
+      if (providerOnlyEdit && updated.provider !== provider) return yield* failure(409, "choose_mailbox");
       // Any task edit invalidates the consented source, and the cascade removes
       // its dependent runs and deliveries. An organization schedule stays paused
       // until the source owner consents to the new version again.
@@ -247,7 +253,7 @@ export const saveTask = (
         yield* db`UPDATE workspace_tasks SET next_at=NULL WHERE tenant_id=${scope.id} AND id=${id}`;
     }
     return { id };
-  });
+  })));
 export const removeTask = (
   o: Owner | WorkflowScope,
   id: string,

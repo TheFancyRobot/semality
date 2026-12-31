@@ -166,8 +166,8 @@ export const unpackSelection = (
       );
 
 const defaultNames = { gmail: "Gmail", hotmail: "Outlook (personal)", microsoft365: "Outlook (work or school)" };
-// The unique index cannot see default labels on unnamed legacy connections.
-const lockConnectionNames = (db: SqlClient.SqlClient, tenant: string) =>
+// Serialize default label checks and first-mailbox task binding with connection creation.
+export const lockMailboxConnections = (db: SqlClient.SqlClient, tenant: string) =>
   db`SELECT pg_advisory_xact_lock(hashtextextended('semality/mailbox-name/v1/' || ${tenant}::uuid::text, 914528731))`;
 
 export const checkConnection = (provider: Provider, name?: string, except?: string) =>
@@ -258,7 +258,7 @@ export const connectMailbox = (
       Effect.gen(function* () {
         yield* confirm;
         const key = yield* refreshKey(op.key, true);
-        yield* lockConnectionNames(db, op.tenant);
+        yield* lockMailboxConnections(db, op.tenant);
         yield* checkConnection(provider, name);
         if (backfill)
           yield* db`UPDATE mailbox_connections SET source_key=${backfill.digest} WHERE tenant_id=${op.tenant}
@@ -283,8 +283,8 @@ export const connectMailbox = (
             ${name ? nameKey(op.key, op.tenant, name) : null},${sourceKey})
           ON CONFLICT DO NOTHING RETURNING account_id`;
         if (!inserted.length) return yield* failure(409, "already_connected");
-        yield* db`UPDATE workspace_tasks SET account_id=${account}
-          WHERE tenant_id=${op.tenant} AND provider=${provider} AND account_id IS NULL`;
+        yield* db`UPDATE workspace_tasks SET account_id=${account},bind_on_connect=false
+          WHERE tenant_id=${op.tenant} AND provider=${provider} AND bind_on_connect`;
         yield* db`INSERT INTO access_grants (tenant_id,principal_id,account_id,collection_id,read_messages)
       VALUES (${op.tenant},${principalId},${account},${collection},true)`;
       }),
@@ -479,7 +479,7 @@ const saveScope = (
     return yield* db.withTransaction(
       Effect.gen(function* () {
         const renamed = name !== undefined && name !== settings.name;
-        if (renamed) yield* lockConnectionNames(db, op.tenant);
+        if (renamed) yield* lockMailboxConnections(db, op.tenant);
         const [held] =
           yield* db`SELECT 1 FROM mailbox_connections WHERE ${where} AND folder_version=${version}
             AND name_box IS NOT DISTINCT FROM ${settings.nameBox}::text FOR UPDATE`;

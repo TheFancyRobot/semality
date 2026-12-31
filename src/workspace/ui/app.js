@@ -66,9 +66,11 @@ const countProviders = {
 const providers = { ...countProviders, hotmail: "Outlook (personal)", microsoft365: "Outlook (work or school)" };
 const mailboxName = m => m.name || providers[m.provider];
 const mailboxById = id => state?.mailboxes.find(m => m.account_id === id);
-const taskMailbox = t => t.account_id
-  ? mailboxById(t.account_id)?.name || "Disconnected mailbox"
-  : t.provider === "any" ? "All personal mailboxes" : providers[t.provider];
+function taskMailbox(t) {
+  if (t.account_id) return mailboxById(t.account_id)?.name || "Disconnected mailbox";
+  if (t.provider === "any") return "All personal mailboxes";
+  return t.bind_on_connect ? "Waiting for " + providers[t.provider] : providers[t.provider] + " · Choose a mailbox";
+}
 const mailboxTarget = m => ({ accountId: m.account_id, provider: m.provider });
 const cadence = {
   manual: "On demand",

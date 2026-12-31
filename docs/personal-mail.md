@@ -148,7 +148,7 @@ Recovery limits, consistent with [ADR 0005](decisions/0005-zero-access-review-st
 
 ### Connect from the account dashboard
 
-**Release candidate.** Back up the installation, stop existing services, and apply migration 054 with `npm run mailbox:up` before starting the updated dashboard and watcher. Keep the dashboard and workers on the same revision. Older workers assume only one account per provider. Existing mailbox IDs, sync checkpoints and grants stay in place.
+**Release candidate.** Back up the installation, stop existing services, and apply migrations through 055 with `npm run mailbox:up` before starting the updated dashboard and watcher. Keep the dashboard and workers on the same revision. Older workers assume only one account per provider. Existing mailbox IDs, sync checkpoints and grants stay in place.
 
 Use web OAuth for sign-in from other devices. For local Gmail with an existing desktop client, see [desktop reconnection](#reconnect-gmail-with-a-desktop-registration). In `.secrets/mailbox/providers.env`, set each provider's values from the same registration. Existing installations can add these names manually. Restart the dashboard and watcher after editing. Keep the secrets on the server.
 
@@ -167,6 +167,8 @@ Register the full redirect URI by appending the path to the exact dashboard orig
 
 Repeat **Add connection** for more accounts, including another account with the same provider. New connections do not gain access through an existing app or Action Items grant. Personal count tasks retain the selected mailbox after disconnect. You can still rename or pause a task. Choose another mailbox explicitly to resume counting. **All personal mailboxes** includes future personal connections. Work accounts stay outside those counts.
 
+If a personal count task shows **Choose a mailbox** after upgrading, open **Custom tasks → Edit**, select the intended mailbox and choose **Save task**. Older versions kept only the provider name. If no account was connected at upgrade, Semality cannot tell whether the task previously used a different mailbox. Scheduled runs report no mailbox until you make a selection. If you create a task for Gmail before connecting an account, **Waiting for Gmail** means the task will use the first Gmail mailbox you connect. The same rule applies to personal Outlook accounts.
+
 ### Reconnect Gmail with a desktop registration
 
 On the computer running Semality, open the account dashboard in a browser. Keep the matching [Google desktop client](#publisher-and-administrator-setup) values in `GMAIL_CLIENT_ID` and `GMAIL_CLIENT_SECRET`. When both web settings are absent, **Add connection → Gmail** offers desktop sign-in. A partial web configuration needs correction before sign-in. A complete web registration takes precedence.
@@ -181,7 +183,7 @@ If a revoked or expired refresh grant already removed the local mailbox, reconne
 
 **Pilot candidate under review.** Use an organization-approved Exchange Online test mailbox in Microsoft's global cloud. Confirm that the organization permits read access, local processing, the selected inference destination, retention and backups. The model can see selected text after best-effort redaction. A Web app registration alone does not establish that approval.
 
-1. Back up the installation, then [start the local services](#start-the-local-services) on the reviewed build. `npm run mailbox:up` applies the database migrations. The candidate requires migration 054 and `DASHBOARD_MODE=accounts`. Verify the HTTPS dashboard and the configured `DASHBOARD_ORIGIN` before consent.
+1. Back up the installation, then [start the local services](#start-the-local-services) on the reviewed build. `npm run mailbox:up` applies the database migrations. The candidate requires migrations through 055 and `DASHBOARD_MODE=accounts`. Verify the HTTPS dashboard and the configured `DASHBOARD_ORIGIN` before consent.
 2. In the [Microsoft Entra admin center](https://entra.microsoft.com/), open **Entra ID → App registrations → New registration** in the mailbox directory. Choose **Accounts in this organizational directory only**. Use a dedicated registration for this pilot. [Register an app](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app)
 3. Under **Authentication**, add a **Web** redirect using the exact dashboard origin and `/api/account/oauth/microsoft365/callback`. For a dashboard at `https://mail.example.org`, enter `https://mail.example.org/api/account/oauth/microsoft365/callback`. Keep the personal Outlook.com callback on its own registration. [Configure a redirect](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri)
 4. Under **API permissions**, choose **Microsoft Graph → Delegated permissions → Mail.Read**. Remove unrelated permissions such as the default `User.Read` from this dedicated app. Semality requests [offline access](https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc#the-offline_access-scope) during sign-in. Follow the directory's consent policy. The connector needs no send, write, shared-mail or application permission. [Delegated Mail.Read](https://learn.microsoft.com/en-us/graph/permissions-reference#mailread)
