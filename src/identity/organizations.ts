@@ -595,9 +595,10 @@ export const mySharedSources = (caller: Principal) =>
       orgName: string;
       taskId: string;
       taskName: string;
+      accountId: string;
       provider: string;
     }>`SELECT s.org_id AS "orgId",o.name AS "orgName",s.task_id AS "taskId",
-    t.name AS "taskName",t.provider FROM org_task_sources s
+    t.name AS "taskName",s.account_id AS "accountId",t.provider FROM org_task_sources s
     JOIN organizations o ON o.id=s.org_id
     JOIN workspace_tasks t ON (t.tenant_id,t.id)=(s.org_id,s.task_id)
     WHERE s.source_user_id=${caller.id} ORDER BY o.name,t.name`;

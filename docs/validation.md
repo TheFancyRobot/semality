@@ -280,7 +280,18 @@ A local axe-core 4.14.1 check in Chromium found no violations for the selected W
 
 ### Managed browser onboarding
 
-Run `node --test --test-name-pattern='managed onboarding' scripts/accounts-browser.test.ts` with Playwright Chromium installed. Five fresh Chromium 151.0.7922.34 profiles on the M2 Max used an invitation, account and review-key enrollment, a simulated denial and retry, browser consent, one synthetic Gmail message, manual sync and an explicit Action Items grant. The test opens the request, checks the exact evidence and verifies the original link without following it. It reports durations and counts only.
+**Multiple connections candidate, December 30, 2026.** The following checks use fictional mail and simulated provider responses. No live Google or Microsoft consent was exercised.
+
+- `node --test --test-name-pattern='managed onboarding' scripts/accounts-browser.test.ts` covers web Gmail, desktop Gmail, personal Outlook and work Outlook in Chromium. Separate runs passed in Firefox and WebKit. The desktop test uses an HTTPS dashboard and Semality's actual temporary loopback listener. Each case declines consent, retries in the same tab, grants Action Items access, syncs and opens the first cited review. The test checks the original link without following it.
+- `npm run test:dashboard-ui` checks keyboard selection and focus return, two named Gmail cards, a long name, both themes and widths down to 320 pixels. Pausing, approving and removing one connection leaves its sibling available. The test selects the long name in Action Items and checks that the filter stays within the conversation header. The two-card scenario passed in Chromium, Firefox and WebKit.
+- `node --test test/web-oauth.test.ts test/mailbox-watch.test.ts test/workspace.test.ts test/application-grants.test.ts` checks duplicate and mismatched identities, personal and work Outlook siblings, the desktop callback, per-account grants, manual imports, independent polling and single-mailbox counts. The indexed Tasks browser test switches inboxes during a pending preview, discards the outdated labels and checks the saved account ID. The dashboard tests preserve an open draft through a rename and allow editing a task after disconnect.
+- `npm run test:accounts-native` applies migrations 054 and 055 to a populated PostgreSQL installation, checks task ownership and exercises independent revocation for two work mailboxes. A Gmail task disconnected before upgrade reports no mailbox on its next scheduled run. A new task saved concurrently with the first connection gets that mailbox. The browser test checks the selection prompt and explicitly assigns the old task. A rename and an older client compete for the same label in two transactions. Exactly one succeeds. The existing sign-out race still rejects a connection when sign-out wins.
+
+For live qualification, verify the configured registration on the computer running Semality. Check denial and retry, a fresh import, subsequent refresh, an owner-approved review with a citation, and the other account's folder settings and grants after a change. Record outcomes without mailbox names, callback URLs or mail content.
+
+#### Earlier web consent timings
+
+Five fresh Chromium 151.0.7922.34 profiles on the M2 Max used an invitation, account and review-key enrollment, a simulated denial and retry, browser consent, one synthetic Gmail message, manual sync and an explicit Action Items grant. These measurements predate the same-tab flow.
 
 | Automated interval | Median | Range |
 |---|---:|---:|
@@ -288,7 +299,7 @@ Run `node --test --test-name-pattern='managed onboarding' scripts/accounts-brows
 | Provider approval through opening cited evidence | 644 ms | 615–665 ms |
 | Whole flow including denial and retry | 2,115 ms | 2,079–2,138 ms |
 
-The first run with five-second polling took 5,474 ms from approval to evidence. The candidate also signals the waiting tab to reread mailbox state after the callback. The simulated provider, deterministic assessment and automated clicks exclude installation, real provider latency, model startup and human decision time. This exercise does not establish a live five-minute pilot result.
+The first run with five-second polling took 5,474 ms from approval to evidence. The earlier version signaled the waiting tab to reread mailbox state after the callback. The simulated provider, deterministic assessment and automated clicks exclude installation, real provider latency, model startup and human decision time. This exercise does not establish a live five-minute pilot result.
 
 `npm run test:accounts` checks both start routes, localized Gmail and Outlook Inbox IDs, web refresh, refusal of excess scope, missing credentials, denial, callback replay, expiry during exchange and sign-out. `npm run test:accounts-native` races the final write against a concurrent sign-out in PostgreSQL. The connection stays absent when sign-out wins.
 

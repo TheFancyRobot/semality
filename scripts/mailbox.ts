@@ -19,7 +19,7 @@ import {
 } from "../src/mailbox-sync.ts";
 import type { Provider } from "../src/providers/oauth.ts";
 import { parseIdentityConfig } from "../src/identity/auth.ts";
-import { retryDelay, safeError, watchAccounts } from "./mailbox-watch.ts";
+import { safeError, watchAccounts } from "./mailbox-watch.ts";
 import {
   type FolderOptions,
   folderChooser,
@@ -59,7 +59,7 @@ const accountsMode = (() => {
 const option = options[0];
 const known = (p: unknown): p is Provider => p === "gmail" || p === "hotmail";
 // Snapshot just the OAuth client settings for each poll.
-const poll = (provider: Provider) =>
+const poll = (provider: Provider, accountId: string) =>
   Effect.gen(function* () {
     const clients = yield* Effect.tryPromise({
       try: async () =>
@@ -82,7 +82,7 @@ const poll = (provider: Provider) =>
     ]) {
       if (key in clients) env[key] = clients[key];
     }
-    return yield* syncMailbox(provider).pipe(
+    return yield* syncMailbox({ provider, accountId }).pipe(
       Effect.provideService(
         ConfigProvider.ConfigProvider,
         ConfigProvider.fromEnvRecord(env),
@@ -107,25 +107,11 @@ const program = ({
     } else if (command === "status" && !provider) {
       console.log(yield* redactionNotice);
       const accounts = yield* mailboxStatus;
-      if (accounts.length) console.table(accounts);
+      if (accounts.length) console.table(accounts.map(({ name, ...status }) => status));
       else console.log("No mailboxes connected.");
-    } else if (command === "watch" && accountsMode) {
-      yield* watchAccounts(poll);
     } else if (command === "watch" && !provider) {
-      // Legacy watch stays available only with an explicit legacy-local mode.
-      yield* ensureOwner;
-      // A slow initial import or unavailable provider must not stall its sibling.
-      yield* Effect.forEach(
-        ["gmail", "hotmail"] as const,
-        (p) =>
-          Effect.forever(
-            Effect.gen(function* () {
-              const delay = retryDelay(p, yield* Effect.exit(poll(p)));
-              yield* Effect.sleep(delay * 1000);
-            }),
-          ),
-        { concurrency: 2, discard: true },
-      );
+      if (!accountsMode) yield* ensureOwner;
+      yield* watchAccounts(poll, !accountsMode);
     } else if (known(provider) && command === "history" && history) {
       if (history.kind === "show") {
         console.log(
@@ -328,7 +314,9 @@ try {
   if (abort.signal.aborted) process.exitCode = 130;
   else if (Exit.isFailure(result)) {
     const code = safeError(Cause.squash(result.cause));
-    if (code === "gmail_app_secret_required") {
+    if (code === "choose_mailbox") {
+      console.error("Multiple accounts use this provider. Choose a connection in the Integrations dashboard.");
+    } else if (code === "gmail_app_secret_required") {
       console.error(
         "Set GMAIL_CLIENT_SECRET to the matching Google desktop client secret in .secrets/mailbox/providers.env, then retry sign-in.",
       );

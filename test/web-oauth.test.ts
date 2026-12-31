@@ -42,8 +42,8 @@ async function setup(t: TestContext, environment: Record<string, string> = env) 
     const sql = yield* SqlClient.SqlClient;
     return yield* sql`SELECT provider, oauth_client_kind FROM mailbox_connections ORDER BY provider`;
   }));
-  const start = async (provider: Provider, path = actions) => {
-    const reply = await post(path, provider);
+  const start = async (provider: Provider, path = actions, name?: string) => {
+    const reply = await demo.call("POST", path, { action: "mailbox.connect", provider, name }, cookie);
     const data = await reply.json();
     assert.equal(reply.status, 200, JSON.stringify(data));
     const url = new URL(data.url);
@@ -72,7 +72,7 @@ async function setup(t: TestContext, environment: Record<string, string> = env) 
   const real = fetch;
   const requests: URLSearchParams[] = [];
   const reads: string[] = [];
-  const behavior = { extraScope: false, hide: false, tokenError: "", suberror: "", exchange: async () => {} };
+  const behavior = { gmail: "one@example.test", legacyGmail: "", inbox: "AZ+7==", extraScope: false, hide: false, tokenError: "", suberror: "", exchange: async () => {} };
   t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
     const url = new URL(input);
     if (url.origin === demo.origin) return real(input, init);
@@ -86,18 +86,21 @@ async function setup(t: TestContext, environment: Record<string, string> = env) 
       await behavior.exchange();
       if (behavior.tokenError) return Response.json({ error: behavior.tokenError, suberror: behavior.suberror, error_description: "private-marker" }, { status: 400 });
       return Response.json({
-        access_token: "token", token_type: "Bearer", refresh_token: "refresh",
+        access_token: behavior.legacyGmail && params.get("grant_type") === "refresh_token" ? "legacy" : "token", token_type: "Bearer", refresh_token: "refresh",
         scope: (url.hostname === "oauth2.googleapis.com" ? gmail : outlook) + (behavior.extraScope ? " Mail.Send" : ""),
       });
     }
     const headers = new Headers(init?.headers);
-    assert.equal(headers.get("Authorization"), "Bearer token");
+    const legacy = behavior.legacyGmail && headers.get("Authorization") === "Bearer legacy";
+    if (!legacy) assert.equal(headers.get("Authorization"), "Bearer token");
     reads.push(url.pathname);
     if (url.href.startsWith("https://gmail.googleapis.com/gmail/v1/users/me/labels?"))
       return Response.json({ labels: [{ id: "custom", name: "Inbox" }, ...behavior.hide ? [] : [{ id: "INBOX", name: "Boîte de réception" }]] });
+    if (url.href === "https://gmail.googleapis.com/gmail/v1/users/me/profile?fields=emailAddress")
+      return Response.json({ emailAddress: legacy ? behavior.legacyGmail : behavior.gmail });
     assert.equal(url.origin, "https://graph.microsoft.com");
     assert.equal(headers.get("Prefer"), 'IdType="ImmutableId"');
-    const folder = { id: "AZ+7==", displayName: "Posteingang", isHidden: behavior.hide };
+    const folder = { id: behavior.inbox, displayName: "Posteingang", isHidden: behavior.hide };
     if (url.pathname.endsWith("/inbox")) return Response.json(folder);
     if (url.pathname.endsWith("/mailFolders"))
       return Response.json({ value: [folder, { id: "custom", displayName: "Inbox", isHidden: false }]
@@ -106,7 +109,7 @@ async function setup(t: TestContext, environment: Record<string, string> = env) 
       return Response.json({ id: url.pathname.split("/").at(-1) });
     throw Error("Unexpected request");
   });
-  return { demo, start, post, state, saved, cookie, requests, reads, behavior };
+  return { demo, start, post, state, saved, cookie, requests, reads, behavior, real };
 }
 
 test("both dashboard routes bind consent, select the provider's localized Inbox and refresh as web clients", async t => {
@@ -163,6 +166,170 @@ test("a missing or partial web registration never launches a desktop connection"
   }
   assert.equal((await post(connect, "gmail", "mailbox.sync")).status, 400);
   assert.deepEqual((await state()).connections, {});
+});
+
+const connected = success + "?connected=1";
+const desktopEnv = { GMAIL_CLIENT_ID: "desktop-google", GMAIL_CLIENT_SECRET: "desktop-secret" };
+
+test("desktop Gmail requires a local start and the signed-in browser, then refreshes with the desktop app", async t => {
+  const { demo, cookie, state, real, requests, saved, post } = await setup(t, desktopEnv);
+  const begin = () => demo.call("POST", actions, { action: "mailbox.connect", provider: "gmail",
+    name: "My inbox", desktop: true }, cookie);
+  const local = (url: string) => real(url, { redirect: "manual", signal: AbortSignal.timeout(2000) });
+  assert.equal((await state()).gmailDesktop, true);
+  const replaced = await (await begin()).json();
+  const reply = await begin();
+  const binding = demo.cookieOf(reply);
+  await assert.rejects(local(replaced.url));
+  const { url } = await reply.json();
+  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/start\/[\w-]{43}$/);
+  const launch = await local(url);
+  assert.equal(launch.status, 303);
+  assert.equal(launch.headers.get("referrer-policy"), "no-referrer");
+  assert.equal((await local(url)).status, 404);
+  const google = new URL(launch.headers.get("location")!);
+  assert.equal(google.origin, "https://accounts.google.com");
+  const params = google.searchParams;
+  assert.equal(params.get("client_id"), desktopEnv.GMAIL_CLIENT_ID);
+  assert.equal(params.get("scope"), gmail);
+  assert.equal(params.get("access_type"), "offline");
+  assert.equal(params.get("prompt"), "select_account consent");
+  assert.equal(params.get("code_challenge_method"), "S256");
+  assert.equal(params.has("client_secret"), false);
+  const redirect = params.get("redirect_uri")!;
+  assert.equal(redirect, new URL(url).origin + "/");
+  const stateParam = "state=" + params.get("state");
+  const path = "/api/account/oauth/gmail/callback";
+  const callback = (query: string, browser = binding) => demo.call("GET", path + "?" + query, undefined, browser);
+  assert.equal((await callback(stateParam + "&code=wrong")).headers.get("location"), failed);
+  for (const query of ["state=wrong&code=wrong", stateParam + "&code=a&code=b", stateParam + "&error=denied&code=a"])
+    assert.equal((await local(redirect + "?" + query)).status, 400);
+  const returned = await local(redirect + "?" + stateParam + "&code=fake-code");
+  assert.equal(returned.status, 303);
+  assert.equal(returned.headers.get("cache-control"), "no-store");
+  const ticket = new URL(returned.headers.get("location")!);
+  assert.equal(ticket.origin + ticket.pathname, demo.origin + path);
+  assert.match(ticket.search, /^\?desktop=[\w-]{43}$/);
+  const query = ticket.search.slice(1);
+  assert.equal((await callback(query, cookie)).headers.get("location"), failed);
+  assert.equal((await callback(query + "&code=other")).headers.get("location"), failed);
+  assert.equal(requests.length, 0);
+  assert.equal((await callback(query)).headers.get("location"), connected);
+  assert.equal((await callback(query)).headers.get("location"), failed);
+  await assert.rejects(local(url));
+  assert.deepEqual(await saved(), [{ provider: "gmail", oauth_client_kind: "native" }]);
+  const current = await state();
+  assert.equal(current.mailboxes[0].name, "My inbox");
+  assert.doesNotMatch(JSON.stringify(current), /desktop-secret|example\.test|fake-code/);
+  assert.equal((await post(actions, "gmail", "mailbox.scope")).status, 200);
+  assert.deepEqual(requests.map(p => p.get("grant_type")), ["authorization_code", "refresh_token"]);
+  assert.equal(requests[0].get("redirect_uri"), redirect);
+  assert.equal(requests[0].get("code"), "fake-code");
+  assert.equal(createHash("sha256").update(requests[0].get("code_verifier")!).digest("base64url"), params.get("code_challenge"));
+  for (const request of requests) {
+    assert.equal(request.get("client_id"), desktopEnv.GMAIL_CLIENT_ID);
+    assert.equal(request.get("client_secret"), desktopEnv.GMAIL_CLIENT_SECRET);
+  }
+});
+
+test("desktop consent denial and logout release the listener and leave no grant", async t => {
+  const { demo, cookie, real, requests, saved } = await setup(t, desktopEnv);
+  const begin = (provider = "gmail") => demo.call("POST", actions,
+    { action: "mailbox.connect", provider, name: "Mail", desktop: true }, cookie);
+  assert.equal((await begin("microsoft365")).status, 400);
+  const response = await begin(), { url } = await response.json();
+  const google = new URL((await real(url, { redirect: "manual" })).headers.get("location")!);
+  const denied = google.searchParams.get("redirect_uri") + "?error=access_denied&state=" + google.searchParams.get("state");
+  const ticket = new URL((await real(denied, { redirect: "manual" })).headers.get("location")!);
+  const result = await demo.call("GET", ticket.pathname + ticket.search, undefined, demo.cookieOf(response));
+  assert.equal(result.headers.get("location"), failed);
+  const retry = await (await begin()).json();
+  assert.equal((await demo.call("POST", "/api/account/logout", {}, cookie)).status, 200);
+  await assert.rejects(real(retry.url, { redirect: "manual" }));
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await saved(), []);
+});
+
+test("a partial web configuration never enables the desktop path", async t => {
+  const { demo, cookie, state } = await setup(t, { ...desktopEnv, GMAIL_WEB_CLIENT_ID: "incomplete" });
+  assert.equal((await state()).gmailDesktop, false);
+  assert.equal((await demo.call("POST", actions,
+    { action: "mailbox.connect", provider: "gmail", desktop: true }, cookie)).status, 503);
+});
+
+test("two Gmail connections keep separate grants, settings and revocation across a legacy upgrade", async t => {
+  const { demo, start, cookie, state, behavior } = await setup(t);
+  const act = (action: string, fields: Record<string, unknown>) => demo.call("POST", actions, { action, ...fields }, cookie);
+  const connect = (name?: string) => start("gmail", actions, name).then(flow => flow.callback());
+  assert.equal(await connect(), success);
+  const first = (await state()).mailboxes[0].account_id;
+  assert.equal((await act("review.grant", { providers: ["gmail"] })).status, 200);
+  assert.equal(await connect("Duplicate"), success + "?error=duplicate");
+  behavior.legacyGmail = behavior.gmail;
+  behavior.gmail = "two@example.test";
+  assert.equal(await connect("Family"), connected);
+  const mailboxes = await state();
+  const second = mailboxes.mailboxes.find((m: { name: string }) => m.name === "Family").account_id;
+  assert.equal(mailboxes.mailboxes.length, 2);
+  assert.notEqual(first, second);
+  assert.deepEqual(mailboxes.reviewAccounts, [first]);
+  const family = { provider: "gmail", accountId: second };
+  assert.equal((await act("mailbox.connect", { provider: "gmail", name: " gmail " })).status, 409);
+  assert.equal((await act("mailbox.connect", { provider: "gmail", name: " FAMILY " })).status, 409);
+  for (const name of ["", "bad\nname", "a".repeat(65), "bad\u202ename"])
+    assert.equal((await act("mailbox.connect", { provider: "gmail", name })).status, 400);
+  assert.equal((await act("mailbox.disconnect", { provider: "gmail" })).status, 409);
+  assert.equal((await act("mailbox.scope", { provider: "hotmail", accountId: second })).status, 404);
+  assert.equal((await act("review.grant", { providers: ["gmail"] })).status, 404);
+  assert.equal((await act("review.grant", { providers: ["gmail"], accountIds: [second] })).status, 400);
+  assert.deepEqual((await state()).reviewAccounts, [first]);
+  assert.equal((await act("review.grant", { accountIds: [second] })).status, 200);
+  assert.deepEqual((await state()).reviewAccounts, [second]);
+  const scope = await (await act("mailbox.scope", family)).json();
+  const edit = { ...family, selection: scope.selection, version: scope.version, since: scope.since, name: "FAMILY" };
+  assert.equal((await act("mailbox.scope.save", { ...edit, name: "Gmail" })).status, 409);
+  assert.equal((await act("mailbox.scope.save", edit)).status, 200);
+  assert.equal((await act("mailbox.scope.save", { ...edit, selection: [] })).status, 409);
+  const renamed = await (await act("mailbox.scope", family)).json();
+  assert.equal(renamed.name, "FAMILY");
+  assert.equal((await act("mailbox.scope.save", { ...edit, version: renamed.version, selection: [] })).status, 200);
+  const after = await state();
+  assert.equal(after.mailboxes.find((m: {account_id:string}) => m.account_id === second).sync_state, "paused");
+  assert.notEqual(after.mailboxes.find((m: {account_id:string}) => m.account_id === first).sync_state, "paused");
+  const rows = await demo.run(Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql`SELECT name_box,source_key FROM mailbox_connections`;
+  }));
+  assert.doesNotMatch(JSON.stringify(rows), /family|example\.test/i);
+  assert.equal(new Set(rows.map(r => r.source_key)).size, 2);
+  assert.ok(rows.every(r => r.source_key));
+  assert.equal((await act("mailbox.disconnect", { ...family, accountId: first })).status, 200);
+  assert.deepEqual((await state()).reviewAccounts, [second]);
+  assert.equal((await state()).mailboxes[0].account_id, second);
+  assert.equal((await act("mailbox.disconnect", family)).status, 200);
+  assert.deepEqual((await state()).reviewAccounts, []);
+});
+
+test("each Outlook account type allows multiple Inboxes without sharing review permission", async t => {
+  const { demo, start, cookie, state, behavior } = await setup(t);
+  for (const provider of ["hotmail", "microsoft365"] as const) {
+    const add = (label: string) => start(provider, actions, provider + label).then(flow => flow.callback());
+    behavior.inbox = "inbox-1";
+    assert.equal(await add(" one"), connected);
+    assert.equal(await add(" duplicate"), success + "?error=duplicate");
+    behavior.inbox = "inbox-2";
+    assert.equal(await add(" two"), connected);
+  }
+  const before = await state();
+  assert.equal(before.mailboxes.length, 4);
+  const work = before.mailboxes.find((m: { name: string }) => m.name === "microsoft365 one");
+  const grant = (accountIds: string[]) => demo.call("POST", actions, { action: "review.grant", accountIds }, cookie);
+  assert.equal((await grant([work.account_id])).status, 200);
+  const after = await state();
+  assert.deepEqual(after.reviewAccounts, [work.account_id]);
+  assert.equal(after.mailboxes.find((m: {name:string}) => m.name === "microsoft365 two").sync_state, "awaiting_access");
+  assert.equal((await grant(before.mailboxes.map((m: {account_id:string}) => m.account_id))).status, 200);
+  assert.equal((await state()).reviewAccounts.length, 4);
 });
 
 test("denial, supersession, a broader grant and an unavailable Inbox never link a mailbox", async t => {

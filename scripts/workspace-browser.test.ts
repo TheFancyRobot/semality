@@ -1,8 +1,106 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import { SqlClient } from "effect/sql";
 import { chromium } from "playwright";
 import { openDashboardDemo } from "./dashboard-demo.ts";
+
+test("two Gmail cards keep their names and grants separate on desktop and mobile", { timeout: 30_000 }, async t => {
+  const demo = await openDashboardDemo(0, { background: false, fixtureAttention: true });
+  t.after(demo.close);
+  // Simulate a count task whose previous mailbox was absent at upgrade.
+  await demo.run(SqlClient.SqlClient.use(db => db`UPDATE workspace_tasks SET account_id=NULL WHERE id=${demo.task.id}`));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ colorScheme: "dark" });
+  page.setDefaultTimeout(6000);
+  await page.goto("http://127.0.0.1:" + demo.port + "/dashboard/integrations");
+  const add = page.getByRole("button", {name: "Add connection", exact: true});
+  const dialog = page.getByRole("dialog");
+  await add.focus();
+  await page.keyboard.press("Enter");
+  await dialog.getByRole("radio", {name: "Gmail"}).waitFor();
+  await page.keyboard.press("ArrowRight");
+  assert.ok(await dialog.getByRole("radio", {name: "Outlook"}).isChecked());
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => (document.activeElement as HTMLElement).dataset.act === "connect");
+  await add.click();
+  assert.equal(await dialog.getByLabel("Connection name").inputValue(), "Gmail 2");
+  await dialog.getByLabel("Connection name").fill("Billing");
+  await dialog.getByRole("button", {name: "Add connection"}).click();
+  const card = (name: string) => page.getByRole("article", { name, exact: true });
+  await card("Billing").waitFor();
+  await card("Gmail").waitFor();
+  assert.equal(await page.getByRole("article").count(), 2);
+  assert.equal(await page.getByText("Disconnected", {exact: true}).count(), 0);
+  await card("Billing").getByRole("button", {name: "Configure"}).click();
+  const label = "Billing " + "X".repeat(56);
+  await dialog.getByLabel("Connection name").fill(label);
+  await dialog.getByLabel("Folders to sync").selectOption("paused");
+  await dialog.getByRole("button", {name: "Save mailbox scope"}).click();
+  await card(label).getByText("Paused", {exact: true}).waitFor();
+  assert.equal(await card("Gmail").getByText("Paused", {exact: true}).count(), 0);
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 812 });
+    await page.emulateMedia({ colorScheme: width === 390 ? "light" : "dark" });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.ok(await card(label).evaluate(el => el.scrollWidth <= el.clientWidth));
+  }
+  await page.getByRole("navigation").getByRole("link", { name: "Workspace settings" }).click();
+  assert.ok(await page.getByRole("checkbox", { name: "Gmail", exact: true }).isChecked());
+  const billing = page.getByRole("checkbox", { name: label });
+  assert.equal(await billing.isChecked(), false);
+  await billing.check();
+  await page.getByRole("button", {name: "Save mailbox access"}).click();
+  await dialog.getByRole("button", { name: "Update access" }).click();
+  await page.getByText("Mailbox access updated.").waitFor();
+  await page.getByRole("navigation").getByRole("link", { name: "Action Items" }).click();
+  const review = page.locator("#review-pane"), scope = review.locator("#scope");
+  const pass = randomBytes(24).toString("base64url");
+  await review.getByLabel("Review passphrase", { exact: true }).fill(pass);
+  await review.getByLabel("Confirm passphrase").fill(pass);
+  await review.getByRole("button", { name: "Create encryption key" }).click();
+  await scope.selectOption({ label });
+  assert.deepEqual(new Set(await scope.locator("option").allTextContents()), new Set(["All mailboxes", "Gmail", label]));
+  await page.setViewportSize({ width: 320, height: 812 });
+  assert.ok(await scope.evaluate(el => el.getBoundingClientRect().right <= el.closest(".queue-head")!.getBoundingClientRect().right));
+  await page.setViewportSize({ width: 1280, height: 812 });
+  await page.getByRole("link", { name: "Integrations" }).click();
+  await card(label).getByRole("button", {name: "Configure"}).click();
+  await dialog.getByLabel("Connection name").fill("Household");
+  await dialog.getByRole("button", {name: "Save mailbox scope"}).click();
+  await card("Household").waitFor();
+  await page.getByRole("navigation").getByRole("link", { name: "Action Items" }).click();
+  assert.equal(await scope.locator("option:checked").innerText(), "Household");
+  await page.getByRole("link", { name: "Custom tasks" }).click();
+  const previous = page.locator(".row").filter({ hasText: "Unread this week" });
+  await previous.getByText(/Gmail · Choose a mailbox/).waitFor();
+  await previous.getByRole("button", {name: "Edit"}).click();
+  const mailbox = dialog.getByRole("combobox", {name: "Mailbox", exact: true});
+  assert.equal(await mailbox.inputValue(), "gmail");
+  await mailbox.selectOption({label: "Gmail"});
+  await dialog.getByRole("button", {name: "Save task"}).click();
+  await previous.getByText(/Gmail · Last 7 days/).waitFor();
+  await page.getByRole("button", { name: "Create task" }).click();
+  await dialog.getByLabel("Task name").fill("Household count");
+  await dialog.getByRole("combobox", {name: "Mailbox", exact: true}).selectOption({label: "Household"});
+  await dialog.getByRole("button", {name: "Create task"}).click();
+  await page.getByText("Household count", {exact: true}).waitFor();
+  await page.getByRole("link", { name: "Integrations" }).click();
+  await card("Household").getByRole("button", {name: "Disconnect"}).click();
+  await dialog.getByRole("button", { name: "Disconnect mailbox" }).click();
+  await card("Household").waitFor({ state: "detached" });
+  await card("Gmail").waitFor();
+  await add.waitFor();
+  await page.getByRole("link", { name: "Custom tasks" }).click();
+  await page.locator(".row").filter({hasText: "Household count"}).getByRole("button", {name: "Edit"}).click();
+  await dialog.getByLabel("Task name").fill("Old household count");
+  await dialog.getByLabel("Task enabled").uncheck();
+  await dialog.getByRole("button", {name: "Save task"}).click();
+  const changed = page.locator(".row").filter({hasText: "Old household count"});
+  await changed.getByText("Paused").waitFor();
+  await changed.getByText(/Disconnected mailbox/).waitFor();
+});
 
 test("Action Items resumes its periodic refresh after expiry interrupts a hidden panel", {timeout:45_000}, async t => {
   const demo = await openDashboardDemo(0, {fixtureAttention:true});
@@ -180,7 +278,7 @@ test(
     await dlg.getByLabel("Messages to count").selectOption("unread");
     await dlg
       .getByRole("combobox", { name: "Mailbox", exact: true })
-      .selectOption("gmail");
+      .selectOption({ label: "Gmail" });
     await dlg.getByRole("button", { name: "Create task" }).click();
     const myTask = within("Unread studio messages");
     await myTask.getByRole("button", { name: "Run now" }).click();
@@ -189,8 +287,14 @@ test(
       .filter({ hasText: "Unread studio messages" })
       .getByText(/^3 matches/)
       .waitFor();
+    await go("Integrations");
+    await page.getByRole("article", { name: "Gmail", exact: true }).getByRole("button", {name: "Configure"}).click();
+    await dlg.getByLabel("Connection name").fill("Editorial");
+    await dlg.getByRole("button", {name: "Save mailbox scope"}).click();
+    await page.getByRole("article", { name: "Editorial" }).waitFor();
     await go("Action Items");
     assert.equal(await draft.inputValue(), "A fictional reply draft.");
+    assert.equal(await reader.locator(".reader-meta [data-mailbox]").innerText(), "Editorial");
     await review
       .getByRole("button", { name: "Lock Action Items", exact: true })
       .click();
@@ -227,11 +331,14 @@ test(
       .waitFor();
     await dlg.getByRole("button", { name: "Done" }).click();
     await go("Integrations");
-    await page.getByRole("button", { name: "Connect Outlook.com" }).click();
+    await page.getByRole("button", { name: "Add connection" }).click();
+    await dlg.getByRole("radio", { name: "Outlook" }).check();
+    await dlg.getByLabel("Connection name").fill("Studio mail");
+    await dlg.getByRole("button", { name: "Add connection" }).click();
     const outlook = page
       .getByRole("article")
       .filter({
-        has: page.getByRole("heading", { name: "Outlook.com", exact: true }),
+        has: page.getByRole("heading", { name: "Studio mail", exact: true }),
       });
     // The first background sync changes the folder version. Wait for it
     // before simulating a failed manual sync and editing this mailbox.
@@ -241,7 +348,7 @@ test(
     }), { times: 1 });
     await outlook.getByRole("button", { name: "Sync now" }).click();
     const notice = page.locator("#notice");
-    await notice.getByText("Outlook.com sync didn’t finish").waitFor();
+    await notice.getByText("Studio mail sync didn’t finish").waitFor();
     assert.match(await notice.innerText(), /reviewing mail for Action Items/);
     assert.equal(await notice.getByRole("link").count(), 0);
     await notice.getByRole("button", { name: "Dismiss notification" }).click();
@@ -256,7 +363,7 @@ test(
     await page.getByLabel("Workspace name").fill("Field studio");
     await page.getByRole("button", { name: "Save workspace" }).click();
     await page.locator("#workspace-name").getByText("Field studio").waitFor();
-    await page.getByRole("checkbox", { name: "Outlook.com" }).check();
+    await page.getByRole("checkbox", { name: "Studio mail" }).check();
     await page.getByRole("button", { name: "Save mailbox access" }).click();
     await dlg.getByRole("button", { name: "Update access" }).click();
     await dlg.waitFor({ state: "hidden" });
@@ -295,7 +402,7 @@ test(
       .getByRole("button", { name: "Disconnect", exact: true })
       .click();
     await dlg.getByRole("button", { name: "Disconnect mailbox" }).click();
-    await page.getByRole("button", { name: "Connect Outlook.com" }).waitFor();
+    await outlook.waitFor({ state: "detached" });
     await go("Custom tasks");
     await myTask.getByRole("button", { name: "Edit", exact: true }).click();
     await dlg.getByLabel("Task enabled").uncheck();
@@ -367,7 +474,6 @@ for (const mode of ["shared", "personal"]) test(mode + " collector accepts an ap
   const { grantReview } = await import("../src/workspace/store.ts");
   const { Content } = await import("../src/services.ts");
   const { encrypt } = await import("../src/privacy.ts");
-  const { SqlClient } = await import("effect/sql");
   const provider = mode === "personal" ? "gmail" : "hotmail";
   if (mode === "personal") await demo.run(disconnectMailbox("gmail"));
   await demo.run(connectMailbox(provider, undefined, ["INBOX"], undefined, "indexed"));

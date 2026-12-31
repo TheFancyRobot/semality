@@ -24,17 +24,18 @@ export const rotateReviewCredential = (
   tenant: string,
   owner: string,
   action: "issue" | "revoke",
-  providers: readonly string[],
+  selection: readonly string[],
+  byAccount = false,
 ) =>
   Effect.gen(function* () {
     const db = yield* SqlClient.SqlClient;
     const digest = (input: string) =>
       createHash("sha256").update(input).digest("hex");
-    const allowed = [...new Set(providers)];
+    const allowed = [...new Set(selection)];
     if (
       action === "issue" &&
       (!allowed.length ||
-        allowed.some((p) => !mailboxProviders.some(provider => provider === p)))
+        (!byAccount && allowed.some((p) => !mailboxProviders.some(provider => provider === p))))
     )
       return yield* failure(400, "choose_connected_providers");
     return yield* db.withTransaction(
@@ -55,9 +56,10 @@ export const rotateReviewCredential = (
           collection_id: string;
         }>`
         SELECT c.provider,g.account_id,g.collection_id FROM mailbox_connections c
-        JOIN access_grants g USING (tenant_id,account_id)
-        WHERE c.tenant_id=${tenant} AND g.principal_id=${principal.id} AND g.read_messages AND c.provider IN ${db.in(allowed)}`;
-        if (new Set(grants.map((g) => g.provider)).size !== allowed.length)
+        JOIN access_grants g USING (tenant_id,account_id,collection_id)
+        WHERE c.tenant_id=${tenant} AND g.principal_id=${principal.id} AND g.read_messages
+        AND ${byAccount ? db`c.account_id IN ${db.in(allowed)}` : db`c.provider IN ${db.in(allowed)}`}`;
+        if (grants.length !== allowed.length || (!byAccount && new Set(grants.map(g => g.provider)).size !== allowed.length))
           return yield* failure(404, "mailbox_read_grant_unavailable");
         yield* db`INSERT INTO principals (tenant_id,id,token_hash) VALUES (${tenant},${app},${digest(credential)})
         ON CONFLICT (tenant_id,id) DO UPDATE SET token_hash=excluded.token_hash`;

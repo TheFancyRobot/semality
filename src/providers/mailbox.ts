@@ -911,6 +911,16 @@ const inventoryPage = (token: string, scan: Inventory, names: boolean) =>
       } satisfies Inventory,
     };
   });
+// Every Gmail inbox has the same label ID. Read only the profile field needed
+// to distinguish authorizations, under the existing gmail.readonly grant.
+export const gmailAddress = (accessToken: string) =>
+  get(gmailBase + "/profile?fields=emailAddress", accessToken).pipe(
+    Effect.flatMap(value => decode(Schema.Struct({
+      emailAddress: Schema.String.check(Schema.isBetweenLength(1, 512)),
+    }), value)),
+    Effect.map(profile => profile.emailAddress.toLowerCase()),
+  );
+
 export const listFolders = (
   provider: Provider,
   accessToken: string,

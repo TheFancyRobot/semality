@@ -63,7 +63,15 @@ const countProviders = {
   hotmail: "Outlook.com",
   any: "Gmail and Outlook.com",
 };
-const providers = { ...countProviders, microsoft365: "Microsoft 365" };
+const providers = { ...countProviders, hotmail: "Outlook (personal)", microsoft365: "Outlook (work or school)" };
+const mailboxName = m => m.name || providers[m.provider];
+const mailboxById = id => state?.mailboxes.find(m => m.account_id === id);
+function taskMailbox(t) {
+  if (t.account_id) return mailboxById(t.account_id)?.name || "Disconnected mailbox";
+  if (t.provider === "any") return "All personal mailboxes";
+  return t.bind_on_connect ? "Waiting for " + providers[t.provider] : providers[t.provider] + " · Choose a mailbox";
+}
+const mailboxTarget = m => ({ accountId: m.account_id, provider: m.provider });
 const cadence = {
   manual: "On demand",
   hourly: "Every hour",
@@ -133,7 +141,7 @@ const check = (name, value, text, checked = false) =>
   `<label class="check"><input type="checkbox" name="${name}" value="${escape(value)}" ${checked ? "checked" : ""}>${escape(text)}</label>`;
 const empty = (text) => `<p class="empty">${escape(text)}</p>`;
 const mark = (p) =>
-  `<span class="provider-mark ${p === "gmail" ? "google" : "outlook"}" aria-hidden="true">${p === "gmail" ? "M" : p === "microsoft365" ? "365" : "O"}</span>`;
+  `<span class="provider-mark ${p === "gmail" ? "google" : "outlook"}" aria-hidden="true">${p === "gmail" ? "M" : "O"}</span>`;
 const heading = (name, copy = "", action = "") =>
   `<header class="heading"><div><h1>${escape(name)}</h1>${copy ? `<p>${escape(copy)}</p>` : ""}</div>${action}</header>`;
 const section = (name, copy = "") =>
@@ -156,15 +164,15 @@ let state,
   refreshNumber = 0,
   noticeTimer,
   opener,
+  trigger,
   dialogSubmit,
-  consentProvider,
+  consent,
   accounts = false,
   session = null,
   orgId = null,
   kit = null,
   channel = null,
-  lastProbe = 0,
-  sourceScopes = null;
+  lastProbe = 0;
 // Per-view caches for account endpoints: undefined means not loaded yet, an
 // object with `failed` holds the last error code, anything else is the data.
 const data = {},
@@ -206,13 +214,13 @@ function syncSettingsLink(code) {
   if (session?.user?.role !== "superadmin" || !["chat_model_unconfigured", "attention_model_unavailable"].includes(code)) return "";
   return link("inference-models", "Model selections", "notice-link");
 }
-function syncFailureNotice(provider, err) {
+function syncFailureNotice(mailbox, err) {
   const notice = $("notice");
   clearTimeout(noticeTimer);
   const detail = syncFailureDetail(err);
   notice.innerHTML = `<div class="sync-notice">
     <span class="notice-icon">${icon("mail")}</span>
-    <div><strong>${escape(providers[provider])} sync didn’t finish</strong><p>${escape(detail)}</p>
+    <div><strong>${escape(mailboxName(mailbox))} sync didn’t finish</strong><p>${escape(detail)}</p>
       ${syncSettingsLink(err.code)}</div>
     <button type="button" class="notice-dismiss" aria-label="Dismiss notification">${icon("x")}</button></div>`;
   notice.querySelector("button").onclick = () => notice.replaceChildren();
@@ -233,6 +241,11 @@ const messages = {
   review_grant_required:
     "Enable Microsoft 365 in Workspace settings to start reviewing mail.",
   owner_session_required: "Your session ended. Sign in again.",
+  invalid_connection_name: "Enter a connection name of up to 64 characters.",
+  connection_name_taken: "Choose a different name. Another connection already uses that one.",
+  choose_mailbox: "Choose a connected mailbox and try again.",
+  already_connected: "This mailbox is already connected. Sign in with another account.",
+  gmail_desktop_unavailable: "Desktop sign-in is unavailable. Refresh Integrations and try again.",
   connection_in_progress: "Finish the current mailbox connection first.",
   invalid_history_start: "Choose today or an earlier date.",
   invalid_retention_days: "Enter a whole number from 1 to 36,500 or leave the field empty.",
@@ -503,12 +516,12 @@ function sidebar() {
       .join("");
 }
 function overview() {
-  const next = state.reviewProviders.length
+  const next = state.reviewAccounts.length
     ? "Open Action Items"
     : state.mailboxes.length
       ? "Set up Action Items"
       : "Connect a mailbox";
-  const where = state.reviewProviders.length
+  const where = state.reviewAccounts.length
     ? "review"
     : state.mailboxes.length
       ? "settings"
@@ -547,7 +560,7 @@ function overview() {
     `<article class="hero"><div><h2>Action Items</h2><p>${sample ? "Emails from the fictional studio mailbox that may need a reply, a decision, or a follow-up." : "Emails from your selected mailboxes that may need a reply, a decision, or a follow-up."}</p>${link(where, next + " →")}</div><div class="hero-art" aria-hidden="true"><i></i><i></i><i></i></div></article>
     <div class="stats">${stats.map(([p, name, count]) => `<a class="stat" href="${path(p)}" data-nav="${p}"><span class="stat-top">${name}${icon(pages[p][1])}</span><strong>${count}</strong></a>`).join("")}</div>
     <div class="columns"><section class="card"><div class="card-head"><h2>Recent activity</h2></div>${activities.length ? activities.map((a) => row(round(a.art), a.name, a.detail, `<small class="sub">${escape(format(a.at))}</small>`)).join("") : empty("Your task runs and webhook deliveries will appear here.")}</section>
-    <section class="card"><div class="card-head"><h2>Mailboxes</h2>${link("integrations", "Manage", "btn quiet")}</div>${state.mailboxes.map((m) => row(mark(m.provider), providers[m.provider], m.messages + " " + (m.storage === "private" ? "encrypted review" : "indexed message") + (m.messages === 1 ? "" : "s"), syncPill(m))).join("") || empty("Connect a mailbox to start reviewing mail.")}</section></div>`
+    <section class="card"><div class="card-head"><h2>Mailboxes</h2>${link("integrations", "Manage", "btn quiet")}</div>${state.mailboxes.map((m) => row(mark(m.provider), mailboxName(m), m.messages + " " + (m.storage === "private" ? "encrypted review" : "indexed message") + (m.messages === 1 ? "" : "s"), syncPill(m))).join("") || empty("Connect a mailbox to start reviewing mail.")}</section></div>`
   );
 }
 function syncPill(m) {
@@ -563,13 +576,14 @@ function syncPill(m) {
 const eligibleMailboxes = () => state.mailboxes.filter(m => m.storage === "indexed" && m.sync_state !== "paused");
 function applicationAccess() {
   const eligible = eligibleMailboxes();
+  if (!eligible.length && !state.applications.length) return "";
   return `<section class="card vspace app-access"><div class="card-head"><h2>App access</h2>
     ${eligible.length ? button("app-new", "Add app") : ""}</div>
     <p>${eligible.length
       ? "Give each REST or MCP client its own credential. Changing folders or history removes that mailbox from all apps."
       : "Apps need an active, locally indexed mailbox. Private reviews stay private."}</p>
     ${state.applications.map(app => {
-      const mailboxes = eligible.filter(m => app.accounts.includes(m.account_id)).map(m => providers[m.provider]);
+      const mailboxes = eligible.filter(m => app.accounts.includes(m.account_id)).map(mailboxName);
       const permission = app.read_messages ? "Search and read" : "Search only";
       const expiry = new Date(app.expires_at).toLocaleDateString(undefined, { dateStyle: "medium", timeZone: state.profile.timezone });
       return row(round("key-round"), app.name,
@@ -578,49 +592,44 @@ function applicationAccess() {
     }).join("")}</section>`;
 }
 function integrations() {
-  return (
-    heading(
-      "Integrations",
-      sample
-        ? "These mailbox connections use fictional messages."
-        : "Connect a mailbox and choose which folders and dates Semality can process.",
-    ) +
-    `<div class="provider-grid">${(accounts ? ["gmail", "hotmail", "microsoft365"] : ["gmail", "hotmail"])
-      .map((p) => {
-        const m = state.mailboxes.find((m) => m.provider === p),
-          attempt = state.connections[p],
-          work = p === "microsoft365",
-          setup = work && !state.microsoft365Configured;
-        const error = attempt?.error
-          ? `<p class="error">${escape(messages[attempt.error] ?? attempt.error.replaceAll("_", " "))}</p>`
-          : "";
-        const status = m ? syncPill(m) : pill(attempt?.active ? "Awaiting consent" : setup ? "Setup needed" : "Disconnected", attempt?.active ? "warn" : "dim");
-        const header = `<header class="mailbox-header">${mark(p)}
-          <div><h2>${providers[p]}</h2>${m ? `<p>${m.storage === "private" ? "Private review storage" : "Indexed mailbox storage"}</p>` : ""}</div>
-          ${status}</header>`;
-        if (!m) return `<article class="card mailbox-card">${header}
-          <p>${setup ? "Ask your operator to configure an Entra web app for your work or school account." : (work ? "Work or school account. " : "") + "Read-only access. Starts with Inbox and the last 30 days."}</p>
-          <div class="actions">${button("connect", attempt?.active ? "Continue sign-in" : "Connect " + providers[p], p, "btn", setup)}</div>${error}</article>`;
-
-        const historyStart = m.history_since
-          ? new Date(m.history_since).toLocaleDateString(undefined, { dateStyle: "medium", timeZone: "UTC" })
-          : "All available history";
-        return `<article class="card mailbox-card">${header}
-          <dl class="mailbox-facts">
-            ${meta("Saved items", m.messages.toLocaleString())}
-            ${meta(m.retention_days ? "Rolling history" : "History starts", m.retention_days ? `${m.retention_days} UTC day${m.retention_days === 1 ? "" : "s"} · since ${historyStart}` : historyStart)}
-            ${meta("Last full sync", format(m.synced_at))}
-          </dl>
-          <div class="actions">
-            ${m.sync_state === "awaiting_access" ? link("settings", "Set up Action Items", "btn primary") : button("sync", "Sync now", p, "btn primary", m.sync_state === "syncing")}
-            ${button("scope", "Configure", p)}
-            ${m.storage === "indexed" ? button("private", "Switch to private reviews", p, "btn quiet") : ""}
-            ${button("disconnect", "Disconnect", p, "btn quiet")}
-          </div>${error}${m.last_sync_error
-            ? `<p class="error">Previous sync failed. ${escape(syncFailureDetail({code:m.last_sync_error}))} ${syncSettingsLink(m.last_sync_error)}</p>` : ""}</article>`;
-      })
-      .join("")}</div>` + applicationAccess()
-  );
+  const add = `<button type="button" class="btn primary add-connection" data-act="connect">
+    <span aria-hidden="true">+</span>Add connection</button>`;
+  const hasMail = state.mailboxes.length > 0;
+  const intro = heading("Integrations", sample ? "These mailbox connections use fictional messages."
+    : hasMail ? "Choose the folders and history Semality can read for each mailbox." : "", hasMail ? add : "");
+  if (!hasMail) return intro + `<section class="card mailbox-empty">
+    <div class="hero-art" aria-hidden="true"><i></i><i></i><i></i></div>
+    <h2>Connect your first mailbox</h2>
+    <p>Add a Gmail or Outlook account to start reviewing mail. You can connect multiple accounts from either provider.</p>
+    ${add}</section>` + applicationAccess();
+  return intro + `<div class="provider-grid">${state.mailboxes.map(m => {
+    const id = m.account_id, provider = providers[m.provider];
+    const storage = m.storage === "private" ? "Private reviews" : "Indexed mailbox";
+    const setup = m.sync_state !== "awaiting_access" && !state.reviewAccounts.includes(id);
+    const detail = !m.name || m.name === provider ? "" : m.name === "Outlook" && m.provider !== "gmail"
+      ? m.provider === "microsoft365" ? "Work or school" : "Personal" : provider;
+    const historyStart = m.history_since
+      ? new Date(m.history_since).toLocaleDateString(undefined, { dateStyle: "medium", timeZone: "UTC" })
+      : "All available history";
+    return `<article class="card mailbox-card" aria-labelledby="connection-${id}">
+      <header class="mailbox-header">${mark(m.provider)}
+        <h2 id="connection-${id}">${escape(mailboxName(m))}</h2>
+        ${syncPill(m)}
+        <p>${detail ? detail + " · " : ""}${storage}${setup ? link("settings", "Set up Action Items", "setup-review") : ""}</p>
+      </header>
+      <dl class="mailbox-facts">
+        ${meta("Saved items", m.messages.toLocaleString())}
+        ${meta(m.retention_days ? "Rolling history" : "History starts", m.retention_days ? `${m.retention_days} UTC day${m.retention_days === 1 ? "" : "s"} · since ${historyStart}` : historyStart)}
+        ${meta("Last full sync", format(m.synced_at))}
+      </dl>
+      <div class="actions">
+        ${m.sync_state === "awaiting_access" ? link("settings", "Set up Action Items", "btn primary") : button("sync", "Sync now", id, "btn primary", m.sync_state === "syncing")}
+        ${button("scope", "Configure", id)}
+        ${m.storage === "indexed" ? button("private", "Switch to private reviews", id, "btn quiet") : ""}
+        ${button("disconnect", "Disconnect", id, "btn quiet")}
+      </div>${m.last_sync_error
+        ? `<p class="error">Previous sync failed. ${escape(syncFailureDetail({code:m.last_sync_error}))} ${syncSettingsLink(m.last_sync_error)}</p>` : ""}</article>`;
+  }).join("")}</div>` + applicationAccess();
 }
 function runResult(r) {
   return r.coverage === "no_mailbox"
@@ -650,7 +659,7 @@ function tasks() {
             t.name,
             reads[t.read_filter] +
               " · " +
-              providers[t.provider] +
+              taskMailbox(t) +
               " · Last " +
               t.days +
               " days",
@@ -689,9 +698,9 @@ const reportReasons = {
   conflicting_updates: "Matching updates disagree",
 };
 function reportsView() {
-  const { mailbox, tasks, runs } = state.reports;
-  return heading("Tasks", "", button("report-new", "New task", "", "btn primary", !mailbox)) +
-    (!mailbox ? empty("Connect an explicitly indexed Gmail inbox to create a report task.") : "") +
+  const { mailboxes, tasks, runs } = state.reports;
+  return heading("Tasks", "", button("report-new", "New task", "", "btn primary", !mailboxes.length)) +
+    (!mailboxes.length ? empty("Connect an explicitly indexed Gmail inbox to create a report task.") : "") +
     tasks.map((task) => {
       const history = runs.filter((run) => run.task_id === task.id);
       const latest = history[0];
@@ -702,17 +711,19 @@ function reportsView() {
         (run.trigger === "manual" ? "On demand" : "Scheduled") + " · " + format(run.occurrence) +
           (run.error_code ? " · " + (messages[run.error_code] ?? run.error_code.replaceAll("_", " ")) : ""),
         run.saved && task.grantActive ? button("report-open", "Open report", run.id, "btn quiet") : "");
-      return `<section class="card vspace"><div class="card-head"><div><h2>${escape(task.name)}</h2><p>${escape(taskStatus)}</p></div>
+      return `<section class="card vspace"><div class="card-head"><div><h2>${escape(task.name)}</h2><p>${escape(mailboxById(task.accountId)?.name || "Disconnected mailbox")} · ${escape(taskStatus)}</p></div>
         <div class="actions">${button("report-run", "Run once", task.id, "btn", !task.enabled || !task.grantActive)}
-        ${button("report-edit", "Edit", task.id, "btn quiet", !mailbox)}</div></div>
+        ${button("report-edit", "Edit", task.id, "btn quiet", !mailboxes.length)}</div></div>
         ${complete && latest?.id !== complete.id && task.grantActive ? `<p class="hint">Last complete report · ${escape(format(complete.occurrence))} ${button("report-open", "Open last complete", complete.id, "btn quiet")}</p>` : ""}
         ${history.map(historyRow).join("") || empty("Run history will appear here.")}</section>`;
     }).join("");
 }
 
 function editReportTask(task, weekly) {
-  const { template, mailbox } = state.reports;
-  if (!mailbox) return;
+  const { template, mailboxes } = state.reports;
+  if (!mailboxes.length) return;
+  const mailbox = task ? mailboxes.find(m => m.id === task.accountId) : state.reports.mailbox;
+  const choices = Object.fromEntries(mailboxes.map(m => [m.id, mailboxById(m.id)?.name || "Indexed Gmail"]));
   const draft = task ?? (weekly ? template : {});
   const steps = draft.steps ?? [""];
   const schedule = draft.schedule ?? { weekday: 1, time: "08:00" };
@@ -723,8 +734,9 @@ function editReportTask(task, weekly) {
     </select></label>`;
   modalForm(task ? "Edit report task" : weekly ? "Weekly bills" : "Blank report task",
     `<label>Task name<input name="name" required maxlength="80" value="${escape(draft.name)}"></label>
-    <label>Mailbox<input value="Indexed Gmail" readonly></label>
-    <label>Gmail labels<input name="folders" value="${escape(draft.folders?.join(", "))}" placeholder="${escape(mailbox.folders?.join(", ") || "All eligible labels")}"></label>
+    <label>Indexed Gmail mailbox<select name="accountId" required>
+      ${mailbox ? "" : '<option value="">Choose a mailbox</option>'}${options(choices, mailbox?.id)}</select></label>
+    <label>Gmail labels<input name="folders" value="${escape(draft.folders?.join(", "))}" placeholder="${escape(mailbox?.folders?.join(", ") || "All eligible labels")}"></label>
     <p class="hint">Leave the label field blank to use the connection’s current selection. Enter Gmail label IDs separated by commas to narrow access.</p>
     <div class="form-grid two"><label>Timezone<input name="timezone" required value="${escape(draft.timezone || state.profile.timezone)}"></label>
     <label>Mail history days<input name="days" type="number" min="1" max="60" required value="${draft.days ?? 60}"></label></div>
@@ -747,8 +759,18 @@ function editReportTask(task, weekly) {
       return "Report task saved.";
     }, "Save task");
   const editor = $("editor");
+  editor.oninput = event => {
+    if (["accountId", "folders"].includes(event.target.name)) {
+      editor.elements.authorized.checked = false;
+      editor.querySelector("[data-report-preview]").replaceChildren();
+    }
+  };
   editor.onchange = (event) => {
     const input = event.target;
+    if (input.name === "accountId") {
+      editor.elements.folders.value = "";
+      editor.elements.folders.placeholder = mailboxes.find(m => m.id === input.value)?.folders?.join(", ") || "All eligible labels";
+    }
     if (input.name === "repeat")
       editor.querySelector("[data-report-schedule]").hidden = input.value !== "weekly";
     if (input.dataset.reportVariable && input.value) {
@@ -767,7 +789,7 @@ function reportFormFields(form) {
     authorized: form.has("authorized"),
     definition: {
       name: form.get("name"),
-      accountId: state.reports.mailbox.id,
+      accountId: form.get("accountId"),
       folders: folders.length ? folders : null,
       timezone: form.get("timezone"),
       days: Number(form.get("days")),
@@ -1171,7 +1193,7 @@ function sharing() {
   }
   return (
     base +
-    `<section class="card list-card">${list.map((s) => row(mark(s.provider), s.taskName, s.orgName + " · " + (providers[s.provider] ?? s.provider), button("sharing-stop", "Stop sharing", s.orgId + "/" + s.taskId, "btn quiet"))).join("") || empty("No mailbox data is shared with any organization.")}</section>`
+    `<section class="card list-card">${list.map((s) => row(mark(mailboxById(s.accountId)?.provider ?? s.provider), s.taskName, s.orgName + " · " + (mailboxById(s.accountId)?.name || providers[s.provider]), button("sharing-stop", "Stop sharing", s.orgId + "/" + s.taskId, "btn quiet"))).join("") || empty("No mailbox data is shared with any organization.")}</section>`
   );
 }
 function organizations() {
@@ -1557,7 +1579,7 @@ function settings() {
     <section class="card"><h2>Action Items access</h2><p class="vspace">Choose which connected mailboxes to include in Action Items. Saving a change replaces its previous review credential.</p>
     ${
       state.mailboxes.length
-        ? `<form data-form="grants" class="form-grid"><fieldset><legend>Included mailboxes</legend>${state.mailboxes.map((m) => check("providers", m.provider, providers[m.provider], state.reviewProviders.includes(m.provider))).join("")}</fieldset>
+        ? `<form data-form="grants" class="form-grid"><fieldset><legend>Included mailboxes</legend>${state.mailboxes.map((m) => check("accountIds", m.account_id, mailboxName(m), state.reviewAccounts.includes(m.account_id))).join("")}</fieldset>
     <div><button class="btn primary">Save mailbox access</button></div></form>`
         : `<div class="vspace">${link("integrations", "Connect a mailbox")}</div>`
     }</section>
@@ -1597,7 +1619,7 @@ function clearReview() {
 function paint() {
   if (!state) return;
   sidebar();
-  const review = !orgId && page === "review" && state.reviewProviders.length > 0;
+  const review = !orgId && page === "review" && state.reviewAccounts.length > 0;
   // An organization view never carries the personal review, mailbox, summary
   // or training surfaces: dispose the reader when switching into that scope.
   if (orgId && reviewInstance) clearReview();
@@ -1621,7 +1643,7 @@ function paint() {
       region.setAttribute("aria-label", title("review"));
       root.append(theme, css, content);
       $("review-pane").append(host);
-      reviewInstance = mountReview(root);
+      reviewInstance = mountReview(root, id => mailboxById(id)?.name);
     }
     return;
   }
@@ -1642,19 +1664,20 @@ async function refresh(force = false) {
   const number = ++refreshNumber,
     next = await api("state");
   if (number !== refreshNumber) return;
-  if (force || (consentProvider && !next.connections[consentProvider]?.active) || JSON.stringify(next) !== JSON.stringify(state)) {
+  if (force || (consent && !next.connections[consent.provider]?.active) || JSON.stringify(next) !== JSON.stringify(state)) {
     const focus = document.activeElement?.closest("[data-act],[data-nav]");
     const restore = focus?.dataset.act
       ? [focus.dataset.act, focus.dataset.id]
       : null;
     const grantsChanged =
       state &&
-      JSON.stringify(state.reviewProviders) !==
-        JSON.stringify(next.reviewProviders);
+      JSON.stringify(state.reviewAccounts) !==
+        JSON.stringify(next.reviewAccounts);
     if (grantsChanged) clearReview();
     if (JSON.stringify(state?.training) !== JSON.stringify(next.training))
       reviewInstance?.setTraining(next.training);
     state = next;
+    reviewInstance?.refreshMailboxNames();
     sample = state.sample;
     if (accounts && state.account && session?.user) {
       // Roles are read live on every request; a change applies to the next
@@ -1666,19 +1689,21 @@ async function refresh(force = false) {
       }
     }
     paint();
-    if (page === "integrations" && location.search === "?error=1") {
+    if (page === "integrations" && ["?error=1", "?error=duplicate", "?connected=1"].includes(location.search)) {
+      const result = location.search;
       history.replaceState(history.state, "", location.pathname);
-      tell(messages.invalid_oauth_callback);
+      tell(result === "?connected=1" && state.mailboxes.length ? "Mailbox connected."
+        : result === "?error=duplicate" ? messages.already_connected : messages.invalid_oauth_callback);
     }
-    if (consentProvider && !state.connections[consentProvider]?.active) {
-      const p = consentProvider,
+    if (consent && !state.connections[consent.provider]?.active) {
+      const { provider: p, name, previous } = consent,
         err = state.connections[p]?.error;
       if ($("modal").open) $("modal").close();
       tell(
         err
           ? (messages[err] ?? err.replaceAll("_", " "))
-          : state.mailboxes.some(m => m.provider === p)
-            ? providers[p] + " connected."
+          : state.mailboxes.some(m => m.provider === p && !previous.includes(m.account_id))
+            ? name + " connected."
             : messages.invalid_oauth_callback,
       );
     }
@@ -1717,7 +1742,7 @@ async function showShell() {
   $("shell").hidden = false;
 }
 function modal(name, html, submit) {
-  if (!$("modal").open) opener = document.activeElement;
+  if (!$("modal").open) opener = trigger ?? document.activeElement;
   $("dialog-title").textContent = name;
   $("dialog-body").innerHTML = html;
   $("dialog-error").textContent = "";
@@ -1746,8 +1771,15 @@ const taskFields = (f) => ({
 });
 function editTask(t, org = null) {
   const label = t ? "Save task" : "Create task";
+  const choices = org ? countProviders : {
+    any: "All personal mailboxes",
+    ...Object.fromEntries(state.mailboxes.filter(m => m.provider in countProviders)
+      .map(m => [m.account_id, mailboxName(m)])),
+  };
+  const selected = org ? t?.provider : t?.account_id ?? t?.provider;
+  if (!org && selected && !(selected in choices)) choices[selected] = taskMailbox(t);
   const html = `<label>Task name<input name="name" required maxlength="80" value="${escape(t?.name)}" placeholder="Unread this week"></label>
-    <label>Mailbox<select name="provider">${options(countProviders, t?.provider ?? "any")}</select></label>
+    <label>Mailbox<select name="provider">${options(choices, selected ?? "any")}</select></label>
     <label>Messages to count<select name="read">${options(reads, t?.read_filter ?? "any")}</select></label>
     <div class="form-grid two"><label>Lookback in days<input name="days" type="number" min="1" max="365" required value="${t?.days ?? 7}"></label>
     <label>Schedule<select name="cadence">${options(cadence, t?.cadence ?? "manual")}</select></label></div>
@@ -1761,7 +1793,15 @@ function editTask(t, org = null) {
         ...fields,
         currentPassword: f.get("current"),
       });
-    else await act("task.save", fields);
+    else {
+      if (t && fields.provider === selected) delete fields.provider;
+      else if (fields.provider !== "any") {
+        const mailbox = mailboxById(fields.provider);
+        if (!mailbox) throw Error(messages.choose_mailbox);
+        Object.assign(fields, mailboxTarget(mailbox));
+      }
+      await act("task.save", fields);
+    }
     return "Task saved.";
   };
   if (org) passwordForm(t ? "Edit task" : "Create task", html, method, label);
@@ -1792,7 +1832,7 @@ function editApplication(app, revoke = false) {
   form(app ? "Edit app access" : "Add app", `
     <label>App name<input name="name" required maxlength="80" value="${escape(app?.name)}" placeholder="Hermes"></label>
     <fieldset><legend>Indexed mailboxes</legend>
-      ${mailboxes.map(m => check("mailbox", m.account_id, providers[m.provider] +
+      ${mailboxes.map(m => check("mailbox", m.account_id, mailboxName(m) +
         (m.history_since ? " · Since " + m.history_since : " · All history") +
         (m.retention_days ? " · Rolling " + m.retention_days + "d" : ""), app?.accounts.includes(m.account_id))).join("")}
     </fieldset>
@@ -1847,13 +1887,89 @@ function editHook(h, org = null) {
   if (org) passwordForm(h ? "Edit webhook" : "Add webhook", html, method, label);
   else modalForm(h ? "Edit webhook" : "Add webhook", html, method, label);
 }
-async function editScope(p) {
-  const scope = await act("mailbox.scope", { provider: p }),
+const connectionNameField = name => `<label>Connection name
+  <input name="name" required maxlength="64" autocomplete="off" value="${escape(name)}" placeholder="Personal or Billing"></label>`;
+
+function addConnection() {
+  const gmail = !accounts || state.gmailWeb || state.gmailDesktop;
+  const personal = !accounts || state.outlookPersonal;
+  const work = accounts && state.microsoft365Configured;
+  const outlookFirst = !gmail && (personal || work);
+  const choice = (field, value, label, checked, provider) =>
+    `<label><input type="radio" name="${field}" value="${value}" ${checked ? "checked" : ""}>
+      ${provider ? mark(provider) : ""}${label}</label>`;
+  modalForm("Add connection", `
+    <fieldset class="connection-choices"><legend>Provider</legend><div>
+      ${choice("service", "gmail", "Gmail", !outlookFirst, "gmail")}
+      ${choice("service", "outlook", "Outlook", outlookFirst, "hotmail")}
+    </div></fieldset>
+    ${accounts ? `<fieldset id="outlook-type" class="connection-choices"><legend>Account type</legend><div>
+      ${choice("type", "hotmail", "Personal", personal || !work)}
+      ${choice("type", "microsoft365", "Work or school", !personal && work)}
+    </div></fieldset>` : ""}
+    ${connectionNameField("")}
+    <div class="connection-help" role="status">
+      <p id="connection-scope">Read-only access. Semality starts with the last 30 days of your Inbox. Change folders and dates in Configure.</p>
+      <p id="connection-note"></p>
+    </div>`, async f => {
+      const provider = f.get("service") === "gmail" ? "gmail" : f.get("type") ?? "hotmail";
+      const desktop = provider === "gmail" && state.gmailDesktop;
+      const name = f.get("name").trim();
+      if (!name) throw Error(messages.invalid_connection_name);
+      ++refreshNumber;
+      const result = await act("mailbox.connect", { provider, name, ...(desktop && { desktop: true }) });
+      if (!result.url) return name + " connected.";
+      const url = new URL(result.url);
+      const expected = provider === "gmail" ? "https://accounts.google.com" : "https://login.microsoftonline.com";
+      if (desktop ? !/^http:\/\/127\.0\.0\.1:\d+\/start\/[\w-]{43}$/.test(url.href) :
+        url.origin !== expected || url.username || url.password)
+        throw Error("Unexpected provider sign-in address.");
+      if (accounts) {
+        location.assign(url.href);
+        return;
+      }
+      modal("Connect " + name, `<p class="dialog-help">Approve read-only access, then return here.</p>
+        <a class="btn primary" href="${escape(url.href)}" target="_blank" rel="noopener noreferrer">Continue to ${providers[provider]} ${icon("external-link")}</a>`);
+      consent = { provider, name, previous: state.mailboxes.map(m => m.account_id) };
+    }, "Continue");
+  const form = $("editor"), fields = form.elements;
+  const submit = form.querySelector(".primary");
+  let suggested = "";
+  function update() {
+    const google = fields.service.value === "gmail";
+    if (accounts) $("outlook-type").hidden = google;
+    const business = !google && fields.type?.value === "microsoft365";
+    const available = google ? gmail : business ? work : personal;
+    const base = google ? "Gmail" : "Outlook";
+    if (fields.name.value === suggested) {
+      suggested = base;
+      for (let n = 2; state.mailboxes.some(m => mailboxName(m).toLowerCase() === suggested.toLowerCase()); n++)
+        suggested = base + " " + n;
+      fields.name.value = suggested;
+    }
+    submit.textContent = sample ? "Add connection" : google ? "Continue with Google" : "Continue with Microsoft";
+    submit.disabled = !available;
+    $("connection-scope").hidden = !available;
+    $("connection-note").textContent = !available
+      ? "Ask your administrator to set up " + (google ? "Gmail" : business ? "Microsoft 365" : "personal Outlook") + " sign-in for Semality."
+      : business ? "Check that your organization approves Microsoft 365 access. If you enable Action Items, the model can read selected mail after best-effort redaction."
+      : google && state.gmailDesktop ? "Sign in on the computer running Semality. Google will return you here." : "";
+  }
+  form.onchange = event => {
+    if (event.target.type === "radio") update();
+  };
+  update();
+  form.querySelector("input:checked").focus();
+}
+
+async function editScope(mailbox) {
+  const scope = await act("mailbox.scope", mailboxTarget(mailbox)),
     ids = new Set(scope.selection ?? []);
   const known = new Set(scope.folders.map((f) => f.id));
   modalForm(
-    "Configure " + providers[p],
-    `<p class="dialog-help">Narrowing the scope removes saved local items outside it. The provider keeps the originals.</p>
+    "Configure " + mailboxName(mailbox),
+    `${connectionNameField(scope.name || mailboxName(mailbox))}
+    <p class="dialog-help">Narrowing the scope removes saved local items outside it. The provider keeps the originals.</p>
     <label>Folders to sync<select name="mode" id="folder-mode">${options({ selected: "Selected folders", all: "All folders", paused: "Pause all folders" }, scope.selection === null ? "all" : ids.size ? "selected" : "paused")}</select></label>
     <fieldset id="folder-list" class="scroll-choices" ${scope.selection === null || !ids.size ? "hidden" : ""}><legend>Selected folders</legend>
     ${scope.folders.map((f) => check("folder", f.id, f.name, ids.has(f.id))).join("")}${[
@@ -1872,7 +1988,8 @@ async function editScope(p) {
       if (mode === "selected" && !selection.length)
         throw Error("Choose at least one folder, or choose Pause all folders.");
       await act("mailbox.scope.save", {
-        provider: p,
+        ...mailboxTarget(mailbox),
+        name: f.get("name"),
         selection,
         since: f.get("since") || null,
         retentionDays: f.get("retention") ? Number(f.get("retention")) : null,
@@ -1952,7 +2069,6 @@ function showAccountGate(message = "") {
 function clearGate() {
   releaseKit();
   kit = null;
-  sourceScopes = null;
   $("gate-view").replaceChildren();
 }
 function gateView(html, title, copy) {
@@ -2305,7 +2421,7 @@ async function stopSharing(id) {
   if (!s) return;
   passwordForm(
     "Stop sharing this mailbox?",
-    `<p class="dialog-help">${escape(s.orgName)} stops counting <strong>${escape(s.taskName)}</strong> from your ${escape(providers[s.provider] ?? s.provider)}. Counts members already saw cannot be recalled.</p>`,
+    `<p class="dialog-help">${escape(s.orgName)} stops counting <strong>${escape(s.taskName)}</strong> from your ${escape(mailboxById(s.accountId)?.name || providers[s.provider])}. Counts members already saw cannot be recalled.</p>`,
     async (f) => {
       await accountSharingRevoke({
         orgId,
@@ -2333,7 +2449,7 @@ const scopeText = (scope) =>
       " · History starts " +
       (scope.since || "all available history")
     : "Review folders and history under Integrations → Configure.";
-async function authorizeSource(taskId) {
+function authorizeSource(taskId) {
   const s = data.org,
     task = s?.tasks?.find((t) => t.id === taskId);
   if (!task) return;
@@ -2350,24 +2466,11 @@ async function authorizeSource(taskId) {
     );
     return;
   }
-  const scopes = {};
-  await Promise.all(
-    [...new Set(mailboxes.map((m) => m.provider))].map(async (p) => {
-      try {
-        scopes[p] = scopeText(await act("mailbox.scope", { provider: p }));
-      } catch {
-        scopes[p] = "";
-      }
-    }),
-  );
-  sourceScopes = Object.fromEntries(
-    mailboxes.map((m) => [m.account_id, scopes[m.provider]]),
-  );
   passwordForm(
     "Approve mailbox for " + task.name,
     `<p class="dialog-help">${escape(task.name)} · ${reads[task.read_filter]} · Last ${task.days} days · ${cadence[task.cadence]}.</p>
-    <label>Mailbox to count<select name="accountId">${mailboxes.map((m) => `<option value="${escape(m.account_id)}">${escape(providers[m.provider])} · ${m.messages} saved</option>`).join("")}</select></label>
-    <p class="hint" id="source-scope">${escape(sourceScopes[mailboxes[0].account_id])}</p>
+    <label>Mailbox to count<select name="accountId">${mailboxes.map((m) => `<option value="${escape(m.account_id)}">${escape(mailboxName(m))} · ${m.messages} saved</option>`).join("")}</select></label>
+    <p class="hint" id="source-scope" role="status"></p>
     <p class="dialog-help">Members can see only the count and coverage. Enabled organization webhooks get a completion event, not the count.</p>`,
     async (f) => {
       await organizationAction(s.id, {
@@ -2382,10 +2485,20 @@ async function authorizeSource(taskId) {
     },
     "Approve mailbox",
   );
+  const select = $("editor").elements.accountId, hint = $("source-scope");
+  const showScope = async () => {
+    const mailbox = mailboxById(select.value);
+    hint.textContent = "Checking folders and history…";
+    const scope = await act("mailbox.scope", mailboxTarget(mailbox)).catch(() => null);
+    if (select.value === mailbox.account_id) hint.textContent = scopeText(scope);
+  };
+  select.onchange = showScope;
+  return showScope();
 }
 async function perform(name, id) {
   const t = state?.tasks.find((t) => t.id === id),
-    h = state?.hooks.find((h) => h.id === id);
+    h = state?.hooks.find((h) => h.id === id),
+    mailbox = state && mailboxById(id);
   if (accounts) {
     const s = data.org && !data.org.failed ? data.org : null,
       a = data.admin && !data.admin.failed ? data.admin : null,
@@ -2940,14 +3053,16 @@ async function perform(name, id) {
     case "report-preview": {
       const editor = $("editor");
       if (!editor.reportValidity()) return;
-      const fields = reportFormFields(new FormData(editor));
+      const form = new FormData(editor);
+      const fields = reportFormFields(form);
       const preview = await act("report.preview", fields);
-      if (!editor.isConnected) return;
+      if (!editor.isConnected || editor.elements.accountId.value !== fields.definition.accountId ||
+          editor.elements.folders.value !== form.get("folders")) return;
       const { week, received, timezone } = preview.calendar;
       editor.querySelector("[data-report-preview]").innerHTML =
         `<section class="card"><h3>Preview</h3><dl class="meta">
           ${meta("Report period", week.monday + " through " + week.sunday)}
-          ${meta("Mail", (preview.folders ?? ["All eligible labels"]).join(", ") + " · Gmail")}
+          ${meta("Mail", editor.elements.accountId.selectedOptions[0].text + " · " + (preview.folders ?? ["All eligible labels"]).join(", "))}
           ${meta("Mail window", received.start + " to " + received.end)}
           ${meta(fields.definition.schedule ? "Next scheduled run" : "Preview time", preview.calendar.at)}${meta("Time zone", timezone)}${meta("Save to", "Tasks")}</dl>
           <ol>${preview.steps.map((step) => `<li>${escape(step)}</li>`).join("")}</ol></section>`;
@@ -2998,16 +3113,16 @@ async function perform(name, id) {
       editHook(h);
       return;
     case "scope":
-      return editScope(id);
+      return editScope(mailbox);
     case "private":
       confirmAction(
         "Switch to private reviews?",
         "This deletes the local search index for " +
-          providers[id] +
+          mailboxName(mailbox) +
           " and rebuilds saved reviews using your browser’s encryption key. Historical backups keep their previous protection. Original emails stay with the provider.",
         "Switch to private reviews",
         async () => {
-          await act("mailbox.private", { provider: id });
+          await act("mailbox.private", mailboxTarget(mailbox));
           return "Private review storage enabled.";
         },
       );
@@ -3056,52 +3171,30 @@ async function perform(name, id) {
       return;
     case "disconnect":
       confirmAction(
-        "Disconnect " + providers[id] + "?",
-        "This removes its local connection, imported items, and grants. Disconnecting your last private mailbox also retires its saved review key. Original emails stay with the provider.",
+        "Disconnect " + mailboxName(mailbox) + "?",
+        "This removes this mailbox’s saved items, settings and access grants. Other connections and the original emails stay in place.",
         "Disconnect mailbox",
         async () => {
-          await act("mailbox.disconnect", { provider: id });
+          await act("mailbox.disconnect", mailboxTarget(mailbox));
           return "Mailbox disconnected.";
         },
       );
       return;
-    case "connect": {
-      ++refreshNumber;
-      const r = await act("mailbox.connect", { provider: id });
-      if (r.url) {
-        const u = new URL(r.url);
-        if (
-          ![
-            "https://accounts.google.com",
-            "https://login.microsoftonline.com",
-          ].includes(u.origin)
-        )
-          throw Error("Unexpected provider sign-in address.");
-        const work = id === "microsoft365";
-        modal(
-          "Connect " + providers[id],
-          `<p class="dialog-help">${work ? "Sign in with your work or school account to grant ongoing read-only access." : "Approve read-only access, then return here."}
-          Semality starts with the last 30 days of your Inbox. You can change folders and dates in Configure.</p>
-          ${work ? '<p class="dialog-help">Check that your organization approves this deployment and its models. When you enable Action Items, a model can see selected mail after best-effort redaction. Saved reviews are encrypted for you.</p>' : ""}
-          <a class="btn primary" href="${escape(u.href)}" target="_blank" rel="noopener noreferrer">Continue to ${providers[id]} ${icon("external-link")}</a>`,
-        );
-        consentProvider = id;
-      } else tell(providers[id] + " connected.");
-      break;
-    }
+    case "connect":
+      return addConnection();
     case "sync":
       try {
-        const sync = await act("mailbox.sync.start", { provider: id });
+        const sync = await act("mailbox.sync.start", mailboxTarget(mailbox));
         const message = {
           completed: " sync completed.",
           syncing: " sync is running.",
           paused: " sync is paused. Select a folder in Configure to resume.",
           retry: " sync finished while you were starting it. Choose Sync now to run it again.",
         };
-        tell(providers[id] + message[sync.status]);
+        tell(mailboxName(mailbox) + message[sync.status]);
       } catch (err) {
         if (err.status === 401 || err.status === 403 || !state) throw err;
-        syncFailureNotice(id, err);
+        syncFailureNotice(mailbox, err);
         return;
       }
       break;
@@ -3172,6 +3265,7 @@ function handleError(err) {
 async function guarded(element, operation) {
   if (busy) return;
   busy = true;
+  trigger = element;
   if (element) element.disabled = true;
   try {
     await operation();
@@ -3179,6 +3273,7 @@ async function guarded(element, operation) {
     handleError(err);
   } finally {
     busy = false;
+    trigger = undefined;
     if (element?.isConnected) element.disabled = false;
   }
 }
@@ -3189,7 +3284,6 @@ function clearScoped() {
   orgId = null;
   for (const key of Object.keys(data)) delete data[key];
   for (const key of Object.keys(loading)) delete loading[key];
-  sourceScopes = null;
   releaseKit();
   kit = null;
   clearReview();
@@ -3323,8 +3417,6 @@ document.addEventListener("change", (event) => {
     form.elements.phrase.required = phrase;
     form.elements.code.required = !phrase;
   }
-  if (event.target.name === "accountId" && sourceScopes)
-    $("source-scope").textContent = sourceScopes[event.target.value] ?? "";
 });
 document.addEventListener("submit", (event) => {
   const form = event.target;
@@ -3364,22 +3456,22 @@ document.addEventListener("submit", (event) => {
       if (text) tell(text);
       if (accounts) await reloadContext();
     } else if (form.dataset.form === "grants") {
-      const chosen = f.getAll("providers");
+      const chosen = f.getAll("accountIds");
       if (
-        chosen.length === state.reviewProviders.length &&
-        chosen.every((p) => state.reviewProviders.includes(p))
+        chosen.length === state.reviewAccounts.length &&
+        chosen.every((p) => state.reviewAccounts.includes(p))
       ) {
         tell("These mailboxes are already selected.");
         return;
       }
       confirmAction(
         "Update Action Items access?",
-        (chosen.includes("microsoft365") && !state.reviewProviders.includes("microsoft365")
+        (chosen.some(id => mailboxById(id)?.provider === "microsoft365" && !state.reviewAccounts.includes(id))
           ? "Microsoft 365 sync will start. The configured model can see selected work mail after best-effort redaction. Confirm your organization approves this use. " : "") +
         "Saving replaces the current review credential and closes the open queue. Existing encrypted reviews keep their key.",
         "Update access",
         async () => {
-          await act("review.grant", { providers: chosen });
+          await act("review.grant", { accountIds: chosen });
           clearReview();
           return "Mailbox access updated.";
         },
@@ -3486,10 +3578,9 @@ async function forgot(form) {
 $("modal").addEventListener("close", () => {
   releaseKit();
   kit = null;
-  sourceScopes = null;
   $("dialog-body").replaceChildren();
   dialogSubmit = undefined;
-  consentProvider = undefined;
+  consent = undefined;
   if (opener?.isConnected) opener.focus();
   else $("content").focus({ preventScroll: true });
   opener = undefined;
@@ -3620,7 +3711,7 @@ async function boot() {
     channel.addEventListener("message", (event) => {
       if (event.data?.type === "sign-out" && state)
         loseSession("Signed out in another tab.", false);
-      if (event.data?.type === "integrations-open" && state && consentProvider)
+      if (event.data?.type === "integrations-open" && state && consent)
         void refresh().catch(handleError);
     });
     if (current.authenticated && page === "integrations")
@@ -3654,7 +3745,7 @@ setInterval(() => {
       if (!data.org?.failed) void load("org", () => organizationState(orgId), true);
       return;
     }
-    if ($("modal").open && !consentProvider) return;
+    if ($("modal").open && !consent) return;
     // A view whose last load failed waits for the user's "Try again" instead
     // of polling a broken endpoint.
     if (page === "security" && !data.recovery?.failed)
@@ -3674,7 +3765,7 @@ setInterval(() => {
     return;
   }
   if (
-    ($("modal").open && !consentProvider) ||
+    ($("modal").open && !consent) ||
     ["account", "settings"].includes(page)
   ) {
     void api("session")
@@ -3688,7 +3779,7 @@ setInterval(() => {
 }, 5000);
 addEventListener("focus", () => {
   void probe();
-  if (state && consentProvider && !busy) void refresh().catch(handleError);
+  if (state && consent && !busy) void refresh().catch(handleError);
 });
 addEventListener("pageshow", () => void probe());
 // An invite link pasted into a tab that is already open arrives as a hash

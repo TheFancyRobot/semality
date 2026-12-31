@@ -14,7 +14,7 @@ const save = Schema.Struct({
   name: Schema.String.check(Schema.isBetweenLength(1, 80), Schema.isPattern(/^[^\x00-\x1f\x7f]+$/u)),
   days: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 365 })),
   readMessages: Schema.Boolean,
-  accounts: Schema.Array(Schema.Struct({ id, version: Schema.String })).check(Schema.isBetweenLength(1, 2)),
+  accounts: Schema.NonEmptyArray(Schema.Struct({ id, version: Schema.String })),
 });
 const mutation = Schema.Union([save, Schema.Struct({ action: Schema.Literal("application.revoke"), client: edit })]);
 

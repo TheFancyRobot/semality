@@ -364,6 +364,7 @@ h1 span {
 .scope-control {
   position: relative;
   display: inline-flex;
+  min-width: 0;
   align-items: center;
   gap: 5px;
   color: var(--muted);
@@ -372,7 +373,9 @@ h1 span {
 }
 .scope-control select {
   margin: 0;
+  min-width: 0;
   max-width: 145px;
+  text-overflow: ellipsis;
   background: transparent;
   border: 0;
   font-weight: 560;
@@ -592,6 +595,9 @@ h1 span {
   color: var(--muted);
   font-size: 14px;
   font-weight: 500;
+}
+[data-mailbox] {
+  overflow-wrap: anywhere;
 }
 .reader-meta {
   color: var(--muted);

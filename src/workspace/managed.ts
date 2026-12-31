@@ -9,7 +9,7 @@ import { SqlClient } from "effect/sql";
 import { failure, GatewayError } from "../errors.ts";
 import { readBody } from "../http.ts";
 import { Content, Services } from "../services.ts";
-import { MailSource, mailboxSyncJobs } from "../mailbox-sync.ts";
+import { connectionName, MailSource, mailboxSyncJobs } from "../mailbox-sync.ts";
 import { serveReview } from "../review-assets.ts";
 import { passkeyRoutes } from "../identity/passkeys.ts";
 import { createRecoveryRoutes } from "../identity/recovery-routes.ts";
@@ -39,7 +39,7 @@ import {
   sourceStillCurrent,
 } from "../identity/organizations.ts";
 import { createWebOAuth } from "../identity/web-oauth.ts";
-import { mailboxProviders, microsoft365Configured } from "../providers/oauth.ts";
+import { gmailDesktopConfigured, mailboxProviders, microsoft365Configured, webClientAvailable } from "../providers/oauth.ts";
 import { reviewPrincipal } from "../review-grant.ts";
 import * as store from "./store.ts";
 import { changeApplication } from "./applications.ts";
@@ -254,6 +254,9 @@ export function createManagedDashboard(opts: ManagedOptions) {
       account: { username: principal.username, role: principal.role },
       workspace: mapping.tenant,
       microsoft365Configured: await run(microsoft365Configured),
+      gmailDesktop: await run(gmailDesktopConfigured),
+      gmailWeb: await run(webClientAvailable("gmail")),
+      outlookPersonal: await run(webClientAvailable("hotmail")),
       connections,
     });
   }
@@ -264,7 +267,9 @@ export function createManagedDashboard(opts: ManagedOptions) {
     const { o, scope, mapping } = await personal(principal.id);
     if (body.action === "mailbox.connect") {
       const provider = store.choice(body.provider, mailboxProviders);
-      return json(res, 200, await webOAuth.start(req, res, scope, provider));
+      const name = body.name === undefined ? undefined : connectionName(body.name);
+      if (body.desktop !== undefined && typeof body.desktop !== "boolean") throw failure(400, "invalid_option");
+      return json(res, 200, await webOAuth.start(req, res, scope, provider, name, body.desktop));
     }
     if (connectOnly) throw failure(400, "unknown_action");
     const disconnected = new AbortController();
@@ -527,7 +532,11 @@ export function createManagedDashboard(opts: ManagedOptions) {
           return await workspaceActions(req, res);
         const method = req.method === "GET" ? "GET" : req.method === "POST" ? "POST" : null;
         const handler = method ? mounted[method][path] : undefined;
-        if (handler) return void (await handler(req, res));
+        if (handler) {
+          await handler(req, res);
+          if (path === "/api/account/logout") webOAuth.cancel(sessionDigest(req, config));
+          return;
+        }
         if (path === "/v1/review/key" && (req.method === "GET" || req.method === "POST"))
           return await managedKey(req, res);
         // An organization path without multi-tenant mode is a 404, never a
@@ -654,6 +663,7 @@ export function createManagedDashboard(opts: ManagedOptions) {
       clearInterval(timer);
       clearInterval(prune);
       stop.abort();
+      webOAuth.close();
       if (server.listening) {
         const { promise, resolve } = Promise.withResolvers<void>();
         server.close(() => resolve());

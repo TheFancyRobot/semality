@@ -12,7 +12,7 @@ import {
   type ClientKind,
   type Provider,
 } from "./providers/oauth.ts";
-import { GmailImportPace, gmailImportPacer, MailboxError, readPage, listFolders, readOriginalPreview } from "./providers/mailbox.ts";
+import { GmailImportPace, gmailAddress, gmailImportPacer, MailboxError, readPage, listFolders, readOriginalPreview } from "./providers/mailbox.ts";
 import { prepareChange, storeChange, folderKeys, localId, sealOriginal } from "./mail-projection.ts";
 import { originalURL } from "./review/original.js";
 import { reviewPrincipal } from "./review-grant.ts";
@@ -40,6 +40,7 @@ export class MailSource extends Context.Service<
     >;
     readPage: typeof readPage;
     listFolders: typeof listFolders;
+    gmailAddress?: typeof gmailAddress;
     preview?: typeof readOriginalPreview;
     sanitize: typeof sanitizeMailbox;
   }
@@ -49,6 +50,7 @@ export class MailSource extends Context.Service<
     refresh: (provider, token, kind) => refresh(provider, token, kind),
     readPage,
     listFolders,
+    gmailAddress,
     preview: readOriginalPreview,
     sanitize: sanitizeMailbox,
   });
@@ -57,6 +59,31 @@ export class MailSource extends Context.Service<
 // Account mode provides MailboxOwner per request from stored ownership; the
 // operator CLI and unclaimed installs fall back to the configured env.
 const owner = resolveOwner;
+
+// Provider-only references remain valid for older callers with a single
+// mailbox. Resolve once so a concurrent addition can never widen an UPDATE.
+export type MailboxTarget = Provider | { provider: Provider; accountId: string };
+const resolveMailbox = (target: MailboxTarget, forSync = false) =>
+  Effect.gen(function* () {
+    if (typeof target !== "string") return target;
+    const db = yield* SqlClient.SqlClient, op = yield* owner;
+    const rows = yield* db<{ account_id: string }>`SELECT account_id FROM mailbox_connections
+      WHERE tenant_id=${op.tenant} AND provider=${target} LIMIT 2`;
+    if (rows.length > 1) return yield* failure(409, "choose_mailbox");
+    if (!rows.length) return yield* (forSync
+      ? failure(409, "not_connected_or_sync_busy") : failure(404, "not_connected"));
+    return { provider: target, accountId: rows[0].account_id };
+  });
+
+export function connectionName(value: unknown) {
+  if (typeof value !== "string" || !value.trim() || value.length > 64 ||
+      /[\p{Cc}\p{Bidi_Control}]/u.test(value)) throw failure(400, "invalid_connection_name");
+  return value.trim().normalize("NFC");
+}
+const nameKey = (key: Buffer, tenant: string, name: string) =>
+  localId(key, tenant, "mailbox-name", name.toLowerCase());
+const nameBox = (key: Buffer, tenant: string, account: string, name: string) =>
+  encrypt(key, [tenant, account, "name"].join("/"), { subject: "", body: name });
 
 // Creating a local owner grants no mailbox access. Consent creates the collection grant.
 export const ensureOwner = Effect.gen(function* () {
@@ -138,6 +165,26 @@ export const unpackSelection = (
         ),
       );
 
+const defaultNames = { gmail: "Gmail", hotmail: "Outlook (personal)", microsoft365: "Outlook (work or school)" };
+// Serialize default label checks and first-mailbox task binding with connection creation.
+export const lockMailboxConnections = (db: SqlClient.SqlClient, tenant: string) =>
+  db`SELECT pg_advisory_xact_lock(hashtextextended('semality/mailbox-name/v1/' || ${tenant}::uuid::text, 914528731))`;
+
+export const checkConnection = (provider: Provider, name?: string, except?: string) =>
+  Effect.gen(function* () {
+    const db = yield* SqlClient.SqlClient, op = yield* owner;
+    const label = name ?? defaultNames[provider];
+    const digest = nameKey(op.key, op.tenant, label);
+    const rows = yield* db<{ provider: Provider; name_key: string | null }>`
+      SELECT provider,name_key FROM mailbox_connections WHERE tenant_id=${op.tenant}
+      ${except ? db`AND account_id<>${except}` : db``}
+      AND (name_key=${digest} OR name_key IS NULL ${name === undefined ? db`OR provider=${provider}` : db``})`;
+    if (name === undefined && rows.some(row => row.provider === provider))
+      return yield* failure(409, "already_connected");
+    if (rows.some(row => row.name_key === digest || (!row.name_key && defaultNames[row.provider].toLowerCase() === label.toLowerCase())))
+      return yield* failure(409, "connection_name_taken");
+  });
+
 export const connectMailbox = (
   provider: Provider,
   choose?: FolderChooser | "inbox",
@@ -145,45 +192,80 @@ export const connectMailbox = (
   since?: string | null,
   storage: "private" | "indexed" = "private",
   prompt?: (url: string) => void,
-  web?: {
+  grant?: {
     accessToken: string;
     refreshToken: string;
+    kind?: ClientKind;
     confirm: Effect.Effect<void, GatewayError, SqlClient.SqlClient>;
   },
+  name?: string,
 ) =>
   Effect.gen(function* () {
     yield* mailboxRedactionEnabled;
     const db = yield* SqlClient.SqlClient;
     const op = yield* owner;
     const source = yield* MailSource;
-    if (provider === "microsoft365" && (!web || !op.principalId || storage !== "private"))
+    const kind = grant ? grant.kind ?? "web" : "native";
+    if (provider === "microsoft365" && (kind !== "web" || !op.principalId || storage !== "private"))
       return yield* failure(400, "private_web_mailbox_required");
-    const [existing] =
-      yield* db`SELECT account_id FROM mailbox_connections WHERE tenant_id=${op.tenant} AND provider=${provider}`;
-    if (existing) return yield* failure(409, "already_connected");
+    if (grant && kind === "native" && (provider !== "gmail" || !op.principalId || storage !== "private"))
+      return yield* failure(400, "invalid_option");
+    if (name !== undefined && (!name || choose !== "inbox" || directSelection !== undefined))
+      return yield* failure(400, "invalid_option");
+    yield* checkConnection(provider, name);
     const start = since === undefined ? historyStartForDays(30) : since;
     if (start !== null && !validHistoryDate(start))
       return yield* failure(400, "invalid_history_start");
-    const kind = web ? "web" : "native";
-    let refreshToken = web?.refreshToken ?? (yield* source.authorize(provider, prompt));
+    const confirm = grant?.confirm ?? Effect.void;
+    let refreshToken = grant?.refreshToken ?? (yield* source.authorize(provider, prompt));
     let selection: FolderSelection = null;
+    let sourceKey: string | null = null;
+    let backfill: { account: string; digest: string } | undefined;
     if (directSelection === null || directSelection?.length === 0) {
       selection = directSelection;
     } else if (choose || directSelection) {
-      const tokens = web ?? (yield* source.refresh(provider, refreshToken, kind));
+      const tokens = grant ?? (yield* source.refresh(provider, refreshToken, kind));
       refreshToken = tokens.refreshToken ?? refreshToken;
+      yield* confirm;
       const folders = yield* source.listFolders(provider, tokens.accessToken, choose === "inbox" && !directSelection);
       if (choose === "inbox" && !directSelection && folders.length !== 1)
         return yield* failure(400, "inbox_unavailable");
       const ids = directSelection ?? (typeof choose === "function" ? yield* choose(folders, null) : [folders[0].id]);
       selection = yield* checkCatalog(ids, folders);
+      if (name) {
+        const identify = (token: string, inbox?: string) => Effect.gen(function* () {
+          yield* confirm;
+          const id = provider === "gmail"
+            ? yield* (source.gmailAddress?.(token) ?? failure(503, "mailbox_identity_unavailable"))
+            : inbox ?? (yield* source.listFolders(provider, token, true))[0]?.id;
+          if (!id) return yield* failure(400, "inbox_unavailable");
+          return localId(op.key, op.tenant, "mailbox", provider + "/" + id);
+        });
+        sourceKey = yield* identify(tokens.accessToken, folders[0].id);
+        // Only pre-upgrade and operator connections lack a source identity.
+        const [legacy] = yield* db<{ account_id: string }>`SELECT account_id FROM mailbox_connections
+          WHERE tenant_id=${op.tenant} AND provider=${provider} AND source_key IS NULL`;
+        if (legacy) {
+          yield* confirm;
+          const token = yield* connectedAccess(provider, legacy.account_id, undefined, false);
+          backfill = { account: legacy.account_id, digest: yield* identify(token) };
+        }
+      }
     }
     const account = randomUUID(),
       collection = randomUUID();
     yield* db.withTransaction(
       Effect.gen(function* () {
-        if (web) yield* web.confirm;
+        yield* confirm;
         const key = yield* refreshKey(op.key, true);
+        yield* lockMailboxConnections(db, op.tenant);
+        yield* checkConnection(provider, name);
+        if (backfill)
+          yield* db`UPDATE mailbox_connections SET source_key=${backfill.digest} WHERE tenant_id=${op.tenant}
+            AND account_id=${backfill.account} AND provider=${provider} AND source_key IS NULL`;
+        if (sourceKey && (yield* db`SELECT 1 FROM mailbox_connections WHERE tenant_id=${op.tenant}
+          AND provider=${provider} AND source_key IS NULL`).length)
+          return yield* failure(409, "connection_changed");
         const box = encrypt(key, [op.tenant, account, "refresh"].join("/"), {
           subject: "", body: refreshToken,
         });
@@ -194,8 +276,15 @@ export const connectMailbox = (
             : null;
         yield* db`INSERT INTO accounts (tenant_id,id,provider,review_principal,history_since,synced_at) VALUES (${op.tenant},${account},${provider},${recipient},${start}::date,CASE WHEN ${selection?.length === 0}::boolean THEN now() ELSE NULL END)`;
         yield* db`INSERT INTO collections VALUES (${op.tenant},${account},${collection})`;
-        yield* db`INSERT INTO mailbox_connections (tenant_id,account_id,collection_id,provider,refresh_box,folder_selection_box,folder_version,oauth_client_kind)
-      VALUES (${op.tenant},${account},${collection},${provider},${box},${packSelection(op.key, op.tenant, account, selection)},${selection === null ? 0 : 1},${kind})`;
+        const inserted = yield* db`INSERT INTO mailbox_connections
+          (tenant_id,account_id,collection_id,provider,refresh_box,folder_selection_box,folder_version,oauth_client_kind,name_box,name_key,source_key)
+          VALUES (${op.tenant},${account},${collection},${provider},${box},${packSelection(op.key, op.tenant, account, selection)},
+            ${selection === null ? 0 : 1},${kind},${name ? nameBox(op.key, op.tenant, account, name) : null},
+            ${name ? nameKey(op.key, op.tenant, name) : null},${sourceKey})
+          ON CONFLICT DO NOTHING RETURNING account_id`;
+        if (!inserted.length) return yield* failure(409, "already_connected");
+        yield* db`UPDATE workspace_tasks SET account_id=${account},bind_on_connect=false
+          WHERE tenant_id=${op.tenant} AND provider=${provider} AND bind_on_connect`;
         yield* db`INSERT INTO access_grants (tenant_id,principal_id,account_id,collection_id,read_messages)
       VALUES (${op.tenant},${principalId},${account},${collection},true)`;
       }),
@@ -269,23 +358,28 @@ const connectedAccess = (provider: Provider, account: string, lease?: string, re
     return result.success.accessToken;
   });
 
-const settingsFor = (provider: Provider) =>
+const settingsFor = (target: MailboxTarget) =>
   Effect.gen(function* () {
     const op = yield* owner,
       db = yield* SqlClient.SqlClient;
+    const { provider, accountId } = yield* resolveMailbox(target);
     const [row] = yield* db<{
       account_id: string;
+      name_box: string | null;
       folder_selection_box: string | null;
       version: string;
       since: string | null;
       retention_days: number | null;
     }>`
-    SELECT c.account_id,c.folder_selection_box,c.folder_version::text AS version,a.retention_days,to_char(a.history_since,'YYYY-MM-DD') AS since
+    SELECT c.account_id,c.name_box,c.folder_selection_box,c.folder_version::text AS version,a.retention_days,to_char(a.history_since,'YYYY-MM-DD') AS since
     FROM mailbox_connections c JOIN accounts a ON (a.tenant_id,a.id)=(c.tenant_id,c.account_id)
-    WHERE c.tenant_id=${op.tenant} AND c.provider=${provider}`;
+    WHERE c.tenant_id=${op.tenant} AND c.provider=${provider} AND c.account_id=${accountId}`;
     if (!row) return yield* failure(404, "not_connected");
     return {
-      account: row.account_id,
+      provider, account: row.account_id,
+      nameBox: row.name_box,
+      name: row.name_box ? decrypt(op.key, [op.tenant, row.account_id, "name"].join("/"), row.name_box).body : undefined,
+      revision: row.account_id + "/" + row.version + (row.name_box ? "/" + createHash("sha256").update(row.name_box).digest("hex") : ""),
       version: row.version,
       since: row.since,
       retentionDays: row.retention_days,
@@ -340,25 +434,25 @@ export const editMailboxFolders = (
 export const getMailboxHistory = (provider: Provider) =>
   settingsFor(provider).pipe(Effect.map((settings) => settings.since));
 
-export const workspaceMailboxScope = (provider: Provider) => Effect.gen(function* () {
-  const settings = yield* settingsFor(provider);
+export const workspaceMailboxScope = (target: MailboxTarget) => Effect.gen(function* () {
+  const settings = yield* settingsFor(target);
   return { selection: settings.selection, since: settings.since, retentionDays: settings.retentionDays,
-    version: settings.account + "/" + settings.version,
-    folders: yield* catalogFor(provider, settings.account) };
+    version: settings.revision, ...(settings.name && { name: settings.name }),
+    folders: yield* catalogFor(settings.provider, settings.account) };
 });
 
-export const updateMailboxScope = (provider: Provider, selection: FolderSelection, since: string | null, version: string, retentionDays?: unknown) =>
+export const updateMailboxScope = (target: MailboxTarget, selection: FolderSelection, since: string | null, version: string, retentionDays?: unknown, name?: string) =>
   Effect.gen(function* () {
     if (since !== null && !validHistoryDate(since)) return yield* failure(400, "invalid_history_start");
     if (retentionDays !== undefined && retentionDays !== null &&
         (typeof retentionDays !== "number" || !Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 36500))
       return yield* failure(400, "invalid_retention_days");
-    const settings = yield* settingsFor(provider);
-    if (settings.account + "/" + settings.version !== version) return yield* failure(409, "folder_selection_changed");
+    const settings = yield* settingsFor(target);
+    if (settings.revision !== version) return yield* failure(409, "folder_selection_changed");
     const next = selection === null || selection.every(id => settings.selection?.includes(id))
       ? yield* normalizeSelection(selection)
-      : yield* checkCatalog(selection, yield* catalogFor(provider, settings.account), settings.selection);
-    return yield* saveScope(settings, next, since, retentionDays);
+      : yield* checkCatalog(selection, yield* catalogFor(settings.provider, settings.account), settings.selection);
+    return yield* saveScope(settings, next, since, retentionDays, name);
   });
 
 export const editMailboxHistory = (provider: Provider, since: string | null) =>
@@ -375,6 +469,7 @@ const saveScope = (
   next: FolderSelection,
   since: string | null,
   retentionDays = settings.retentionDays,
+  name?: string,
 ) =>
   Effect.gen(function* () {
     const op = yield* owner,
@@ -383,12 +478,20 @@ const saveScope = (
     const where = db`tenant_id=${op.tenant} AND account_id=${account}`;
     return yield* db.withTransaction(
       Effect.gen(function* () {
-        const held =
-          yield* db`SELECT account_id FROM mailbox_connections WHERE ${where} AND folder_version=${version} FOR UPDATE`;
-        if (!held.length)
+        const renamed = name !== undefined && name !== settings.name;
+        if (renamed) yield* lockMailboxConnections(db, op.tenant);
+        const [held] =
+          yield* db`SELECT 1 FROM mailbox_connections WHERE ${where} AND folder_version=${version}
+            AND name_box IS NOT DISTINCT FROM ${settings.nameBox}::text FOR UPDATE`;
+        if (!held)
           return yield* failure(409, "folder_selection_changed");
+        if (renamed) {
+          yield* checkConnection(settings.provider, name, account);
+          yield* db`UPDATE mailbox_connections SET name_box=${nameBox(op.key, op.tenant, account, name)},
+            name_key=${nameKey(op.key, op.tenant, name)} WHERE ${where}`;
+        }
         const foldersChanged = JSON.stringify(next) !== JSON.stringify(current);
-        if (!foldersChanged && since === settings.since && retentionDays === settings.retentionDays) return false;
+        if (!foldersChanged && since === settings.since && retentionDays === settings.retentionDays) return renamed;
         if (settings.retentionDays) yield* db`SELECT expire_mail(${op.tenant},${account})`;
         if (foldersChanged && next !== null) {
           const keys = folderKeys(op.key, account, next);
@@ -436,12 +539,13 @@ export const expireMail = Effect.gen(function* () {
   return { mailboxes: rows.length, removed };
 });
 
-export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () => void) =>
+export const syncMailbox = (target: MailboxTarget, rebuild = false, onStarted?: () => void) =>
   Effect.gen(function* () {
     const redactionEnabled = yield* mailboxRedactionEnabled;
     const db = yield* SqlClient.SqlClient,
       op = yield* owner,
       source = yield* MailSource;
+    const { provider, accountId } = yield* resolveMailbox(target, true);
     const budget = provider === "gmail"
       ? yield* Config.Int("GMAIL_SYNC_UNITS_PER_MINUTE").pipe(Config.withDefault(5400))
       : undefined;
@@ -450,7 +554,7 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
       return yield* failure(400, "invalid_gmail_sync_budget");
     const pace = budget === undefined ? undefined : gmailImportPacer(budget);
     const lease = randomUUID();
-    const scoped = db`tenant_id=${op.tenant} AND provider=${provider}`;
+    const scoped = db`tenant_id=${op.tenant} AND account_id=${accountId} AND provider=${provider}`;
     const checkReviewGrant = (row: Claim, principal: string | null) =>
       provider !== "microsoft365" ? Effect.void : Effect.gen(function* () {
         const [grant] = yield* db`SELECT 1 FROM access_grants WHERE tenant_id=${op.tenant}
@@ -714,12 +818,12 @@ export const syncMailbox = (provider: Provider, rebuild = false, onStarted?: () 
 export function mailboxSyncJobs() {
   const pending = new Set<Promise<unknown>>();
   async function start(
-    provider: Provider,
+    target: MailboxTarget,
     run: <A, E>(effect: Effect.Effect<A, E, Content | SqlClient.SqlClient | MailSource>) => Promise<A>,
   ) {
     for (let attempt = 0; ; attempt++) {
       const started = Promise.withResolvers<void>();
-      const job = run(syncMailbox(provider, false, started.resolve));
+      const job = run(syncMailbox(target, false, started.resolve));
       pending.add(job);
       const forget = () => { pending.delete(job); };
       void job.then(forget, forget);
@@ -730,7 +834,10 @@ export function mailboxSyncJobs() {
         ]);
       } catch (error) {
         if (!(error instanceof GatewayError) || error.code !== "not_connected_or_sync_busy") throw error;
-        const mailbox = (await run(mailboxStatus)).find(row => row.provider === provider);
+        const matches = (await run(mailboxStatus)).filter(row => typeof target === "string"
+          ? row.provider === target : row.provider === target.provider && row.account_id === target.accountId);
+        if (matches.length !== 1) throw error;
+        const [mailbox] = matches;
         if (!mailbox) throw error;
         if (mailbox.sync_state === "syncing" || mailbox.sync_state === "paused") return { status: mailbox.sync_state };
         // The prior claimant finished between our claim and status check.
@@ -754,6 +861,7 @@ export const mailboxStatus = Effect.gen(function* () {
   const rows = yield* db<{
     provider: Provider;
     account_id: string;
+    name_box: string | null;
     folder_selection_box: string | null;
     sync_state: "syncing" | "pending" | "idle" | "awaiting_key" | "awaiting_access";
     lease_expires_at: string | null;
@@ -768,7 +876,7 @@ export const mailboxStatus = Effect.gen(function* () {
     classified: number;
     unavailable: number;
   }>`
-    SELECT c.provider,c.account_id,c.share_scope_version::text,c.folder_selection_box,c.last_sync_error,a.retention_days,to_char(retained_history_start(a.history_since,a.retention_days),'YYYY-MM-DD') AS history_since,a.synced_at::text,
+    SELECT c.provider,c.account_id,c.name_box,c.share_scope_version::text,c.folder_selection_box,c.last_sync_error,a.retention_days,to_char(retained_history_start(a.history_since,a.retention_days),'YYYY-MM-DD') AS history_since,a.synced_at::text,
       CASE WHEN c.lease_until > now() THEN c.lease_until::text END AS lease_expires_at,
       CASE WHEN (c.tenant_id,c.account_id) IN (${workAwaitingReview(db)}) THEN 'awaiting_access'
            WHEN a.review_principal IS NOT NULL AND NOT EXISTS (SELECT FROM review_keys k WHERE k.tenant_id=c.tenant_id
@@ -781,9 +889,10 @@ export const mailboxStatus = Effect.gen(function* () {
       (SELECT count(*)::int FROM mailbox_gaps g WHERE g.tenant_id=c.tenant_id AND g.account_id=c.account_id) AS unavailable
     FROM mailbox_connections c JOIN accounts a ON (a.tenant_id,a.id)=(c.tenant_id,c.account_id)
     LEFT JOIN messages m ON (m.tenant_id,m.account_id)=(c.tenant_id,c.account_id)
-    WHERE c.tenant_id=${op.tenant} GROUP BY c.tenant_id,c.provider,c.account_id,a.history_since,a.retention_days,a.synced_at,a.review_principal ORDER BY c.provider`;
-  return rows.map(({ folder_selection_box, sync_state, ...account }) => ({
+    WHERE c.tenant_id=${op.tenant} GROUP BY c.tenant_id,c.provider,c.account_id,a.history_since,a.retention_days,a.synced_at,a.review_principal ORDER BY c.provider,c.account_id`;
+  return rows.map(({ folder_selection_box, name_box, sync_state, ...account }) => ({
     ...account,
+    name: name_box ? decrypt(op.key, [op.tenant, account.account_id, "name"].join("/"), name_box).body : defaultNames[account.provider],
     sync_state:
       unpackSelection(
         op.key,
@@ -798,8 +907,9 @@ export const mailboxStatus = Effect.gen(function* () {
 
 // Explicit owner action. Re-import from the provider so private storage never
 // relies on a preceding unredacted projection or an old provider checkpoint.
-export const convertToPrivateReview = (provider: Provider) =>
+export const convertToPrivateReview = (target: MailboxTarget) =>
   Effect.gen(function* () {
+    const { provider, accountId } = yield* resolveMailbox(target);
     const db = yield* SqlClient.SqlClient,
       op = yield* owner;
     return yield* db.withTransaction(
@@ -809,7 +919,7 @@ export const convertToPrivateReview = (provider: Provider) =>
           review_principal: string | null;
         }>`SELECT c.account_id,a.review_principal
       FROM mailbox_connections c JOIN accounts a ON (a.tenant_id,a.id)=(c.tenant_id,c.account_id)
-      WHERE c.tenant_id=${op.tenant} AND c.provider=${provider} FOR UPDATE OF c,a`;
+      WHERE c.tenant_id=${op.tenant} AND c.provider=${provider} AND c.account_id=${accountId} FOR UPDATE OF c,a`;
         if (!mailbox) return yield* failure(404, "not_connected");
         if (mailbox.review_principal) return false;
         const recipient = reviewPrincipal(op.tenant, yield* ensureOwner);
@@ -856,15 +966,16 @@ const purgeAccount = (tenant: string, account: string) =>
         )`;
   });
 
-export const disconnectMailbox = (provider: Provider) =>
+export const disconnectMailbox = (target: MailboxTarget) =>
   Effect.gen(function* () {
+    const { provider, accountId } = yield* resolveMailbox(target);
     const db = yield* SqlClient.SqlClient,
       op = yield* owner;
     yield* db.withTransaction(
       Effect.gen(function* () {
         const [row] = yield* db<{
           account_id: string;
-        }>`SELECT account_id FROM mailbox_connections WHERE tenant_id=${op.tenant} AND provider=${provider} FOR UPDATE`;
+        }>`SELECT account_id FROM mailbox_connections WHERE tenant_id=${op.tenant} AND provider=${provider} AND account_id=${accountId} FOR UPDATE`;
         if (!row) return yield* failure(404, "not_connected");
         yield* purgeAccount(op.tenant, row.account_id);
       }),

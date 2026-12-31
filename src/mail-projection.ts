@@ -12,7 +12,7 @@ import { preserveMailbox, type sanitizeMailbox } from "./mail-privacy.ts";
 export function localId(
   key: Buffer,
   account: string,
-  kind: "message" | "thread" | "folder",
+  kind: "message" | "thread" | "folder" | "mailbox" | "mailbox-name",
   source: string,
 ) {
   const bytes = createHmac("sha256", key)

@@ -34,7 +34,7 @@ import { MailboxOwner } from "../src/workspace/owner.ts";
 import * as store from "../src/workspace/store.ts";
 import * as identity from "../src/identity/store.ts";
 import * as org from "../src/identity/organizations.ts";
-import { connectMailbox, ensureOwner, MailSource, syncMailbox, workspaceMailboxScope } from "../src/mailbox-sync.ts";
+import { connectMailbox, ensureOwner, MailSource, syncMailbox, updateMailboxScope, workspaceMailboxScope } from "../src/mailbox-sync.ts";
 import { changeApplication } from "../src/workspace/applications.ts";
 import { sendTrainingExample, trainingConsent, trainingStatus } from "../src/workspace/training.ts";
 import { Attention } from "../src/attention.ts";
@@ -428,7 +428,7 @@ test(
     const storageKey = randomBytes(32);
     // Shared across cases: the adopted workspace, its claimant's session and an
     // ordinary account used as the audit actor.
-    let legacy: Workspace;
+    let legacy: Workspace, disconnected: Workspace;
     let claimant: { id: string };
     let claimantDigest: Buffer;
     let actor: { id: string };
@@ -457,6 +457,13 @@ test(
           "The container init step applied migrations 001-020",
         );
         legacy = await seedWorkspace(runWriter, runApi);
+        // A pre-upgrade disconnect removed the mailbox but left its count task scheduled.
+        disconnected = await seedWorkspace(runWriter, runApi, { items: 0 });
+        psql(`DELETE FROM mailbox_connections WHERE tenant_id='${disconnected.tenant}';
+          DELETE FROM access_grants WHERE tenant_id='${disconnected.tenant}';
+          DELETE FROM collections WHERE tenant_id='${disconnected.tenant}';
+          DELETE FROM accounts WHERE tenant_id='${disconnected.tenant}';
+          UPDATE workspace_tasks SET next_at=now() WHERE tenant_id='${disconnected.tenant}'`);
         // Everything an adoption must preserve, read by the superuser because
         // the writer role cannot read the primary wrap itself.
         type State = {
@@ -581,6 +588,8 @@ test(
           ),
           "1",
         );
+        assert.equal(psql(`SELECT count(*) FROM workspace_tasks t JOIN mailbox_connections c
+          USING (tenant_id,account_id,provider) WHERE t.tenant_id='${legacy.tenant}'`), "1");
         // Still unmanaged after the upgrade: nothing is refused yet.
         assert.equal(await managedByApi(), false);
         assert.equal(await legacyOwner(), legacy.owner);
@@ -767,6 +776,70 @@ test(
       assert.equal(await runA(identity.connectionExists(legacy.tenant, "hotmail")), false);
     });
 
+    const localMailbox = ({ tenant, owner, key }: Workspace) =>
+      <A, E>(effect: Effect.Effect<A, E, Sql | MailSource | MailboxOwner>) => effect.pipe(
+        Effect.provideService(MailboxOwner, { tenant, principalId: owner, key, hash: null }),
+        Effect.provideService(MailSource, {
+          authorize: () => Effect.die("unexpected sign-in"),
+          refresh: () => Effect.die("unexpected refresh"),
+          listFolders: () => Effect.succeed([{ id: "inbox", name: "Inbox" }]),
+          readPage: () => Effect.die("unexpected sync"),
+          sanitize: () => Effect.die("unexpected import"),
+        }),
+      );
+    await t.test("a Gmail task disconnected before upgrade stays unbound until the owner selects a mailbox", async () => {
+      const { tenant, key } = disconnected;
+      const o = { tenant, key, token: "" };
+      const id = psql(`SELECT id FROM workspace_tasks WHERE tenant_id='${tenant}'`);
+      const fields = { name: "Inbox count", read: "read", days: 7, cadence: "daily", enabled: true };
+      await runA(store.saveTask(o, { ...fields, id }));
+      // Keep the new task uncommitted while the connection tries to claim it.
+      const pending = hold(runBlocker, () => store.saveTask(o, { ...fields, provider: "gmail" }));
+      await pending.entered;
+      const connecting = runA(localMailbox(disconnected)(connectMailbox("gmail", "inbox", undefined,
+        undefined, "private", undefined, { accessToken: "fictional", refreshToken: "fictional", confirm: Effect.void })));
+      try {
+        await blockedAt(runObserver, /pg_advisory_xact_lock.*mailbox-name/, 1);
+      } finally {
+        pending.release();
+        await pending.done;
+      }
+      const accountId = await connecting;
+      const assigned = (task: string) => psql(`SELECT account_id FROM workspace_tasks
+        WHERE tenant_id='${tenant}' AND id='${task}'`);
+      const waiting = psql(`SELECT id FROM workspace_tasks WHERE tenant_id='${tenant}' AND id<>'${id}'`);
+      assert.equal(assigned(waiting), accountId);
+      assert.equal(assigned(id), "");
+      assert.equal((await runA(store.runTask(o)))?.coverage, "no_mailbox");
+      await runA(store.saveTask(o, { ...fields, id, provider: "gmail" }));
+      assert.equal(assigned(id), "");
+      await runA(store.saveTask(o, { ...fields, id, provider: "gmail", accountId }));
+      assert.equal(assigned(id), accountId);
+    });
+
+    await t.test("a rename racing an unnamed connection cannot claim the same display name", async () => {
+      const workspace = await seedWorkspace(runA, runApi);
+      const { tenant, account } = workspace;
+      const local = localMailbox(workspace);
+      const lock = hold(runBlocker, db =>
+        db`SELECT pg_advisory_xact_lock(hashtextextended('semality/mailbox-name/v1/' || ${tenant}::uuid::text, 914528731))`);
+      await lock.entered;
+      const race = watched<unknown>([
+        runA(local(updateMailboxScope("gmail", null, null, account + "/0", null, "Outlook (personal)"))),
+        runB(local(connectMailbox("hotmail", "inbox", undefined, undefined, "private", undefined,
+          { accessToken: "fictional", refreshToken: "fictional", confirm: Effect.void }))),
+      ]);
+      try {
+        await blockedAt(runObserver, /pg_advisory_xact_lock.*mailbox-name/, 2);
+      } finally {
+        lock.release();
+        await lock.done;
+      }
+      const { ok, failed } = tally(await race);
+      assert.equal(ok, 1);
+      assert.ok(refused(failed[0], 409, "connection_name_taken"));
+    });
+
     await t.test("Microsoft 365 pauses on withdrawal and keeps private work mail out of secondary uses", async () => {
       const { tenant, owner, key } = await seedWorkspace(runA, runApi);
       const user = await addUser(runA, "work.owner");
@@ -785,7 +858,7 @@ test(
           if (challenge) return failure(409, "work_sign_in_required");
           return revoked ? failure(401, "oauth_grant_invalid") : Effect.succeed({ accessToken: "test", refreshToken: undefined });
         },
-        listFolders: () => Effect.succeed([{ id: "box", name: "Posteingang" }]),
+        listFolders: (_, token) => Effect.succeed([{ id: token === "second-work" ? "box2" : "box", name: "Posteingang" }]),
         readPage: () => Effect.promise(async () => {
           if (++reads === 1) await grant("gmail");
           return { complete: true, cursor: "synthetic-delta", changes: [{
@@ -849,9 +922,13 @@ test(
       assert.equal(await runB(identity.connectionExists(tenant, work)), true);
       assert.deepEqual(await saved(), [review]);
       challenge = false;
+      const second = await run(connectMailbox(work, "inbox", undefined, undefined, "private", undefined,
+        { ...web, accessToken: "second-work", refreshToken: "second-refresh" }, "Operations"));
+      await runB(rotateReviewCredential(tenant, owner, "issue", [id, second], true));
       revoked = true;
-      await assert.rejects(run(workspaceMailboxScope(work)), e => refused(e, 401, "oauth_grant_invalid"));
-      assert.equal(await runB(identity.connectionExists(tenant, work)), false);
+      await assert.rejects(run(workspaceMailboxScope({ provider: work, accountId: id })), e => refused(e, 401, "oauth_grant_invalid"));
+      const remaining = (await runWriter(identity.accountConnections())).filter(c => c.tenant === tenant && c.provider === work);
+      assert.deepEqual(remaining.map(c => c.accountId), [second]);
       assert.equal((await saved()).length, 0);
       assert.equal(await runB(identity.connectionExists(tenant, "gmail")), true);
     });

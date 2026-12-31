@@ -720,8 +720,7 @@ export const confirmMailboxSession = (session: Buffer, tenant: string, owner: st
       FOR SHARE`.pipe(Effect.mapError(() => failure(503, "workspace_unavailable")));
     if (!live || expires <= Date.now()) return yield* failure(401, "account_session_required");
   });
-// Provider sign-in refuses an already-connected workspace before starting a
-// browser redirect.
+// Existence alone does not identify a mailbox when a provider has siblings.
 export const connectionExists = (tenant: string, provider: string) =>
   Effect.gen(function* () {
     const db = yield* SqlClient.SqlClient;
@@ -734,13 +733,13 @@ export const connectionExists = (tenant: string, provider: string) =>
 export const accountConnections = () =>
   Effect.gen(function* () {
     const db = yield* SqlClient.SqlClient;
-    return yield* db<{ tenant: string; owner: string; provider: string }>`
-    SELECT u.tenant_id::text AS tenant,w.owner_id::text AS owner,c.provider
+    return yield* db<{ tenant: string; owner: string; provider: string; accountId: string }>`
+    SELECT u.tenant_id::text AS tenant,w.owner_id::text AS owner,c.provider,c.account_id::text AS "accountId"
     FROM user_workspaces u JOIN user_accounts a ON a.id=u.user_id
     JOIN workspaces w ON w.tenant_id=u.tenant_id
     JOIN mailbox_connections c ON c.tenant_id=u.tenant_id
     WHERE a.disabled_at IS NULL AND (c.tenant_id,c.account_id) NOT IN (${workAwaitingReview(db)})
-    ORDER BY c.tenant_id,c.provider`;
+    ORDER BY c.tenant_id,c.provider,c.account_id`;
   });
 export const liveMapping = (tenant: string) =>
   Effect.gen(function* () {

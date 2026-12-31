@@ -56,15 +56,15 @@ const taskConfig = (o: Owner, row: TaskRow) => ({
   enabled: row.enabled,
 });
 
-const indexedMailbox = (o: Owner, account?: string, lock = false) =>
+const indexedMailboxes = (o: Owner, account?: string, lock = false) =>
   Effect.gen(function* () {
-    if (!(yield* mailboxRedactionEnabled)) return;
+    if (!(yield* mailboxRedactionEnabled)) return [];
     const db = yield* SqlClient.SqlClient;
     const live = lock
       ? (yield* db<{ owner: string }>`SELECT owner FROM public.lock_active_report_owner(${o.tenant}::uuid)`)[0]
       : yield* liveMapping(o.tenant);
-    if (!live) return;
-    const [mailbox] = yield* db<Mailbox>`
+    if (!live) return [];
+    const rows = yield* db<Mailbox>`
       SELECT c.account_id AS id,c.collection_id,c.folder_version::text,c.folder_selection_box,
         to_char(retained_history_start(a.history_since,a.retention_days),'YYYY-MM-DD') AS history_start
       FROM mailbox_connections c JOIN accounts a
@@ -74,8 +74,9 @@ const indexedMailbox = (o: Owner, account?: string, lock = false) =>
       WHERE c.tenant_id=${o.tenant} AND c.provider='gmail' AND a.review_principal IS NULL
         AND g.principal_id=${live.owner} AND g.read_messages
         ${account ? db`AND c.account_id=${account}` : db``}
+        ORDER BY c.account_id
         ${lock ? db`FOR SHARE OF c,a,g` : db``}`;
-    return mailbox && { ...mailbox, owner: live.owner };
+    return rows.map(mailbox => ({ ...mailbox, owner: live.owner }));
   });
 
 const selectionFor = (o: Owner, m: Mailbox) =>
@@ -90,7 +91,8 @@ function allowedFolders(definition: ReportDefinition, available: readonly string
 export const reportTasksState = (o: Owner) =>
   Effect.gen(function* () {
     const db = yield* SqlClient.SqlClient;
-    const mailbox = yield* indexedMailbox(o);
+    const eligible = yield* indexedMailboxes(o);
+    const mailboxes = eligible.map(m => ({ id: m.id, folders: selectionFor(o, m), historyStart: m.history_start }));
     const tasks = yield* db<TaskRow>`
       SELECT id,account_id,grant_id,folder_version::text,config_version,config_box,enabled,next_at::text
       FROM report_tasks WHERE tenant_id=${o.tenant} ORDER BY id`;
@@ -108,10 +110,10 @@ export const reportTasksState = (o: Owner) =>
       ) r ON true WHERE t.tenant_id=${o.tenant} ORDER BY r.occurrence DESC,r.id`;
     return {
       template: reportTemplate,
-      mailbox: mailbox && { id: mailbox.id, folders: selectionFor(o, mailbox), historyStart: mailbox.history_start },
+      mailboxes, mailbox: mailboxes.length === 1 ? mailboxes[0] : undefined,
       tasks: tasks.map((row) => ({
         id: row.id, ...taskConfig(o, row), nextAt: row.next_at,
-        grantActive: row.account_id === mailbox?.id && row.folder_version === mailbox?.folder_version,
+        grantActive: eligible.some(m => m.id === row.account_id && m.folder_version === row.folder_version),
       })),
       runs,
     };
@@ -120,7 +122,7 @@ export const reportTasksState = (o: Owner) =>
 export const previewReportTask = (o: Owner, input: unknown, occurrence?: string) =>
   Effect.gen(function* () {
     const definition = reportDefinition(input);
-    const mailbox = yield* indexedMailbox(o, definition.accountId);
+    const [mailbox] = yield* indexedMailboxes(o, definition.accountId);
     if (!mailbox) return yield* failure(409, "indexed_gmail_required");
     const folders = allowedFolders(definition, selectionFor(o, mailbox));
     const now = new Date().toISOString();
@@ -141,7 +143,7 @@ export const saveReportTask = (o: Owner, id: string | null, input: unknown, auth
     return yield* db.withTransaction(Effect.gen(function* () {
       // Serialize task creation and the per-workspace limit.
       yield* db`SELECT tenant_id FROM workspaces WHERE tenant_id=${o.tenant} FOR UPDATE`;
-      const mailbox = yield* indexedMailbox(o, definition.accountId, true);
+      const [mailbox] = yield* indexedMailboxes(o, definition.accountId, true);
       if (!mailbox) return yield* failure(409, "indexed_gmail_required");
       allowedFolders(definition, selectionFor(o, mailbox));
       const now = new Date().toISOString();
@@ -211,7 +213,7 @@ export const liveReportTask = (o: Owner, ref: Pick<ReportRun, "task_id" | "grant
       SELECT id,account_id,grant_id,folder_version::text,config_version,config_box,enabled,next_at::text FROM report_tasks
       WHERE tenant_id=${o.tenant} AND id=${ref.task_id} AND grant_id=${ref.grant_id}`;
     if (!task) return yield* failure(409, "report_grant_changed");
-    const mailbox = yield* indexedMailbox(o, task.account_id, lock);
+    const [mailbox] = yield* indexedMailboxes(o, task.account_id, lock);
     if (!mailbox || mailbox.folder_version !== task.folder_version)
       return yield* failure(409, "report_grant_changed");
     const definition = taskConfig(o, task);
